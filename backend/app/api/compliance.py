@@ -487,7 +487,7 @@ async def evaluate_compliance_for_tenant(
                 (c for c in certs if any(tok in c["name"].lower() or c["name"].lower() in title_lower for tok in title_lower.split() if len(tok) > 2)),
                 None,
             )
-            doc_match = any(d.category == "certifications_licenses" for d in company_docs)
+            doc_match = any(d.category in ("certifications", "certifications_licenses") for d in company_docs)
             if matching_cert:
                 cert_res = check_all_certificates([matching_cert], closing_dt)
                 if cert_res and cert_res[0].is_valid:
@@ -530,7 +530,7 @@ async def evaluate_compliance_for_tenant(
         else:
             db.add(ComplianceResult(
                 id=uuid.uuid4(),
-                tenant_id=user.tenant_id,
+                tenant_id=tenant_id,
                 tender_id=tender_id,
                 requirement_id=req.id,
                 status=status_val,
