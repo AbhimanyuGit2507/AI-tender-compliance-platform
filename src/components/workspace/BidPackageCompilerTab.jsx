@@ -11,6 +11,8 @@ import {
   Layers,
   CheckCircle2,
   Clock,
+  AlertTriangle,
+  Lock,
 } from 'lucide-react';
 import api from '../../services/api';
 import { DocumentPreviewModal } from '../modals/DocumentPreviewModal';
@@ -18,16 +20,34 @@ import { DocumentPreviewModal } from '../modals/DocumentPreviewModal';
 export function BidPackageCompilerTab({
   currentTender,
   companyVault,
+  liveCompliance,
   liveGeneratedDocs,
   compilingDoc,
   copiedKey,
   handleCompileDoc,
   setLeakModalOpen,
   setFormsModalOpen,
+  navigate,
 }) {
   if (!currentTender) return null;
 
   const [previewDoc, setPreviewDoc] = useState(null); // { code, name }
+  const [overrideGuard, setOverrideGuard] = useState(false);
+
+  const eligVerdict =
+    liveCompliance?.eligibility_verdict ||
+    currentTender.eligibilityVerdict ||
+    null;
+  const disqReasons =
+    liveCompliance?.disqualification_reasons ||
+    currentTender.disqualificationReasons ||
+    [];
+  const isCreditGuardLocked = eligVerdict === 'NOT_ELIGIBLE' && !overrideGuard;
+  const letterhead = companyVault?.letterhead || {};
+  const hasCustomLetterhead = Boolean(
+    letterhead.enabled !== false &&
+      (letterhead.header_image_data_url || letterhead.header_text || companyVault?.companyName)
+  );
 
   const documents = [
     {
@@ -65,6 +85,93 @@ export function BidPackageCompilerTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Credit-Protection Gate when NOT ELIGIBLE */}
+      {eligVerdict === 'NOT_ELIGIBLE' && (
+        <div
+          className="glass-pod"
+          style={{
+            padding: 16,
+            border: '1px solid #ef4444',
+            background: 'rgba(239, 68, 68, 0.08)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Lock size={17} color="#ef4444" />
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 800, color: '#ef4444' }}>
+                  Credit-Protection Guard: Bid Documentation Locked (Not Eligible)
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Your Company Profile does not meet mandatory eligibility criteria for this tender, so AI credit spending is paused.
+                </div>
+              </div>
+            </div>
+            {navigate && (
+              <button
+                onClick={() => navigate('/vault')}
+                className="btn-agent btn-agent-secondary"
+                style={{ fontSize: 11, padding: '5px 10px' }}
+              >
+                Update Company Profile →
+              </button>
+            )}
+          </div>
+
+          {disqReasons.length > 0 && (
+            <div style={{ fontSize: 11.5, color: 'var(--text-primary)', padding: '8px 10px', borderRadius: 6, background: 'rgba(239, 68, 68, 0.08)' }}>
+              {disqReasons.slice(0, 3).map((r, i) => (
+                <div key={i}>• {r}</div>
+              ))}
+            </div>
+          )}
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={overrideGuard}
+              onChange={(e) => setOverrideGuard(e.target.checked)}
+            />
+            <span>I understand my company is marked Not Eligible — unlock generation anyway for reference drafting.</span>
+          </label>
+        </div>
+      )}
+
+      {/* Company Letterhead Status Banner */}
+      <div
+        className="glass-pod"
+        style={{
+          padding: '10px 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          flexWrap: 'wrap',
+          border: '1px solid var(--border-subtle)',
+        }}
+      >
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+          <strong style={{ color: 'var(--text-primary)' }}>Company Letterhead:</strong>{' '}
+          {letterhead.enabled === false
+            ? 'Disabled'
+            : hasCustomLetterhead
+            ? `Active (${letterhead.header_mode === 'image' && letterhead.header_image_data_url ? 'Custom Top/Bottom Image' : 'Official Text Header/Footer'} · ${letterhead.apply_mode === 'rfp_only' ? 'RFP-requested only' : 'Applied except Stamp Papers'})`
+            : 'Using company name header fallback — upload custom header/footer in Letterhead Studio'}
+        </div>
+        {navigate && (
+          <button
+            onClick={() => navigate('/vault')}
+            className="btn-agent btn-agent-ghost"
+            style={{ fontSize: 11, padding: '3px 8px', color: 'var(--accent-primary)' }}
+          >
+            Configure Letterhead →
+          </button>
+        )}
+      </div>
+
       {/* Executive Disqualification Shield & Envelope Architecture Banner */}
       <div
         className="glass-pod"
@@ -204,9 +311,10 @@ export function BidPackageCompilerTab({
 
                 <button
                   className={`btn-agent ${doc.isMaster ? 'btn-agent-primary' : 'btn-agent-secondary'}`}
-                  style={{ fontSize: 11, padding: '4px 10px' }}
-                  disabled={compilingDoc === doc.code}
-                  onClick={() => handleCompileDoc(doc.code, doc.name)}
+                  style={{ fontSize: 11, padding: '4px 10px', opacity: isCreditGuardLocked ? 0.5 : 1 }}
+                  disabled={compilingDoc === doc.code || isCreditGuardLocked}
+                  title={isCreditGuardLocked ? 'Locked by Credit-Protection Guard (Not Eligible)' : 'Compile and download Word (.docx)'}
+                  onClick={() => handleCompileDoc(doc.code, doc.name, { forceOverride: overrideGuard })}
                 >
                   {compilingDoc === doc.code ? (
                     <>
@@ -282,7 +390,9 @@ export function BidPackageCompilerTab({
           tender={currentTender}
           companyVault={companyVault}
           onDownloadDocx={(code, name) => {
-            handleCompileDoc(code, name);
+            if (!isCreditGuardLocked) {
+              handleCompileDoc(code, name, { forceOverride: overrideGuard });
+            }
           }}
         />
       )}

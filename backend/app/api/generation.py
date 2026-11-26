@@ -83,6 +83,26 @@ async def compile_bid_documents(
 
     signatory = custom_fields.get("authorized_signatory") or custom_fields.get("signatory_name") or ""
     address = custom_fields.get("address") or custom_fields.get("company_address") or ""
+    designation = custom_fields.get("designation") or ""
+    letterhead_config: dict[str, Any] | None = None
+
+    for f in facts:
+        k = (f.fact_key or "").lower()
+        if k == "company_letterhead_config" and f.json_payload:
+            letterhead_config = f.json_payload
+        elif k == "signatory_name" and not signatory and f.raw_value:
+            signatory = f.raw_value
+        elif k == "signatory_designation" and not designation and f.raw_value:
+            designation = f.raw_value
+        elif k == "location" and not address and f.raw_value:
+            address = f.raw_value
+
+    if designation and "designation" not in custom_fields:
+        custom_fields["designation"] = designation
+    if signatory and "authorized_signatory" not in custom_fields:
+        custom_fields["authorized_signatory"] = signatory
+    if address and "address" not in custom_fields:
+        custom_fields["address"] = address
 
     if doc_type in ("cover_letter", "all"):
         sections["cover_letter"] = compiler.generate_cover_letter(
@@ -107,7 +127,7 @@ async def compile_bid_documents(
         ]
         sections["experience_table"] = compiler.generate_experience_table(company_name, projects)
 
-    if doc_type in ("tech_methodology", "all"):
+    if doc_type in ("tech_methodology", "methodology", "all"):
         verified_equip = [
             f.raw_value for f in facts if "equipment" in f.fact_category.lower() or "plant" in f.fact_key.lower()
         ]
@@ -157,8 +177,13 @@ async def compile_bid_documents(
     )
     audit_findings_dicts = [f.to_dict() for f in audit_findings]
 
-    # Compile to DOCX binary
-    docx_bytes = compiler.compile_to_docx(sections, company_name)
+    # Compile to DOCX binary with Company Letterhead (Top Header & Bottom Footer)
+    docx_bytes = compiler.compile_to_docx(
+        sections,
+        company_name,
+        letterhead_config=letterhead_config,
+        doc_type=doc_type,
+    )
 
     # Store DOCX
     storage = get_storage_backend()

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Info } from 'lucide-react';
+import { TenderSummaryTab } from './TenderSummaryTab';
 import { EligibilityTelemetryTab } from './EligibilityTelemetryTab';
 import { DocumentProofTab } from './DocumentProofTab';
 import { BOQCorrigendaTab } from './BOQCorrigendaTab';
@@ -62,9 +63,19 @@ export function WorkspaceRightCanvas({
         <div style={{ display: 'flex', gap: 4, background: 'var(--bg-surface)', padding: 3, borderRadius: 8, border: '1px solid var(--border-subtle)', minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' }}>
           {[
             {
+              id: 'summary',
+              label: '📑 Tender Summary',
+              badge: currentTender.status === 'processing' ? '⏳' : null,
+            },
+            {
               id: 'telemetry',
-              label: '📋 Eligibility',
-              badge: currentTender.readinessScore > 0 ? `${currentTender.readinessScore}%` : null,
+              label: '⚖️ Eligibility',
+              badge:
+                liveCompliance?.eligibility_verdict === 'NOT_ELIGIBLE' || currentTender.eligibilityVerdict === 'NOT_ELIGIBLE'
+                  ? 'NO'
+                  : currentTender.readinessScore > 0
+                  ? `${currentTender.readinessScore}%`
+                  : null,
             },
             {
               id: 'pdf',
@@ -123,7 +134,13 @@ export function WorkspaceRightCanvas({
         </div>
 
         <span
-          className={`badge-status ${currentTender.verdict === 'Qualified' ? 'pass' : 'warn'}`}
+          className={`badge-status ${
+            currentTender.verdict === 'Qualified' || currentTender.verdict === 'Eligible'
+              ? 'pass'
+              : currentTender.verdict === 'Not Eligible' || currentTender.verdict === 'Failed'
+              ? 'fail'
+              : 'warn'
+          }`}
           style={{
             fontSize: 11.5,
             padding: '4px 10px',
@@ -153,10 +170,11 @@ export function WorkspaceRightCanvas({
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, overflow: 'hidden' }}>
           <Info size={13} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {canvasTab === 'telemetry' && 'Contractor Eligibility Audit · CPWD Formula (2AN - B), Turnover Thresholds & Past Experience.'}
+            {canvasTab === 'summary' && 'Step 1: Tender Summary · Contract Value, Detailed Scope of Work, EMD, Document Fee & Deadlines.'}
+            {canvasTab === 'telemetry' && 'Step 2: Profile-Backed Eligibility Audit · Uploaded Documents, Turnover & Bid Capacity Check.'}
             {canvasTab === 'pdf' && 'Tender Proof & Clause Scrutiny · Official Scanned Pages with Verified Clause Citations.'}
             {canvasTab === 'boq' && 'BOQ Schedule & Corrigenda · Itemized Rates, Quantities & Official Amendments.'}
-            {canvasTab === 'compiler' && 'Submission Package Compiler · Automated CPWD Forms A–G & Editable Word (.docx) Bids.'}
+            {canvasTab === 'compiler' && 'Step 3: Bid Documentation · Automated CPWD Forms A–G with Company Letterhead (.docx).'}
           </span>
         </div>
         <span
@@ -172,17 +190,25 @@ export function WorkspaceRightCanvas({
             border: '1px solid var(--border-subtle)',
           }}
         >
+          {canvasTab === 'summary' && 'NIT Overview'}
           {canvasTab === 'telemetry' && 'CPWD Cl. 4.2 · GFR 170'}
           {canvasTab === 'pdf' && 'Two-Cover Verification'}
           {canvasTab === 'boq' && 'CPWD Schedule B'}
-          {canvasTab === 'compiler' && 'Forms A–G Proformas'}
+          {canvasTab === 'compiler' && 'Letterhead + Forms A–G'}
         </span>
       </div>
 
       {/* Canvas Body Viewports */}
       <div style={{ flex: '1 1 0%', height: 0, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: 16, overscrollBehavior: 'contain' }}>
-        
-        {/* TAB 1: LIVE MATH & TELEMETRY */}
+        {/* TAB 0: TENDER SUMMARY (ALWAYS FIRST BEFORE ELIGIBILITY) */}
+        {canvasTab === 'summary' && (
+          <TenderSummaryTab
+            currentTender={currentTender}
+            onProceedToEligibility={() => setCanvasTab('telemetry')}
+          />
+        )}
+
+        {/* TAB 1: LIVE MATH & ELIGIBILITY */}
         {canvasTab === 'telemetry' && (
           <EligibilityTelemetryTab
             currentTender={currentTender}
@@ -221,12 +247,14 @@ export function WorkspaceRightCanvas({
           <BidPackageCompilerTab
             currentTender={currentTender}
             companyVault={companyVault}
+            liveCompliance={liveCompliance}
             liveGeneratedDocs={liveGeneratedDocs}
             compilingDoc={compilingDoc}
             copiedKey={copiedKey}
             handleCompileDoc={handleCompileDoc}
             setLeakModalOpen={setLeakModalOpen}
             setFormsModalOpen={setFormsModalOpen}
+            navigate={navigate}
           />
         )}
 

@@ -531,15 +531,17 @@ class EmailService:
     async def send_new_login_alert(
         self,
         to_email: str,
-        company_name: str,
-        ip_address: str,
-        user_agent: str,
+        company_name: str = "BidKaro Partner",
+        ip_address: str = "Unknown IP",
+        user_agent: str = "",
+        device_info: str | None = None,
         login_time_str: str | None = None,
         tenant_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
         """Dispatch security notice on account sign-in from a new session."""
         time_str = login_time_str or datetime.utcnow().strftime("%d %b %Y, %H:%M:%S UTC")
-        device_summary = user_agent[:64] if user_agent else "Unknown Browser / Client"
+        ua_val = device_info or user_agent
+        device_summary = ua_val[:64] if ua_val else "Unknown Browser / Client"
 
         inner = f"""
         <h1>Security Notice: New Sign-In Detected</h1>

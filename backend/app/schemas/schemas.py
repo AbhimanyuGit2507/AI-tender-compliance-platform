@@ -188,6 +188,13 @@ class ComplianceMatrixResponse(BaseModel):
     missing_count: int
     disqualification_blockers: list[ComplianceResultRead]
     items: list[ComplianceResultRead]
+    eligibility_verdict: str = "PROFILE_INCOMPLETE"
+    profile_completeness_pct: int = 0
+    disqualification_reasons: list[str] = []
+    missing_profile_docs: list[str] = []
+    analyzed_company_docs: list[dict[str, Any]] = []
+    math_checks: dict[str, Any] = {}
+    credit_guard_active: bool = False
 
 
 # ── Corrigendum Schemas ──────────────────────────────────────────────

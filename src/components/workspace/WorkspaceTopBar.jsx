@@ -187,6 +187,8 @@ export function WorkspaceTopBar({
               <span>
                 {(currentTender.pipelineStage || 1) === 1
                   ? `Stage 2 (+${deltaCostToStage2} Cr)`
+                  : currentTender.eligibilityVerdict === 'NOT_ELIGIBLE'
+                  ? 'Stage 3 Locked (Not Eligible)'
                   : `Stage 3: Bid (+${deltaCostToStage3} Cr)`}
               </span>
             </button>

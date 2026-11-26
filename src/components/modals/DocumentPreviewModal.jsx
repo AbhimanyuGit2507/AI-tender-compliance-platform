@@ -4,11 +4,18 @@ import { X, Download, Copy, Check, FileText, Shield, ExternalLink, Printer } fro
 export function DocumentPreviewModal({ isOpen, onClose, docType, docName, tender, companyVault, onDownloadDocx }) {
   const [copied, setCopied] = useState(false);
   const [signatoryName, setSignatoryName] = useState(
-    companyVault?.identifiedSubject || 'Authorised Signatory'
+    companyVault?.signatoryName || companyVault?.identifiedSubject || 'Authorised Signatory'
   );
-  const [designation, setDesignation] = useState('Director / Managing Partner');
+  const [designation, setDesignation] = useState(
+    companyVault?.signatoryDesignation || 'Director / Managing Partner'
+  );
 
   if (!isOpen) return null;
+
+  const letterhead = companyVault?.letterhead || {};
+  const isStampPaperDoc = docType === 'non_blacklisting';
+  const applyMode = letterhead.apply_mode || 'all_except_stamp';
+  const showLetterhead = letterhead.enabled !== false && !(applyMode === 'all_except_stamp' && isStampPaperDoc);
 
   const today = new Date().toLocaleDateString('en-IN', {
     day: 'numeric',
@@ -276,6 +283,14 @@ Status: 100% COMPLIANT WITH TWO-COVER PROCUREMENT NORMS.
               )}
             </button>
             <button
+              onClick={() => window.print()}
+              className="btn-agent btn-agent-secondary"
+              style={{ fontSize: 11.5, padding: '5px 10px' }}
+              title="Print or Save as PDF"
+            >
+              <Printer size={13} /> Print / PDF
+            </button>
+            <button
               onClick={() => {
                 if (onDownloadDocx) onDownloadDocx(docType, docName);
               }}
@@ -368,16 +383,106 @@ Status: 100% COMPLIANT WITH TWO-COVER PROCUREMENT NORMS.
               background: '#FFFFFF',
               color: '#0F172A',
               borderRadius: 6,
-              padding: '36px 40px',
+              padding: '32px 40px',
               fontFamily: 'serif',
               boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
-              minHeight: 480,
+              minHeight: 520,
               fontSize: 13,
               lineHeight: 1.7,
-              whiteSpace: 'pre-wrap',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
             }}
           >
-            {getDocumentBody()}
+            <div>
+              {/* Company Top Letterhead Banner */}
+              {showLetterhead && (
+                <div
+                  style={{
+                    borderBottom: '2px solid #0F172A',
+                    paddingBottom: 12,
+                    marginBottom: 18,
+                  }}
+                >
+                  {letterhead.header_mode === 'image' && letterhead.header_image_data_url ? (
+                    <img
+                      src={letterhead.header_image_data_url}
+                      alt="Company Letterhead Header"
+                      style={{
+                        width: '100%',
+                        maxHeight: 110,
+                        objectFit: 'contain',
+                        display: 'block',
+                      }}
+                    />
+                  ) : (
+                    <div style={{ textAlign: 'center', fontFamily: 'sans-serif' }}>
+                      <div style={{ fontSize: 17, fontWeight: 800, color: '#0F172A', letterSpacing: '0.03em' }}>
+                        {letterhead.header_text || companyName.toUpperCase()}
+                      </div>
+                      <div style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
+                        {[
+                          companyVault?.location,
+                          companyVault?.officePhone && `Tel: ${companyVault.officePhone}`,
+                          companyVault?.officeEmail && `Email: ${companyVault.officeEmail}`,
+                        ]
+                          .filter(Boolean)
+                          .join(' | ') || `GSTIN: ${gstin} | PAN: ${pan}`}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {isStampPaperDoc && applyMode === 'all_except_stamp' && (
+                <div
+                  style={{
+                    padding: '6px 10px',
+                    marginBottom: 14,
+                    border: '1px dashed #94A3B8',
+                    borderRadius: 4,
+                    fontSize: 11,
+                    fontFamily: 'sans-serif',
+                    color: '#475569',
+                    background: '#F8FAFC',
+                    textAlign: 'center',
+                  }}
+                >
+                  [NON-JUDICIAL STAMP PAPER AFFIDAVIT — COMPANY LETTERHEAD AUTOMATICALLY OMITTED]
+                </div>
+              )}
+
+              <div style={{ whiteSpace: 'pre-wrap' }}>{getDocumentBody()}</div>
+            </div>
+
+            {/* Company Bottom Letterhead Footer */}
+            {showLetterhead && (
+              <div
+                style={{
+                  borderTop: '1px solid #CBD5E1',
+                  paddingTop: 10,
+                  marginTop: 28,
+                }}
+              >
+                {letterhead.footer_mode === 'image' && letterhead.footer_image_data_url ? (
+                  <img
+                    src={letterhead.footer_image_data_url}
+                    alt="Company Letterhead Footer"
+                    style={{
+                      width: '100%',
+                      maxHeight: 80,
+                      objectFit: 'contain',
+                      display: 'block',
+                    }}
+                  />
+                ) : (
+                  <div style={{ textAlign: 'center', fontFamily: 'sans-serif', fontSize: 10.5, color: '#64748B' }}>
+                    {letterhead.footer_text ||
+                      `${companyName} · Regd Office: ${companyVault?.location || 'India'} · GSTIN: ${gstin} · PAN: ${pan}`}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -395,7 +500,9 @@ Status: 100% COMPLIANT WITH TWO-COVER PROCUREMENT NORMS.
           }}
         >
           <span>
-            Ready for execution on bidder letterhead or non-judicial stamp paper.
+            {showLetterhead
+              ? 'Company Top & Bottom Letterhead embedded automatically for .DOCX & PDF print.'
+              : 'Formatted for execution on Non-Judicial Stamp Paper (letterhead skipped by rule).'}
           </span>
           <button
             onClick={() => {

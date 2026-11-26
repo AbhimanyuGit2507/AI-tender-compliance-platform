@@ -197,7 +197,45 @@ export function EligibilityTelemetryTab({
       ? liveCompliance.readiness_score
       : currentTender.readinessScore || 0;
 
-  const isFullyQualified = readiness >= 70 && turnoverPassed && capacityPassed && hasVaultTurnover;
+  const profilePct =
+    liveCompliance?.profile_completeness_pct ??
+    companyVault?.profileCompletenessPct ??
+    0;
+  const analyzedDocs = liveCompliance?.analyzed_company_docs || companyVault?.documents || [];
+  const missingDocs = liveCompliance?.missing_profile_docs || [];
+  const disqReasons =
+    liveCompliance?.disqualification_reasons ||
+    currentTender.disqualificationReasons ||
+    [];
+
+  const backendVerdict =
+    liveCompliance?.eligibility_verdict ||
+    currentTender.eligibilityVerdict ||
+    null;
+
+  // Derive clear profile-backed verdict if backend verdict isn't populated yet
+  const isNotEligible =
+    backendVerdict === 'NOT_ELIGIBLE' ||
+    (hasVaultTurnover && tenderVal > 0 && !turnoverPassed) ||
+    (hasVaultCapacity && tenderVal > 0 && !capacityPassed);
+  const isProfileIncomplete =
+    backendVerdict === 'PROFILE_INCOMPLETE' || (!hasVaultTurnover && !hasVaultCapacity && analyzedDocs.length === 0);
+  const isFullyQualified =
+    backendVerdict === 'ELIGIBLE' ||
+    (!isNotEligible && !isProfileIncomplete && readiness >= 70 && turnoverPassed && capacityPassed && hasVaultTurnover);
+
+  const verdictColor = isNotEligible
+    ? '#ef4444'
+    : isFullyQualified
+    ? '#10b981'
+    : '#f59e0b';
+  const verdictLabel = isNotEligible
+    ? 'NOT ELIGIBLE — Credit Protection Active'
+    : isProfileIncomplete
+    ? 'PROFILE INCOMPLETE — Upload Company Docs'
+    : isFullyQualified
+    ? 'ELIGIBLE TO BID — Cleared'
+    : 'CONDITIONALLY ELIGIBLE — Review Criteria';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -209,17 +247,33 @@ export function EligibilityTelemetryTab({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          border: isFullyQualified ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid var(--border-strong)',
-          background: isFullyQualified ? 'rgba(16, 185, 129, 0.05)' : 'var(--bg-surface)',
+          border: `1px solid ${verdictColor}`,
+          background: isNotEligible
+            ? 'rgba(239, 68, 68, 0.06)'
+            : isFullyQualified
+            ? 'rgba(16, 185, 129, 0.06)'
+            : 'rgba(245, 158, 11, 0.05)',
         }}
       >
         <div style={{ flex: 1, paddingRight: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
             <span
-              className={`badge-status ${isFullyQualified ? 'pass' : readiness > 40 ? 'warn' : 'fail'}`}
-              style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', padding: '3px 8px' }}
+              className={`badge-status ${isNotEligible ? 'fail' : isFullyQualified ? 'pass' : 'warn'}`}
+              style={{ fontSize: 11, fontWeight: 750, textTransform: 'uppercase', letterSpacing: '0.04em', padding: '3px 9px' }}
             >
-              {isFullyQualified ? 'Bid Qualification: Cleared' : 'Qualification Audit in Progress'}
+              {verdictLabel}
+            </span>
+            <span
+              style={{
+                fontSize: 11,
+                fontFamily: 'var(--font-mono)',
+                color: 'var(--text-secondary)',
+                padding: '2px 7px',
+                borderRadius: 4,
+                background: 'var(--bg-elevated)',
+              }}
+            >
+              Profile: {profilePct}% · {analyzedDocs.length} Docs Analyzed
             </span>
           </div>
 
@@ -233,20 +287,30 @@ export function EligibilityTelemetryTab({
               margin: '3px 0 6px',
             }}
           >
-            {readiness > 0 ? `${readiness}% Procurement Readiness` : 'Awaiting Audit'}
+            {isNotEligible
+              ? `Not Eligible (${readiness}% Match)`
+              : isProfileIncomplete
+              ? 'Complete Company Profile to Evaluate'
+              : readiness > 0
+              ? `${readiness}% Eligibility Score`
+              : 'Ready for Audit'}
           </div>
 
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-            {isFullyQualified ? (
-              <span style={{ color: 'var(--status-pass-text)', fontWeight: 600 }}>
-                ✓ Contractor satisfies all CPWD financial turnover, available bid capacity, and experience norms.
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+            {isNotEligible ? (
+              <span style={{ color: '#ef4444', fontWeight: 600 }}>
+                ⛔ Do NOT spend AI credits on bid documentation for this tender — company does not satisfy mandatory tender eligibility criteria.
               </span>
-            ) : !capacityPassed && tenderVal > 0 && hasVaultCapacity ? (
+            ) : isProfileIncomplete ? (
               <span style={{ color: 'var(--status-warn-text)', fontWeight: 600 }}>
-                ⚠️ Bidding Capacity shortfall: Assessed capacity is ₹{Math.abs(Number(capacitySurplus))} Cr below tender value. Consider a Joint Venture (JV) partnership.
+                Upload your GST, PAN, CA Turnover, and Work Experience certificates in Company Profile so AI can accurately verify eligibility.
+              </span>
+            ) : isFullyQualified ? (
+              <span style={{ color: 'var(--status-pass-text)', fontWeight: 600 }}>
+                ✓ Verified from Company Profile & uploaded documents: satisfies financial turnover, bid capacity, and statutory norms. Proceed to Bid Documentation.
               </span>
             ) : (
-              'Advance through Stage 1 & Stage 2 to verify technical clauses against your Company Vault.'
+              'Review flagged conditions or upload missing supporting certificates in Company Profile to achieve full qualification.'
             )}
           </div>
         </div>
@@ -256,14 +320,14 @@ export function EligibilityTelemetryTab({
             width: 64,
             height: 64,
             borderRadius: '50%',
-            background: isFullyQualified ? 'rgba(16, 185, 129, 0.15)' : 'var(--bg-elevated)',
-            border: isFullyQualified ? '3px solid #10b981' : '2px dashed var(--border-subtle)',
+            background: isNotEligible ? 'rgba(239, 68, 68, 0.14)' : isFullyQualified ? 'rgba(16, 185, 129, 0.15)' : 'var(--bg-elevated)',
+            border: `3px solid ${verdictColor}`,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            fontSize: 20,
+            fontSize: 19,
             fontWeight: 800,
-            color: isFullyQualified ? '#10b981' : 'var(--text-primary)',
+            color: verdictColor,
             fontFamily: 'var(--font-mono)',
             flexShrink: 0,
           }}
@@ -271,6 +335,67 @@ export function EligibilityTelemetryTab({
           {readiness > 0 ? `${readiness}%` : '—'}
         </div>
       </div>
+
+      {/* Disqualification Reasons & Credit Protection Alert OR Profile Completeness Strip */}
+      {(disqReasons.length > 0 || missingDocs.length > 0 || analyzedDocs.length > 0) && (
+        <div
+          className="glass-pod"
+          style={{
+            padding: 14,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            border: disqReasons.length > 0 ? '1px solid rgba(239, 68, 68, 0.3)' : '1px solid var(--border-subtle)',
+          }}
+        >
+          {disqReasons.length > 0 && (
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 750, color: '#ef4444', marginBottom: 6, textTransform: 'uppercase' }}>
+                ⛔ Disqualification Criteria Failed ({disqReasons.length})
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                {disqReasons.map((reason, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      fontSize: 12,
+                      padding: '6px 10px',
+                      borderRadius: 6,
+                      background: 'rgba(239, 68, 68, 0.08)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    • {reason}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              <strong>Company Profile Readiness:</strong> {profilePct}% ·{' '}
+              {analyzedDocs.length > 0
+                ? `${analyzedDocs.length} AI-analyzed documents verified`
+                : 'No supporting documents uploaded yet'}
+              {missingDocs.length > 0 && (
+                <span style={{ color: '#f59e0b' }}>
+                  {' '}· Missing: {missingDocs.slice(0, 3).map((d) => d.replace(/_/g, ' ')).join(', ')}
+                  {missingDocs.length > 3 ? ` +${missingDocs.length - 3} more` : ''}
+                </span>
+              )}
+            </div>
+            <button
+              onClick={() => navigate('/vault')}
+              className="btn-agent btn-agent-primary"
+              style={{ fontSize: 11.5, padding: '5px 12px', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            >
+              <Building2 size={13} />
+              <span>{profilePct < 70 ? 'Complete Profile & Upload Docs →' : 'Manage Company Profile'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Core Procurement Math Telemetry */}
       <div className="glass-pod" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 16 }}>

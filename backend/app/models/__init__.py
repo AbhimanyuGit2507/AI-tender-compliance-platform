@@ -19,6 +19,7 @@ from app.models.models import (
     SystemSetting,
     SubscriptionPlan,
     NewsletterSubscriber,
+    CompanyDocument,
 )
 
 __all__ = [
@@ -41,5 +42,6 @@ __all__ = [
     "SystemSetting",
     "SubscriptionPlan",
     "NewsletterSubscriber",
+    "CompanyDocument",
 ]
 

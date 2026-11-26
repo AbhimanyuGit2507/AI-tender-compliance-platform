@@ -14,6 +14,7 @@ Implements the complete pipeline:
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import io
 import json
@@ -67,15 +68,59 @@ class TenderFacts:
     title: str = ""
     authority: str = ""
     reference_no: str = ""
+    location: str = "India"
+    tender_category: str = "Works"
     closing_at: str | None = None
+    publish_date: str | None = None
+    pre_bid_meeting_date: str | None = None
     estimated_value_inr: float | None = None
     emd_inr: float | None = None
+    tender_fee_inr: float | None = None
+    tender_fee_display: str | None = None
     pbg_percent: float | None = None
     contract_period_years: float | None = None
+    bid_validity_days: int = 120
+    defect_liability_months: int = 12
     evaluation_type: str | None = None
     red_flag_count: int = 0
     summary: str = ""
+    detailed_scope: str = ""
+    key_documents_required: list[str] = field(default_factory=list)
+    red_flags: list[str] = field(default_factory=list)
     raw_requirements: list[dict] = field(default_factory=list)
+
+
+def normalize_tender_value_to_inr(val: Any) -> float | None:
+    """Ensure estimated tender value is stored strictly in Rupees (INR)."""
+    if val is None:
+        return None
+    try:
+        num = float(str(val).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return None
+    if num <= 0:
+        return 0.0
+    # LLMs occasionally return Crores (e.g. 185.5 or 48.6) despite asking for INR.
+    # Public tender estimated contract value < 50,000 is unambiguously in Crores.
+    if num < 50_000:
+        return round(num * 1_00_00_000.0, 2)
+    return round(num, 2)
+
+
+def normalize_emd_to_inr(val: Any, estimated_inr: float | None = None) -> float | None:
+    """Ensure EMD is stored in Rupees (INR)."""
+    if val is None:
+        return None
+    try:
+        num = float(str(val).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return None
+    if num <= 0:
+        return 0.0
+    # If small decimal (e.g. 2.86 when estimated value is > 1 Cr), interpret as Crores
+    if num < 500 and (estimated_inr is None or estimated_inr >= 1_00_00_000.0):
+        return round(num * 1_00_00_000.0, 2)
+    return round(num, 2)
 
 
 # ── Cross-reference extractor ────────────────────────────────────────
@@ -144,7 +189,12 @@ class IngestionEngine:
         if cached:
             logger.info("cache_hit", sha256=file_sha256)
             page_irs = [PageIR(**p) for p in cached.document_ir_jsonb or []]
-            tender_facts = TenderFacts(**cached.extracted_metadata_jsonb or {}) if cached.extracted_metadata_jsonb else None
+            if cached.extracted_metadata_jsonb and isinstance(cached.extracted_metadata_jsonb, dict):
+                valid_f = TenderFacts.__dataclass_fields__
+                filtered_meta = {k: v for k, v in cached.extracted_metadata_jsonb.items() if k in valid_f and v is not None}
+                tender_facts = TenderFacts(**filtered_meta)
+            else:
+                tender_facts = None
             cache_used = True
             _report("Reusing cached document IR & embeddings", 50)
 
@@ -367,37 +417,47 @@ class IngestionEngine:
         }
 
     def _extract_pdf(self, content: bytes) -> list[PageIR]:
-        import fitz  # PyMuPDF
+        try:
+            import pymupdf as fitz  # PyMuPDF modern import
+        except ImportError:
+            import fitz
 
         doc = fitz.open(stream=content, filetype="pdf")
+        total_pages = len(doc)
+        # Keep memory bounded on 512MB containers when parsing large tender packs
+        extract_tables_limit = 15 if total_pages > 25 else total_pages
+        extract_bboxes_limit = 50
+
         pages: list[PageIR] = []
         for page in doc:
             text = page.get_text("text")
             w = page.rect.width or 595.0
             h = page.rect.height or 842.0
             tables = []
-            try:
-                for tbl in page.find_tables():
-                    tables.append({"rows": tbl.extract()})
-            except Exception:
-                pass
+            if page.number < extract_tables_limit:
+                try:
+                    for tbl in page.find_tables():
+                        tables.append({"rows": tbl.extract()})
+                except Exception:
+                    pass
 
             # Extract normalized bounding boxes [x0, y0, x1, y1] (0.0 to 1.0)
             bboxes = []
-            try:
-                for blk in page.get_text("blocks"):
-                    if len(blk) >= 5 and blk[4].strip():
-                        bboxes.append({
-                            "bbox": [
-                                max(0.0, min(1.0, round(blk[0] / w, 4))),
-                                max(0.0, min(1.0, round(blk[1] / h, 4))),
-                                max(0.0, min(1.0, round(blk[2] / w, 4))),
-                                max(0.0, min(1.0, round(blk[3] / h, 4))),
-                            ],
-                            "text": blk[4].strip()[:200],
-                        })
-            except Exception:
-                pass
+            if page.number < extract_bboxes_limit:
+                try:
+                    for blk in page.get_text("blocks"):
+                        if len(blk) >= 5 and blk[4].strip():
+                            bboxes.append({
+                                "bbox": [
+                                    max(0.0, min(1.0, round(blk[0] / w, 4))),
+                                    max(0.0, min(1.0, round(blk[1] / h, 4))),
+                                    max(0.0, min(1.0, round(blk[2] / w, 4))),
+                                    max(0.0, min(1.0, round(blk[3] / h, 4))),
+                                ],
+                                "text": blk[4].strip()[:180],
+                            })
+                except Exception:
+                    pass
 
             pages.append(PageIR(
                 page_number=page.number + 1,
@@ -408,6 +468,7 @@ class IngestionEngine:
                 bboxes=bboxes,
             ))
         doc.close()
+        gc.collect()
         return pages
 
 
@@ -562,24 +623,35 @@ TEXT:
 REQUIRED JSON STRUCTURE:
 {{
   "title": "full official tender name of work",
-  "authority": "issuing department/authority (e.g. CPWD, NHAI, MES, State PWD)",
-  "reference_no": "NIT/tender reference number",
-  "closing_at": "ISO 8601 datetime or null",
-  "estimated_value_inr": float in crores or null,
-  "emd_inr": float in rupees or null,
+  "authority": "issuing department/authority (e.g. CPWD, NHAI, MES, State PWD, BHEL, PSU)",
+  "reference_no": "NIT/tender/enquiry reference number",
+  "location": "project city / state (e.g. New Delhi, Maharashtra, Pan-India)",
+  "tender_category": "Works|Goods|Services|Consultancy",
+  "closing_at": "ISO 8601 datetime of bid submission deadline or null",
+  "publish_date": "publish / NIT issue date string (e.g. 22-Nov-2026) or null",
+  "pre_bid_meeting_date": "pre-bid meeting date/time string or null",
+  "estimated_value_inr": "total estimated contract value strictly in RUPEES (e.g. 1855000000 for 185.5 Cr, 45000000 for 4.5 Cr) or null",
+  "emd_inr": "Earnest Money Deposit strictly in RUPEES (e.g. 9720000 for 97.2 Lakhs, 0 if exempted/nil) or null",
+  "tender_fee_inr": "Tender document cost / processing fee strictly in RUPEES (e.g. 15000, or 0 if NIL/free) or null",
+  "tender_fee_display": "human readable tender fee string (e.g. ₹15,000 + GST / Exempt for MSE / NIL)",
   "pbg_percent": float percent (e.g. 5.0 or 3.0) or null,
-  "contract_period_years": float duration in years or null,
-  "evaluation_type": "L1/QCBS/other or null",
-  "red_flag_count": integer count of potential disqualifiers (harsh forfeiture, tight timelines, restrictive OEM ties),
-  "summary": "3-4 sentence comprehensive operational summary of work scope, location, and key bid conditions",
+  "contract_period_years": float duration in years (e.g. 1.5 for 18 months) or null,
+  "bid_validity_days": integer days (default 120),
+  "defect_liability_months": integer months (default 12),
+  "evaluation_type": "Two-Cover L1|QCBS|Single Cover L1|GeM RA or null",
+  "red_flag_count": integer count of potential disqualifiers,
+  "summary": "3-4 sentence executive operational summary covering work scope, key terms, and contract structure",
+  "detailed_scope": "Comprehensive detailed breakdown of the work scope, deliverables, technical milestones, and site/supply execution requirements mentioned in the tender/enquiry",
+  "key_documents_required": ["list of key mandatory documents bidder must upload/attach"],
+  "red_flags": ["concise one-line warning for each critical disqualifier clause or harsh penalty"],
   "raw_requirements": [
     {{
       "category": "financial|technical|legal|experience|certificate|personnel|machinery",
       "title": "short descriptive title (e.g. 3-Year Average Turnover, Similar Bridge Work, NABL Testing Lab)",
       "exact_snippet": "exact verbatim text from the NIT clause",
       "comparator": "gte|lte|eq|contains|date_valid",
-      "numeric_value": float or null,
-      "unit": "crore|lakh|rupee|years|percent|count or null",
+      "numeric_value": float strictly in Rupees (if monetary) or numeric value or null,
+      "unit": "rupee|crore|lakh|years|percent|count or null",
       "is_mandatory": true/false,
       "clause_ref": "exact clause reference (e.g. Section 2 Clause 4.1.2) or null"
     }}
@@ -598,10 +670,15 @@ REQUIRED JSON STRUCTURE:
             )
             data = self._repair_and_parse_json(resp.content)
             if data and isinstance(data, dict):
-                return TenderFacts(**{
-                    k: data.get(k, v)
-                    for k, v in TenderFacts.__dataclass_fields__.items()
-                })
+                est_inr = normalize_tender_value_to_inr(data.get("estimated_value_inr"))
+                emd_inr = normalize_emd_to_inr(data.get("emd_inr"), est_inr)
+                data["estimated_value_inr"] = est_inr
+                data["emd_inr"] = emd_inr
+                if not data.get("detailed_scope"):
+                    data["detailed_scope"] = data.get("summary") or ""
+                valid_fields = TenderFacts.__dataclass_fields__
+                cleaned_data = {k: v for k, v in data.items() if k in valid_fields and v is not None}
+                return TenderFacts(**cleaned_data)
         except Exception as e:
             logger.error("fact_extraction_failed", error=str(e))
 
@@ -645,24 +722,52 @@ REQUIRED JSON STRUCTURE:
         if m_ref and m_ref.group(1).upper() != "NO":
             facts.reference_no = m_ref.group(1).strip()
 
-        # Extract estimated value
-        m_val = re.search(r"Estimated (?:Cost|Value)[^\d]*([\d\.,]+)\s*(?:Crore|Cr)", high_signal_text, re.IGNORECASE)
+        # Extract estimated value (Crores or Lakhs or Rupees)
+        m_val = re.search(r"Estimated\s*(?:Cost|Value)[^\d]*([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)?", high_signal_text, re.IGNORECASE)
         if m_val:
             try:
-                facts.estimated_value_inr = float(m_val.group(1).replace(",", "")) * 10000000.0
+                raw_num = float(m_val.group(1).replace(",", ""))
+                unit_str = (m_val.group(2) or "").lower()
+                if "cr" in unit_str:
+                    facts.estimated_value_inr = raw_num * 10000000.0
+                elif "lac" in unit_str or "lakh" in unit_str:
+                    facts.estimated_value_inr = raw_num * 100000.0
+                else:
+                    facts.estimated_value_inr = normalize_tender_value_to_inr(raw_num)
             except Exception:
                 pass
 
         # Extract EMD (accurately handle NIL / Nil / Zero EMD vs positive amounts)
-        if re.search(r"(?:EMD|Earnest Money Deposit)[^\n\r]*\b(?:NIL|Nil|Zero|None)\b", high_signal_text, re.IGNORECASE):
+        if re.search(r"(?:EMD|Earnest Money Deposit)[^\n\r]*\b(?:NIL|Nil|Zero|None|Exempt)\b", high_signal_text, re.IGNORECASE):
             facts.emd_inr = 0.0
         else:
-            m_emd = re.search(r"(?:EMD|Earnest Money Deposit)[^\d]*([\d\.,]+)", high_signal_text, re.IGNORECASE)
+            m_emd = re.search(r"(?:EMD|Earnest Money Deposit)[^\d]*([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)?", high_signal_text, re.IGNORECASE)
             if m_emd and "rule" not in m_emd.group(0).lower():
                 try:
-                    facts.emd_inr = float(m_emd.group(1).replace(",", ""))
+                    raw_emd = float(m_emd.group(1).replace(",", ""))
+                    unit_emd = (m_emd.group(2) or "").lower()
+                    if "cr" in unit_emd:
+                        facts.emd_inr = raw_emd * 10000000.0
+                    elif "lac" in unit_emd or "lakh" in unit_emd:
+                        facts.emd_inr = raw_emd * 100000.0
+                    else:
+                        facts.emd_inr = raw_emd
                 except Exception:
                     pass
+
+        # Extract tender document fee
+        m_fee = re.search(r"(?:Tender\s*(?:Document\s*)?Fee|Cost\s*of\s*Tender\s*Document)[^\d]*([\d\.,]+)", high_signal_text, re.IGNORECASE)
+        if m_fee:
+            try:
+                facts.tender_fee_inr = float(m_fee.group(1).replace(",", ""))
+                facts.tender_fee_display = f"₹{facts.tender_fee_inr:,.0f}"
+            except Exception:
+                pass
+
+        if not facts.detailed_scope:
+            facts.detailed_scope = high_signal_text[:900].strip()
+        if not facts.summary:
+            facts.summary = f"Extracted from {facts.authority or 'Tender Authority'} document ({facts.reference_no or 'NIT'})."
 
         # Extract turnover requirement
         m_turnover = re.search(r"turnover[^\d]*([\d\.]+)\s*(?:Crore|Cr)", high_signal_text, re.IGNORECASE)
@@ -751,12 +856,21 @@ REQUIRED JSON STRUCTURE:
         if not chunks:
             return 0
 
-        # Batch embed all chunks
-        texts = [c.content for c in chunks]
+        # Memory-safe chunk cap on 512MB containers
+        MAX_CHUNKS = 280
+        if len(chunks) > MAX_CHUNKS:
+            chunks = chunks[:MAX_CHUNKS]
+
+        # Micro-batch embed to keep RAM well under 512MB container limits
+        BATCH_SIZE = 16
         try:
-            embeddings = await self.embedder.embed_texts(texts)
-            for chunk, emb in zip(chunks, embeddings):
-                chunk.embedding = emb
+            for start_idx in range(0, len(chunks), BATCH_SIZE):
+                batch_chunks = chunks[start_idx : start_idx + BATCH_SIZE]
+                batch_texts = [c.content for c in batch_chunks]
+                embeddings = await self.embedder.embed_texts(batch_texts)
+                for chunk, emb in zip(batch_chunks, embeddings):
+                    chunk.embedding = emb
+                gc.collect()
         except Exception as e:
             logger.warning("embedding_failed_proceeding_without", error=str(e))
 
@@ -847,21 +961,41 @@ REQUIRED JSON STRUCTURE:
             except (ValueError, Exception):
                 pass
 
+        est_inr = normalize_tender_value_to_inr(facts.estimated_value_inr)
+        emd_inr = normalize_emd_to_inr(facts.emd_inr, est_inr)
+
         # Calculate initial readiness score based on completeness
         score = 0
         if facts.title and facts.title not in ("Tender Document", "Untitled Tender"):
             score += 25
         if facts.authority:
             score += 20
-        if facts.estimated_value_inr:
+        if est_inr:
             score += 20
-        if facts.emd_inr:
+        if emd_inr is not None:
             score += 15
         if facts.closing_at:
             score += 10
         if facts.raw_requirements:
             score += 10
         score = max(0, min(95, score - (facts.red_flag_count * 5)))
+
+        summary_payload = {
+            "summary": facts.summary or facts.detailed_scope or "",
+            "detailed_scope": facts.detailed_scope or facts.summary or "",
+            "location": facts.location or "India",
+            "tender_category": facts.tender_category or "Works",
+            "tender_fee_inr": facts.tender_fee_inr,
+            "tender_fee_display": facts.tender_fee_display or ("NIL" if facts.tender_fee_inr == 0 else (f"₹{facts.tender_fee_inr:,.0f}" if facts.tender_fee_inr else "As per NIT")),
+            "publish_date": facts.publish_date,
+            "pre_bid_meeting_date": facts.pre_bid_meeting_date,
+            "closing_date_text": facts.closing_at,
+            "bid_validity_days": facts.bid_validity_days or 120,
+            "defect_liability_months": facts.defect_liability_months or 12,
+            "key_documents_required": facts.key_documents_required or [],
+            "red_flags": facts.red_flags or [],
+            "red_flag_count": facts.red_flag_count,
+        }
 
         await self.db.execute(
             update(Tender)
@@ -871,16 +1005,13 @@ REQUIRED JSON STRUCTURE:
                 authority=facts.authority or None,
                 reference_no=facts.reference_no or None,
                 closing_at=closing,
-                estimated_value_inr=facts.estimated_value_inr,
-                emd_inr=facts.emd_inr,
+                estimated_value_inr=est_inr,
+                emd_inr=emd_inr,
                 pbg_percent=facts.pbg_percent,
                 contract_period_years=facts.contract_period_years,
                 evaluation_type=facts.evaluation_type,
                 readiness_score=score,
-                summary_jsonb={
-                    "summary": facts.summary,
-                    "red_flags": facts.red_flag_count,
-                },
+                summary_jsonb=summary_payload,
                 status="ready",
             )
         )
@@ -966,6 +1097,18 @@ async def run_direct_ingestion(
                 is_corrigendum=is_corrigendum,
                 on_progress=_progress_cb,
             )
+
+            # Auto-evaluate company eligibility against uploaded profile & docs right after ingestion
+            if not result.get("is_invalid_doc"):
+                try:
+                    from app.api.compliance import evaluate_compliance_for_tenant
+                    await evaluate_compliance_for_tenant(
+                        db=db,
+                        tender_id=uuid.UUID(tender_id),
+                        tenant_id=uuid.UUID(tenant_id),
+                    )
+                except Exception as comp_err:
+                    logger.warning("auto_eligibility_eval_skipped", tender_id=tender_id, error=str(comp_err))
 
             # Broadcast final completion if not invalid doc
             if not result.get("is_invalid_doc"):

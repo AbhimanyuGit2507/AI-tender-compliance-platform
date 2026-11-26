@@ -355,10 +355,11 @@ export function Dashboard() {
         <div style={{ textAlign: 'right' }}>Actions</div>
       </div>
 
-      {/* Tender Rows List */}
+        {/* Tender Rows List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
         {filteredTenders.map((tender, idx) => {
-          const isQualified = tender.verdict === 'Qualified' || tender.verdict === 'Bid Ready';
+          const isQualified = tender.verdict === 'Qualified' || tender.verdict === 'Bid Ready' || tender.verdict === 'Eligible';
+          const isFailedOrIneligible = tender.verdict === 'Not Eligible' || tender.verdict === 'Failed';
           const stageBadgeStyle = getStageBadgeStyle(tender.pipelineStage);
 
           return (
@@ -469,20 +470,34 @@ export function Dashboard() {
                       width: 34,
                       height: 34,
                       borderRadius: 6,
-                      background: isQualified ? 'var(--status-pass-bg)' : 'var(--status-warn-bg)',
-                      border: `1px solid ${isQualified ? 'var(--status-pass-border)' : 'var(--status-warn-border)'}`,
+                      background: isQualified
+                        ? 'var(--status-pass-bg)'
+                        : isFailedOrIneligible
+                        ? 'rgba(239, 68, 68, 0.12)'
+                        : 'var(--status-warn-bg)',
+                      border: `1px solid ${
+                        isQualified
+                          ? 'var(--status-pass-border)'
+                          : isFailedOrIneligible
+                          ? 'rgba(239, 68, 68, 0.35)'
+                          : 'var(--status-warn-border)'
+                      }`,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       fontSize: 12,
                       fontWeight: 700,
-                      color: isQualified ? 'var(--status-pass-text)' : 'var(--status-warn-text)',
+                      color: isQualified
+                        ? 'var(--status-pass-text)'
+                        : isFailedOrIneligible
+                        ? '#ef4444'
+                        : 'var(--status-warn-text)',
                       fontFamily: 'var(--font-mono)',
                     }}
                   >
-                    {tender.readinessScore}%
+                    {tender.verdict === 'Processing' ? '⏳' : `${tender.readinessScore}%`}
                   </div>
-                  <span className={`badge-status ${isQualified ? 'pass' : 'warn'}`}>
+                  <span className={`badge-status ${isQualified ? 'pass' : isFailedOrIneligible ? 'fail' : 'warn'}`}>
                     {tender.verdict}
                   </span>
                 </div>

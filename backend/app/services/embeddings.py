@@ -29,14 +29,16 @@ class EmbeddingService:
         if self._fastembed_model is None:
             from fastembed import TextEmbedding  # type: ignore[import]
             logger.info("loading_fastembed_model", model=self._settings.embedding_model)
+            # Limit threads=1 to keep memory footprint well below 512MB container ceiling
             self._fastembed_model = TextEmbedding(
-                model_name=self._settings.embedding_model
+                model_name=self._settings.embedding_model,
+                threads=1,
             )
             logger.info("fastembed_ready")
         return self._fastembed_model
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        """Embed a batch of texts. Runs in a thread pool to avoid blocking."""
+        """Embed a batch of texts in a thread pool to avoid blocking."""
         provider = self._settings.embedding_provider
 
         if provider == "fastembed":
@@ -55,7 +57,7 @@ class EmbeddingService:
 
     def _embed_fastembed(self, texts: list[str]) -> list[list[float]]:
         model = self._load_fastembed()
-        embeddings = list(model.embed(texts))
+        embeddings = list(model.embed(texts, batch_size=8))
         return [e.tolist() for e in embeddings]
 
     async def _embed_gemini(self, texts: list[str]) -> list[list[float]]:

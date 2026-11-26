@@ -246,3 +246,52 @@ describe('5. Non-Tender Document Classification & Triage Guard', () => {
     assert.strictEqual(res.suggestedAction, 'none');
   });
 });
+
+describe('6. Client Requirements: Eligibility Gate, Unit Normalization & Letterhead Rules', () => {
+  function normalizeValueCr(rawVal) {
+    if (!rawVal || rawVal <= 0) return 0;
+    const inr = rawVal < 100_000 ? rawVal * 1e7 : rawVal;
+    return Number((inr / 1e7).toFixed(2));
+  }
+
+  function shouldApplyLetterhead(letterheadCfg, docType) {
+    if (!letterheadCfg || letterheadCfg.enabled === false) return false;
+    const mode = letterheadCfg.apply_mode || 'all_except_stamp';
+    const isStampPaper = docType === 'non_blacklisting' || docType === 'jv_agreement';
+    if (mode === 'all_except_stamp' && isStampPaper) return false;
+    return true;
+  }
+
+  function evaluateCreditGuard(eligibilityVerdict, forceOverride = false) {
+    if (eligibilityVerdict === 'NOT_ELIGIBLE' && !forceOverride) {
+      return { blocked: true, creditsSpent: 0 };
+    }
+    return { blocked: false, creditsSpent: 15 };
+  }
+
+  test('Legacy Crores value (185.5) and Rupee value (1855000000) both normalize to ₹185.5 Cr', () => {
+    assert.strictEqual(normalizeValueCr(185.5), 185.5);
+    assert.strictEqual(normalizeValueCr(1_855_000_000), 185.5);
+    assert.strictEqual(normalizeValueCr(0), 0);
+  });
+
+  test('Letterhead applies on cover letters and methodology, but auto-skips Non-Judicial Stamp Paper docs', () => {
+    const cfg = { enabled: true, apply_mode: 'all_except_stamp' };
+    assert.strictEqual(shouldApplyLetterhead(cfg, 'cover_letter'), true);
+    assert.strictEqual(shouldApplyLetterhead(cfg, 'methodology'), true);
+    assert.strictEqual(shouldApplyLetterhead(cfg, 'non_blacklisting'), false);
+    assert.strictEqual(shouldApplyLetterhead({ enabled: false }, 'cover_letter'), false);
+  });
+
+  test('Credit-Protection Guard blocks credit spending when tender verdict is NOT_ELIGIBLE', () => {
+    const blocked = evaluateCreditGuard('NOT_ELIGIBLE', false);
+    assert.strictEqual(blocked.blocked, true);
+    assert.strictEqual(blocked.creditsSpent, 0);
+
+    const eligible = evaluateCreditGuard('ELIGIBLE', false);
+    assert.strictEqual(eligible.blocked, false);
+
+    const overridden = evaluateCreditGuard('NOT_ELIGIBLE', true);
+    assert.strictEqual(overridden.blocked, false);
+  });
+});

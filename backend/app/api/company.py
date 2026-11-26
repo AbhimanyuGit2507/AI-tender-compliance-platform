@@ -13,25 +13,85 @@ POST   /api/company/upload-old-bid       — 'Drop Old Bid to Auto-Fill Profile'
 """
 from __future__ import annotations
 
+import base64
 import io
+import json
+import re
 import uuid
 from datetime import datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
-from app.models import CompanyFact, CreditLedgerEntry, Tenant
+from app.models import CompanyDocument, CompanyFact, CreditLedgerEntry, Tenant
 from app.schemas.schemas import CompanyFactCreate, CompanyFactRead
 from app.services.llm_router import LLMTier, get_llm_router
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/company", tags=["company"])
+
+RECOMMENDED_DOCUMENTS = [
+    {
+        "category": "registration_identity",
+        "category_label": "Registration & Identity",
+        "description": "4 core statutory registration documents",
+        "docs": [
+            {"doc_type": "incorporation_cert", "title": "Company Incorporation Certificate", "subtitle": "Certificate of Incorporation from MCA / Partnership Deed", "priority": "Recommended", "impact": "Establishes legal entity & incorporation vintage"},
+            {"doc_type": "pan_card", "title": "PAN Card", "subtitle": "Company / Proprietor PAN issued by Income Tax Dept.", "priority": "Mandatory", "impact": "Required in Cover 1 & statutory affidavits"},
+            {"doc_type": "gst_cert", "title": "GST Registration Certificate", "subtitle": "GSTIN registration certificate (Form REG-06)", "priority": "Mandatory", "impact": "Required for tax compliance & invoice validation"},
+            {"doc_type": "msme_udyam", "title": "MSME / Udyam Certificate", "subtitle": "Udyam Registration if registered as Micro/Small Enterprise", "priority": "Recommended", "impact": "Unlocks GFR 170 EMD / Tender Fee exemptions (Goods & Services)"},
+        ],
+    },
+    {
+        "category": "financial",
+        "category_label": "Financial Documents",
+        "description": "4 financial capacity & audit proofs",
+        "docs": [
+            {"doc_type": "audited_balance_sheet", "title": "Audited Balance Sheets & ITR (3 Years)", "subtitle": "Audited P&L and Balance Sheets for last 3 FYs", "priority": "Mandatory", "impact": "Feeds 3-Yr Average Turnover & Net Worth checks"},
+            {"doc_type": "ca_turnover_cert", "title": "CA Turnover Certificate (with UDIN)", "subtitle": "Statutory Auditor turnover certificate (CPWD Form B base)", "priority": "Mandatory", "impact": "Directly unlocks CPWD Cl. 4.2 turnover & Bid Capacity A"},
+            {"doc_type": "net_worth_cert", "title": "Net Worth Certificate", "subtitle": "Positive Net Worth certificate issued by Practicing CA", "priority": "Recommended", "impact": "Required for high-value NHAI / PSU EPC tenders"},
+            {"doc_type": "solvency_cert", "title": "Bank Solvency Certificate", "subtitle": "Scheduled Bank Solvency Certificate (< 6 months old)", "priority": "Mandatory", "impact": "Proves working capital liquidity (typically 20-40% of NIT value)"},
+        ],
+    },
+    {
+        "category": "work_experience",
+        "category_label": "Work Experience",
+        "description": "3 past performance & similar-work proofs",
+        "docs": [
+            {"doc_type": "work_order", "title": "Work Orders / Letter of Award (LOA)", "subtitle": "Official award letters for past executed contracts", "priority": "Mandatory", "impact": "Establishes scope similarity & contract timeline"},
+            {"doc_type": "completion_cert", "title": "Completion / Performance Certificates", "subtitle": "Client-certified Completion Certificates (CPWD Form C)", "priority": "Mandatory", "impact": "Feeds CPWD 1x80% / 2x50% / 3x40% similar-work eligibility"},
+            {"doc_type": "similar_work_summary", "title": "Ongoing Commitments & Experience Schedule", "subtitle": "Statement of works in hand (Bid Capacity Factor B)", "priority": "Recommended", "impact": "Required for 2 x A x N - B Bid Capacity calculation"},
+        ],
+    },
+    {
+        "category": "certifications_licenses",
+        "category_label": "Certifications & Licenses",
+        "description": "3 technical accreditations & statutory licenses",
+        "docs": [
+            {"doc_type": "iso_cert", "title": "ISO Certifications (9001 / 14001 / 45001)", "subtitle": "Valid quality, environment & HSE management certificates", "priority": "Recommended", "impact": "Verified against tender submission closing date"},
+            {"doc_type": "contractor_license", "title": "Contractor Enlistment / Class License", "subtitle": "CPWD / PWD / MES / Electrical Contractor Class License", "priority": "Mandatory", "impact": "Required for classified public works eligibility"},
+            {"doc_type": "epf_esic", "title": "EPF / ESIC / Labour Registration", "subtitle": "Employees Provident Fund & ESIC statutory registrations", "priority": "Recommended", "impact": "Prevents Cover 1 statutory rejection"},
+        ],
+    },
+]
+
+DEFAULT_LETTERHEAD = {
+    "enabled": True,
+    "apply_mode": "all_except_stamp",  # "all_except_stamp" | "rfp_only"
+    "header_mode": "text",              # "image" | "text"
+    "header_text": "",
+    "header_subtext": "",
+    "header_image_data_url": None,
+    "footer_mode": "text",              # "image" | "text"
+    "footer_text": "",
+    "footer_image_data_url": None,
+}
 
 
 # ── Schemas for Vault ────────────────────────────────────────────────
@@ -47,6 +107,15 @@ class CompanyVaultUpdateRequest(BaseModel):
     business_type: str | None = None
     industry_sector: str | None = None
     location: str | None = None
+    about_company: str | None = None
+    website: str | None = None
+    office_phone: str | None = None
+    office_email: str | None = None
+    office_fax: str | None = None
+    signatory_name: str | None = None
+    signatory_designation: str | None = None
+    branch_offices: list[str] | None = None
+    search_keywords: list[str] | None = None
     gstin: str | None = None
     pan: str | None = None
     is_msme: bool | None = None
@@ -59,6 +128,18 @@ class CompanyVaultUpdateRequest(BaseModel):
     active_commitments_b: float | None = None
     net_worth: float | None = None
     solvency_inr: float | None = None
+
+
+class LetterheadConfigRequest(BaseModel):
+    enabled: bool = True
+    apply_mode: str = "all_except_stamp"  # "all_except_stamp" | "rfp_only"
+    header_mode: str = "text"             # "image" | "text"
+    header_text: str | None = ""
+    header_subtext: str | None = ""
+    header_image_data_url: str | None = None
+    footer_mode: str = "text"             # "image" | "text"
+    footer_text: str | None = ""
+    footer_image_data_url: str | None = None
 
 
 class ProjectCreateRequest(BaseModel):
@@ -101,8 +182,17 @@ async def get_company_vault(
     business_type = None
     industry_sector = None
     location = None
+    about_company = ""
+    website = ""
+    office_phone = ""
+    office_email = ""
+    office_fax = ""
     signatory_name = None
+    signatory_designation = ""
     signatory_kyc = None
+    branch_offices: list[str] = []
+    search_keywords: list[str] = []
+    letterhead_cfg = dict(DEFAULT_LETTERHEAD)
     is_msme = False
     msme_reg_no = None
     is_startup = False
@@ -132,8 +222,26 @@ async def get_company_vault(
             industry_sector = f.raw_value
         elif key in ("location", "region_of_operations"):
             location = f.raw_value
+        elif key == "about_company":
+            about_company = f.raw_value or ""
+        elif key == "website":
+            website = f.raw_value or ""
+        elif key == "office_phone":
+            office_phone = f.raw_value or ""
+        elif key == "office_email":
+            office_email = f.raw_value or ""
+        elif key == "office_fax":
+            office_fax = f.raw_value or ""
         elif key == "signatory_name":
             signatory_name = f.raw_value
+        elif key == "signatory_designation":
+            signatory_designation = f.raw_value or ""
+        elif key == "branch_offices" and f.json_payload:
+            branch_offices = f.json_payload.get("items", [])
+        elif key == "search_keywords" and f.json_payload:
+            search_keywords = f.json_payload.get("items", [])
+        elif key == "company_letterhead_config" and f.json_payload:
+            letterhead_cfg = {**DEFAULT_LETTERHEAD, **f.json_payload}
         elif key in ("signatory_kyc", "signatory_aadhaar"):
             signatory_kyc = f.json_payload or {"raw": f.raw_value}
         elif key in ("msme", "udyam"):
@@ -179,6 +287,30 @@ async def get_company_vault(
                 "doc_ref": payload.get("doc_ref") or "CERT-VERIFIED",
             })
 
+    # Fetch uploaded CompanyDocument records
+    docs_res = await db.execute(
+        select(CompanyDocument)
+        .where(CompanyDocument.tenant_id == user.tenant_id)
+        .order_by(CompanyDocument.created_at.desc())
+    )
+    company_docs = docs_res.scalars().all()
+    docs_list = [
+        {
+            "id": str(d.id),
+            "category": d.category,
+            "doc_type": d.doc_type,
+            "filename": d.filename,
+            "mime_type": d.mime_type,
+            "file_size": d.file_size,
+            "analysis_status": d.analysis_status,
+            "analysis_summary": d.analysis_summary,
+            "extracted_facts": d.extracted_facts_jsonb or {},
+            "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
+            "created_at": d.created_at.isoformat(),
+        }
+        for d in company_docs
+    ]
+
     # Prepare sorted turnovers
     turnover_list = []
     for y in sorted(turnovers_dict.keys(), reverse=True):
@@ -192,6 +324,28 @@ async def get_company_vault(
     if not max_turnover_a and turnover_list:
         max_turnover_a = max(t["value_inr"] for t in turnover_list)
 
+    # Calculate true Profile Completeness % across 7 pillars
+    has_reg_id = bool(gstin and pan) or any(d.doc_type in ("pan_card", "gst_cert") for d in company_docs)
+    has_fin_docs = (max_turnover_a > 0 or len(turnover_list) > 0) and (solvency_inr > 0 or net_worth > 0)
+    has_work_exp = len(projects) > 0 or any(d.category == "work_experience" for d in company_docs)
+    has_certs = len(certificates) > 0 or any(d.category == "certifications_licenses" for d in company_docs)
+    has_entity = bool(tenant.name and (signatory_name or location or office_phone or office_email))
+    has_letterhead = bool(
+        letterhead_cfg.get("header_image_data_url")
+        or letterhead_cfg.get("header_text")
+        or letterhead_cfg.get("footer_image_data_url")
+    )
+
+    score_parts = [
+        20 if has_reg_id else 0,
+        25 if has_fin_docs else (12 if max_turnover_a > 0 or solvency_inr > 0 else 0),
+        20 if has_work_exp else 0,
+        15 if has_certs else 0,
+        10 if has_entity else 0,
+        10 if has_letterhead else 0,
+    ]
+    completeness_pct = min(100, sum(score_parts))
+
     return {
         "tenant_id": str(tenant.id),
         "company_name": tenant.name,
@@ -200,8 +354,17 @@ async def get_company_vault(
         "business_type": business_type,
         "industry_sector": industry_sector,
         "location": location,
+        "about_company": about_company,
+        "website": website,
+        "office_phone": office_phone,
+        "office_email": office_email,
+        "office_fax": office_fax,
         "signatory_name": signatory_name,
+        "signatory_designation": signatory_designation,
         "signatory_kyc": signatory_kyc,
+        "branch_offices": branch_offices,
+        "search_keywords": search_keywords,
+        "letterhead": letterhead_cfg,
         "is_msme": is_msme,
         "msme_reg_no": msme_reg_no,
         "is_startup": is_startup,
@@ -214,6 +377,9 @@ async def get_company_vault(
         "solvency_inr": solvency_inr,
         "projects": projects,
         "certificates": certificates,
+        "documents": docs_list,
+        "recommended_checklist": RECOMMENDED_DOCUMENTS,
+        "profile_completeness_pct": completeness_pct,
         "onboarding_completed": onboarding_completed or len(turnover_list) > 0,
         "credit_balance": tenant.credit_balance,
         "plan_tier": tenant.plan_tier,
@@ -274,6 +440,26 @@ async def update_company_vault(
         await _upsert_fact("registration", "industry_sector", body.industry_sector.strip())
     if body.location is not None:
         await _upsert_fact("registration", "location", body.location.strip())
+    if body.about_company is not None:
+        await _upsert_fact("registration", "about_company", body.about_company.strip())
+    if body.website is not None:
+        await _upsert_fact("registration", "website", body.website.strip())
+    if body.office_phone is not None:
+        await _upsert_fact("registration", "office_phone", body.office_phone.strip())
+    if body.office_email is not None:
+        await _upsert_fact("registration", "office_email", body.office_email.strip())
+    if body.office_fax is not None:
+        await _upsert_fact("registration", "office_fax", body.office_fax.strip())
+    if body.signatory_name is not None:
+        await _upsert_fact("registration", "signatory_name", body.signatory_name.strip())
+    if body.signatory_designation is not None:
+        await _upsert_fact("registration", "signatory_designation", body.signatory_designation.strip())
+    if body.branch_offices is not None:
+        cleaned_branches = [b.strip() for b in body.branch_offices if b and b.strip()]
+        await _upsert_fact("registration", "branch_offices", ", ".join(cleaned_branches), None, {"items": cleaned_branches})
+    if body.search_keywords is not None:
+        cleaned_kw = [k.strip() for k in body.search_keywords if k and k.strip()]
+        await _upsert_fact("registration", "search_keywords", ", ".join(cleaned_kw), None, {"items": cleaned_kw})
 
     if body.is_msme is not None:
         if body.is_msme:
@@ -664,3 +850,543 @@ Document text:
         "extracted_candidate_facts_count": len(extracted_facts),
         "message": f"Successfully extracted {len(extracted_facts)} candidate facts. Please review and confirm in your Company Profile.",
     }
+
+
+# ── 6. AI-Analyzed Company Documents Library ─────────────────────────
+
+def _extract_company_text_from_bytes(content: bytes, filename: str) -> str:
+    """Extract text from PDF, DOCX, or plain text file safely."""
+    ext = (filename or "").lower().rsplit(".", 1)[-1] if "." in (filename or "") else ""
+    if ext == "pdf":
+        try:
+            try:
+                import pymupdf as fitz
+            except ImportError:
+                import fitz
+            doc = fitz.open(stream=content, filetype="pdf")
+            text = "\n".join(page.get_text("text") for page in doc[:15])
+            doc.close()
+            return text
+        except Exception:
+            pass
+    elif ext in ("docx",):
+        try:
+            from docx import Document
+            doc = Document(io.BytesIO(content))
+            return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
+        except Exception:
+            pass
+    return content[:50000].decode("utf-8", errors="ignore")
+
+
+def _regex_extract_company_facts(text: str, doc_type: str, filename: str) -> dict[str, Any]:
+    """Deterministic Indian statutory & financial fallback extractor."""
+    out: dict[str, Any] = {}
+    if not text:
+        return out
+
+    # GSTIN pattern: 2 digits + 10 char PAN + 1 + Z + 1
+    m_gst = re.search(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", text)
+    if m_gst:
+        out["gstin"] = m_gst.group(1)
+
+    # PAN pattern
+    m_pan = re.search(r"\b([A-Z]{5}\d{4}[A-Z])\b", text)
+    if m_pan:
+        out["pan"] = m_pan.group(1)
+
+    # UDYAM pattern
+    m_udyam = re.search(r"\b(UDYAM-[A-Z]{2}-\d{2}-\d{7})\b", text, re.IGNORECASE)
+    if m_udyam:
+        out["msme_reg_no"] = m_udyam.group(1).upper()
+
+    # Turnover / Solvency / Net Worth amounts in Cr or Lakhs
+    m_turn = re.search(r"(?:turnover|gross\s*receipts)[^\d\n]{0,40}([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)", text, re.IGNORECASE)
+    if m_turn or doc_type in ("ca_turnover_cert", "audited_balance_sheet"):
+        if m_turn:
+            num = float(m_turn.group(1).replace(",", ""))
+            mul = 1e7 if "cr" in m_turn.group(2).lower() else 1e5
+            out["turnover_inr"] = num * mul
+
+    m_solv = re.search(r"solven(?:cy|t)[^\d\n]{0,40}([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)", text, re.IGNORECASE)
+    if m_solv:
+        num = float(m_solv.group(1).replace(",", ""))
+        mul = 1e7 if "cr" in m_solv.group(2).lower() else 1e5
+        out["solvency_inr"] = num * mul
+
+    m_nw = re.search(r"net\s*worth[^\d\n]{0,40}([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)", text, re.IGNORECASE)
+    if m_nw:
+        num = float(m_nw.group(1).replace(",", ""))
+        mul = 1e7 if "cr" in m_nw.group(2).lower() else 1e5
+        out["net_worth_inr"] = num * mul
+
+    if doc_type in ("work_order", "completion_cert", "similar_work_summary"):
+        m_val = re.search(r"(?:contract|work|completion|award|order)\s*(?:value|cost|amount)[^\d\n]{0,30}([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)", text, re.IGNORECASE)
+        if m_val:
+            num = float(m_val.group(1).replace(",", ""))
+            mul = 1e7 if "cr" in m_val.group(2).lower() else 1e5
+            out["project_value_inr"] = num * mul
+
+    return out
+
+
+@router.get("/documents")
+async def list_company_documents(
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """List all uploaded and AI-analyzed company profile documents."""
+    res = await db.execute(
+        select(CompanyDocument)
+        .where(CompanyDocument.tenant_id == user.tenant_id)
+        .order_by(CompanyDocument.created_at.desc())
+    )
+    docs = res.scalars().all()
+    return [
+        {
+            "id": str(d.id),
+            "category": d.category,
+            "doc_type": d.doc_type,
+            "filename": d.filename,
+            "mime_type": d.mime_type,
+            "file_size": d.file_size,
+            "analysis_status": d.analysis_status,
+            "analysis_summary": d.analysis_summary,
+            "extracted_facts": d.extracted_facts_jsonb or {},
+            "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
+            "created_at": d.created_at.isoformat(),
+        }
+        for d in docs
+    ]
+
+
+@router.post("/documents", status_code=status.HTTP_201_CREATED)
+async def upload_and_analyze_company_document(
+    file: UploadFile = File(...),
+    category: str = Form(default="registration_identity"),
+    doc_type: str = Form(default="custom"),
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """
+    Upload any Company Profile document (Registration, Financial, Work Experience, Certification).
+    AI automatically extracts key structured parameters (GSTIN, PAN, Udyam, Turnovers, Projects,
+    Solvency, Certificate Validities) and persists them directly into CompanyFact & CompanyDocument.
+    """
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File exceeds 25MB limit")
+
+    filename = file.filename or "company_document"
+    mime_type = file.content_type or "application/octet-stream"
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+
+    text_content = ""
+    if ext in ("png", "jpg", "jpeg", "webp"):
+        try:
+            router_svc = get_llm_router()
+            text_content = await router_svc.ocr_page(
+                content,
+                prompt="Extract all text, registration numbers (GSTIN/PAN/Udyam), rupee amounts, dates, and company details from this document.",
+            )
+        except Exception as e:
+            logger.debug("company_doc_image_ocr_skipped", error=str(e))
+            text_content = f"Uploaded image credential: {filename}"
+    else:
+        text_content = _extract_company_text_from_bytes(content, filename)
+
+    extracted: dict[str, Any] = _regex_extract_company_facts(text_content, doc_type, filename)
+    analysis_summary = f"Analyzed {filename} ({doc_type.replace('_', ' ').title()})"
+    expiry_dt: datetime | None = None
+
+    # Tier 1 LLM Structured Company Credential Extraction
+    if text_content and len(text_content.strip()) > 30:
+        try:
+            router_svc = get_llm_router()
+            prompt = f"""Extract structured Indian procurement credentials from this uploaded company document ({doc_type}).
+Return strictly JSON with optional keys:
+{{
+  "summary": "1 concise sentence summarizing what this document certifies",
+  "company_name": string or null,
+  "gstin": string or null,
+  "pan": string or null,
+  "msme_reg_no": string or null,
+  "signatory_name": string or null,
+  "turnover_years": [{{"year": 2025, "value_inr": 50000000}}],
+  "max_turnover_a_inr": float in Rupees or null,
+  "net_worth_inr": float in Rupees or null,
+  "solvency_inr": float in Rupees or null,
+  "projects": [{{"name": string, "client": string, "value_inr": float in Rupees, "completion_year": 2024}}],
+  "certificate_name": string or null,
+  "issuer": string or null,
+  "valid_until": "YYYY-MM-DD" or null
+}}
+
+TEXT:
+{text_content[:10000]}"""
+            resp = await router_svc.complete(
+                tier=LLMTier.FAST_TEXT,
+                messages=[{"role": "user", "content": prompt}],
+                tenant_id=user.tenant_id,
+                operation_type="company_doc_extraction",
+                max_tokens=1500,
+                temperature=0.0,
+            )
+            raw_txt = (resp.content or "").strip()
+            s_idx = raw_txt.find("{")
+            e_idx = raw_txt.rfind("}")
+            if s_idx != -1 and e_idx != -1:
+                parsed = json.loads(raw_txt[s_idx : e_idx + 1])
+                if isinstance(parsed, dict):
+                    for k, v in parsed.items():
+                        if v is not None and v != "":
+                            extracted[k] = v
+                    if parsed.get("summary"):
+                        analysis_summary = str(parsed["summary"])
+        except Exception as e:
+            logger.debug("company_doc_llm_fallback_used", error=str(e))
+
+    doc_record = CompanyDocument(
+        id=uuid.uuid4(),
+        tenant_id=user.tenant_id,
+        category=category,
+        doc_type=doc_type,
+        filename=filename,
+        mime_type=mime_type,
+        file_size=len(content),
+        extracted_text=(text_content or "")[:20000],
+        extracted_facts_jsonb=extracted,
+        analysis_status="analyzed",
+        analysis_summary=analysis_summary,
+    )
+
+    if extracted.get("valid_until"):
+        try:
+            expiry_dt = datetime.strptime(str(extracted["valid_until"])[:10], "%Y-%m-%d")
+            doc_record.expiry_date = expiry_dt
+        except Exception:
+            pass
+
+    db.add(doc_record)
+    await db.flush()
+
+    async def _upsert_fact_from_doc(cat: str, key: str, raw: str, num: float | None = None, payload: dict | None = None, exp: datetime | None = None):
+        res = await db.execute(
+            select(CompanyFact).where(
+                CompanyFact.tenant_id == user.tenant_id,
+                CompanyFact.fact_key == key,
+            )
+        )
+        existing = res.scalar_one_or_none()
+        if existing:
+            existing.fact_category = cat
+            existing.raw_value = raw
+            if num is not None:
+                existing.numeric_value = num
+            if payload:
+                existing.json_payload = payload
+            if exp:
+                existing.valid_until = exp
+            existing.source_type = "document_ai_extracted"
+            existing.source_doc_id = doc_record.id
+            existing.verification_status = "verified"
+            existing.confidence = 0.95
+        else:
+            db.add(CompanyFact(
+                id=uuid.uuid4(),
+                tenant_id=user.tenant_id,
+                fact_category=cat,
+                fact_key=key,
+                raw_value=raw,
+                numeric_value=num,
+                json_payload=payload,
+                valid_until=exp,
+                source_type="document_ai_extracted",
+                source_doc_id=doc_record.id,
+                verification_status="verified",
+                confidence=0.95,
+            ))
+
+    # Sync extracted fields into CompanyFact automatically
+    if extracted.get("gstin"):
+        await _upsert_fact_from_doc("registration", "gstin", str(extracted["gstin"]).upper())
+    if extracted.get("pan"):
+        await _upsert_fact_from_doc("registration", "pan", str(extracted["pan"]).upper())
+    if extracted.get("msme_reg_no"):
+        await _upsert_fact_from_doc("registration", "udyam", str(extracted["msme_reg_no"]).upper())
+    if extracted.get("signatory_name"):
+        await _upsert_fact_from_doc("registration", "signatory_name", str(extracted["signatory_name"]))
+
+    # Turnovers
+    if isinstance(extracted.get("turnover_years"), list):
+        for ty in extracted["turnover_years"]:
+            if isinstance(ty, dict) and ty.get("value_inr"):
+                yr = int(ty.get("year") or 2025)
+                val = float(ty["value_inr"])
+                if 0 < val < 50000:
+                    val *= 1e7
+                await _upsert_fact_from_doc("financial", f"turnover_fy{yr}", f"Turnover FY{yr}: ₹{val / 1e7:.2f} Cr", val, {"year": yr, "value_inr": val})
+    elif extracted.get("turnover_inr"):
+        val = float(extracted["turnover_inr"])
+        if 0 < val < 50000:
+            val *= 1e7
+        await _upsert_fact_from_doc("financial", "turnover_fy2025", f"Turnover FY2025: ₹{val / 1e7:.2f} Cr", val, {"year": 2025, "value_inr": val})
+
+    if extracted.get("max_turnover_a_inr"):
+        val = float(extracted["max_turnover_a_inr"])
+        if 0 < val < 50000:
+            val *= 1e7
+        await _upsert_fact_from_doc("financial", "max_turnover_a", f"₹{val / 1e7:.2f} Cr", val)
+
+    if extracted.get("net_worth_inr"):
+        val = float(extracted["net_worth_inr"])
+        if 0 < val < 50000:
+            val *= 1e7
+        await _upsert_fact_from_doc("financial", "net_worth", f"₹{val / 1e7:.2f} Cr", val)
+
+    if extracted.get("solvency_inr"):
+        val = float(extracted["solvency_inr"])
+        if 0 < val < 50000:
+            val *= 1e7
+        await _upsert_fact_from_doc("financial", "solvency_inr", f"₹{val / 1e7:.2f} Cr", val)
+
+    # Past Projects
+    proj_list = extracted.get("projects") if isinstance(extracted.get("projects"), list) else []
+    if not proj_list and extracted.get("project_value_inr"):
+        proj_list = [{
+            "name": filename.rsplit(".", 1)[0].replace("_", " "),
+            "client": "Government / PSU Client",
+            "value_inr": float(extracted["project_value_inr"]),
+            "completion_year": 2024,
+        }]
+    for p in proj_list:
+        if isinstance(p, dict) and p.get("name") and p.get("value_inr"):
+            pval = float(p["value_inr"])
+            if 0 < pval < 50000:
+                pval *= 1e7
+            db.add(CompanyFact(
+                id=uuid.uuid4(),
+                tenant_id=user.tenant_id,
+                fact_category="project",
+                fact_key=str(p["name"])[:120],
+                raw_value=f"{p['name']} ({p.get('client', 'Client')}, ₹{pval / 1e7:.2f} Cr)",
+                numeric_value=pval,
+                json_payload={
+                    "name": p["name"],
+                    "client": p.get("client") or "Public Authority",
+                    "value_inr": pval,
+                    "completion_year": int(p.get("completion_year") or 2024),
+                    "category": "Executed Work",
+                },
+                source_type="document_ai_extracted",
+                source_doc_id=doc_record.id,
+                verification_status="verified",
+                confidence=0.92,
+            ))
+
+    # Certificates
+    if category == "certifications_licenses" or extracted.get("certificate_name"):
+        cert_name = str(extracted.get("certificate_name") or doc_type.replace("_", " ").title())[:120]
+        cert_exp = expiry_dt or datetime(2028, 3, 31)
+        await _upsert_fact_from_doc(
+            "certification",
+            cert_name,
+            f"{cert_name} (Valid until {cert_exp.strftime('%d-%b-%Y')})",
+            None,
+            {"name": cert_name, "issuer": extracted.get("issuer") or "Accredited Body", "doc_ref": filename},
+            cert_exp,
+        )
+
+    await db.commit()
+    await db.refresh(doc_record)
+
+    return {
+        "id": str(doc_record.id),
+        "category": doc_record.category,
+        "doc_type": doc_record.doc_type,
+        "filename": doc_record.filename,
+        "analysis_status": doc_record.analysis_status,
+        "analysis_summary": doc_record.analysis_summary,
+        "extracted_facts": doc_record.extracted_facts_jsonb,
+        "expiry_date": doc_record.expiry_date.isoformat() if doc_record.expiry_date else None,
+        "created_at": doc_record.created_at.isoformat(),
+    }
+
+
+@router.delete("/documents/{doc_id}")
+async def delete_company_document(
+    doc_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Remove an uploaded company profile document and its extracted facts."""
+    res = await db.execute(
+        select(CompanyDocument).where(
+            CompanyDocument.id == doc_id,
+            CompanyDocument.tenant_id == user.tenant_id,
+        )
+    )
+    doc_rec = res.scalar_one_or_none()
+    if not doc_rec:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    await db.execute(
+        delete(CompanyFact).where(
+            CompanyFact.tenant_id == user.tenant_id,
+            CompanyFact.source_doc_id == doc_id,
+        )
+    )
+    await db.delete(doc_rec)
+    await db.commit()
+    return {"ok": True, "message": "Company document removed."}
+
+
+# ── 7. Company Letterhead Studio (Top Header & Bottom Footer) ────────
+
+@router.get("/letterhead")
+async def get_company_letterhead(
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Get tenant's configured Company Letterhead settings & images."""
+    res = await db.execute(
+        select(CompanyFact).where(
+            CompanyFact.tenant_id == user.tenant_id,
+            CompanyFact.fact_key == "company_letterhead_config",
+        )
+    )
+    fact = res.scalar_one_or_none()
+    cfg = {**DEFAULT_LETTERHEAD, **(fact.json_payload or {})} if fact else dict(DEFAULT_LETTERHEAD)
+    return cfg
+
+
+@router.put("/letterhead")
+async def update_company_letterhead(
+    body: LetterheadConfigRequest,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Save Company Letterhead toggle, rules, top header and bottom footer."""
+    payload = body.model_dump()
+    res = await db.execute(
+        select(CompanyFact).where(
+            CompanyFact.tenant_id == user.tenant_id,
+            CompanyFact.fact_key == "company_letterhead_config",
+        )
+    )
+    fact = res.scalar_one_or_none()
+    if fact:
+        fact.json_payload = payload
+        fact.raw_value = f"Letterhead ({'Enabled' if body.enabled else 'Disabled'}, {body.apply_mode})"
+        fact.verification_status = "verified"
+    else:
+        db.add(CompanyFact(
+            id=uuid.uuid4(),
+            tenant_id=user.tenant_id,
+            fact_category="letterhead",
+            fact_key="company_letterhead_config",
+            raw_value=f"Letterhead ({'Enabled' if body.enabled else 'Disabled'}, {body.apply_mode})",
+            json_payload=payload,
+            verification_status="verified",
+            confidence=1.0,
+        ))
+    await db.commit()
+    return {"ok": True, "letterhead": payload}
+
+
+@router.post("/letterhead/upload")
+async def upload_letterhead_image(
+    file: UploadFile = File(...),
+    position: str = Form(default="header"),  # "header" | "footer"
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """
+    Upload top header or bottom footer letterhead image (PNG/JPG/WebP/PDF first page).
+    Normalized & stored as persistent Data URI in PostgreSQL so it survives container restarts
+    and embeds cleanly into generated .DOCX bids & previews.
+    """
+    if position not in ("header", "footer"):
+        raise HTTPException(status_code=400, detail="position must be 'header' or 'footer'")
+
+    content = await file.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Letterhead image exceeds 5MB limit")
+
+    mime = file.content_type or "image/png"
+    filename = (file.filename or "").lower()
+
+    # If user uploads a PDF letterhead page, rasterize top/bottom or full page cleanly via PyMuPDF
+    img_bytes = content
+    out_mime = mime
+    if filename.endswith(".pdf") or mime == "application/pdf":
+        try:
+            try:
+                import pymupdf as fitz
+            except ImportError:
+                import fitz
+            doc = fitz.open(stream=content, filetype="pdf")
+            page = doc[0]
+            pix = page.get_pixmap(dpi=150, alpha=False)
+            img_bytes = pix.tobytes("png")
+            out_mime = "image/png"
+            doc.close()
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Could not convert PDF letterhead to image: {e}")
+
+    # Compress/resize large images safely with Pillow so DB JSONB stays snappy
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(img_bytes))
+        if im.mode not in ("RGB", "RGBA"):
+            im = im.convert("RGB")
+        max_w = 1400
+        if im.width > max_w:
+            ratio = max_w / im.width
+            im = im.resize((max_w, int(im.height * ratio)), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        if im.mode == "RGBA":
+            im.save(buf, format="PNG", optimize=True)
+            out_mime = "image/png"
+        else:
+            im.save(buf, format="JPEG", quality=88, optimize=True)
+            out_mime = "image/jpeg"
+        img_bytes = buf.getvalue()
+    except Exception:
+        pass
+
+    b64 = base64.b64encode(img_bytes).decode("ascii")
+    data_url = f"data:{out_mime};base64,{b64}"
+
+    res = await db.execute(
+        select(CompanyFact).where(
+            CompanyFact.tenant_id == user.tenant_id,
+            CompanyFact.fact_key == "company_letterhead_config",
+        )
+    )
+    fact = res.scalar_one_or_none()
+    cfg = {**DEFAULT_LETTERHEAD, **(fact.json_payload or {})} if fact else dict(DEFAULT_LETTERHEAD)
+    cfg["enabled"] = True
+    if position == "header":
+        cfg["header_mode"] = "image"
+        cfg["header_image_data_url"] = data_url
+    else:
+        cfg["footer_mode"] = "image"
+        cfg["footer_image_data_url"] = data_url
+
+    if fact:
+        fact.json_payload = cfg
+    else:
+        db.add(CompanyFact(
+            id=uuid.uuid4(),
+            tenant_id=user.tenant_id,
+            fact_category="letterhead",
+            fact_key="company_letterhead_config",
+            raw_value="Letterhead Configured",
+            json_payload=cfg,
+            verification_status="verified",
+            confidence=1.0,
+        ))
+
+    await db.commit()
+    return {"ok": True, "position": position, "data_url": data_url, "letterhead": cfg}

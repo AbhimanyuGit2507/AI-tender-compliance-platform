@@ -201,7 +201,10 @@ async def list_tenders(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """List all tenders for the authenticated tenant with requirement counts."""
+    """List all tenders for the authenticated tenant with requirement counts and stale-job recovery."""
+    from datetime import datetime, timedelta
+    from app.services.ingestion import normalize_tender_value_to_inr, run_direct_ingestion
+
     result = await db.execute(
         select(Tender)
         .where(Tender.tenant_id == user.tenant_id)
@@ -209,6 +212,49 @@ async def list_tenders(
         .limit(50)
     )
     tenders = result.scalars().all()
+
+    # Auto-recover or cleanly close stale "processing" tenders older than 3 minutes
+    stale_cutoff = datetime.utcnow() - timedelta(minutes=3)
+    storage = get_storage_backend()
+    dirty_recovery = False
+    for t in tenders:
+        if t.status in ("processing", "pending") and t.updated_at and t.updated_at < stale_cutoff:
+            docs_q = await db.execute(select(TenderDocument).where(TenderDocument.tender_id == t.id))
+            t_docs = docs_q.scalars().all()
+            requeued = False
+            for d in t_docs:
+                if d.storage_key:
+                    try:
+                        # Check if local file still exists (ephemeral Render disk may wipe on restart)
+                        raw = await storage.get(d.storage_key)
+                        if raw:
+                            asyncio.create_task(
+                                run_direct_ingestion(
+                                    tenant_id=str(user.tenant_id),
+                                    tender_id=str(t.id),
+                                    doc_id=str(d.id),
+                                    storage_key=d.storage_key,
+                                    filename=d.filename,
+                                    doc_category=d.doc_category,
+                                    is_corrigendum=d.is_corrigendum,
+                                )
+                            )
+                            requeued = True
+                    except Exception:
+                        pass
+            if not requeued:
+                t.status = "error"
+                t.summary_jsonb = {
+                    **(t.summary_jsonb or {}),
+                    "error": "Processing interrupted by server restart. Please re-upload the PDF document.",
+                }
+                for d in t_docs:
+                    if d.processing_status in ("queued", "processing"):
+                        d.processing_status = "error"
+                        d.processing_error = "Interrupted during server restart; please re-upload."
+                dirty_recovery = True
+    if dirty_recovery:
+        await db.commit()
 
     # Get requirement counts per tender
     counts_res = await db.execute(
@@ -228,10 +274,14 @@ async def list_tenders(
             "authority": t.authority,
             "reference_no": t.reference_no,
             "closing_at": t.closing_at.isoformat() if t.closing_at else None,
-            "estimated_value_inr": float(t.estimated_value_inr) if t.estimated_value_inr else None,
-            "emd_inr": float(t.emd_inr) if t.emd_inr else None,
+            "estimated_value_inr": normalize_tender_value_to_inr(float(t.estimated_value_inr)) if t.estimated_value_inr else None,
+            "emd_inr": float(t.emd_inr) if t.emd_inr is not None else None,
+            "pbg_percent": float(t.pbg_percent) if t.pbg_percent else None,
+            "contract_period_years": float(t.contract_period_years) if t.contract_period_years else None,
+            "evaluation_type": t.evaluation_type,
             "readiness_score": t.readiness_score,
             "status": t.status,
+            "summary": t.summary_jsonb,
             "requirements_count": req_counts.get(t.id, 0),
             "created_at": t.created_at.isoformat(),
         }
@@ -286,14 +336,15 @@ async def get_tender(
     )
     comp_records = comp_result.scalars().all()
 
+    from app.services.ingestion import normalize_tender_value_to_inr
     return {
         "id": str(tender.id),
         "title": tender.title,
         "authority": tender.authority,
         "reference_no": tender.reference_no,
         "closing_at": tender.closing_at.isoformat() if tender.closing_at else None,
-        "estimated_value_inr": float(tender.estimated_value_inr) if tender.estimated_value_inr else None,
-        "emd_inr": float(tender.emd_inr) if tender.emd_inr else None,
+        "estimated_value_inr": normalize_tender_value_to_inr(float(tender.estimated_value_inr)) if tender.estimated_value_inr else None,
+        "emd_inr": float(tender.emd_inr) if tender.emd_inr is not None else None,
         "pbg_percent": float(tender.pbg_percent) if tender.pbg_percent else None,
         "contract_period_years": float(tender.contract_period_years) if tender.contract_period_years else None,
         "evaluation_type": tender.evaluation_type,

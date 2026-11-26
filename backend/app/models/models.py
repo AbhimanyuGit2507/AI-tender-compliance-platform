@@ -632,3 +632,30 @@ class NewsletterSubscriber(Base):
     )
 
 
+# ════════════════════════════════════════════════════════════════════
+# TABLE 20 — company_documents (AI-Analyzed Tendering Profile Docs)
+# ════════════════════════════════════════════════════════════════════
+
+class CompanyDocument(Base):
+    __tablename__ = "company_documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(64), nullable=False)
+    doc_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extracted_facts_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    analysis_status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="analyzed")
+    analysis_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expiry_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_company_docs_tenant_cat", "tenant_id", "category"),
+    )
+
+
+

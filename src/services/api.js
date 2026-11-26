@@ -380,6 +380,72 @@ class ApiService {
     });
   }
 
+  async listCompanyDocuments() {
+    return await this.request('/api/company/documents');
+  }
+
+  async uploadCompanyDocument(file, category, docType) {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('category', category);
+    formData.append('doc_type', docType);
+
+    const headers = {};
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+
+    const res = await fetch(`${API_BASE_URL}/api/company/documents`, {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Document upload failed');
+    }
+    return await res.json();
+  }
+
+  async deleteCompanyDocument(docId) {
+    return await this.request(`/api/company/documents/${docId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getCompanyLetterhead() {
+    return await this.request('/api/company/letterhead');
+  }
+
+  async updateCompanyLetterhead(config) {
+    return await this.request('/api/company/letterhead', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    });
+  }
+
+  async uploadLetterheadImage(file, position) {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('position', position);
+
+    const headers = {};
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+
+    const res = await fetch(`${API_BASE_URL}/api/company/letterhead/upload`, {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Letterhead upload failed');
+    }
+    return await res.json();
+  }
+
   async getCompanyCredits() {
     return await this.request('/api/company/credits');
   }

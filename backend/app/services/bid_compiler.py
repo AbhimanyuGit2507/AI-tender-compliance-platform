@@ -431,43 +431,117 @@ Include the following structured sections:
 
     # ── 3. DOCX Compilation ──────────────────────────────────────────
 
-    def compile_to_docx(self, sections: dict[str, str], company_name: str) -> bytes:
+    def compile_to_docx(
+        self,
+        sections: dict[str, str],
+        company_name: str,
+        letterhead_config: dict[str, Any] | None = None,
+        doc_type: str = "all",
+    ) -> bytes:
         """
         Compile all bid sections into a formatted Word (.docx) document.
-        Uses python-docx if installed, otherwise produces a structured text buffer.
+        Automatically embeds the tenant's uploaded Top Header & Bottom Footer Letterhead
+        on every page (skipping non-judicial stamp paper affidavits per Indian rules).
         """
         try:
+            import base64
             import docx
             from docx.shared import Inches, Pt, RGBColor
             from docx.enum.text import WD_ALIGN_PARAGRAPH
 
             doc = docx.Document()
 
-            # Set standard margins (1 inch)
+            lh = letterhead_config or {}
+            lh_enabled = bool(lh.get("enabled", False))
+            apply_mode = lh.get("apply_mode", "all_except_stamp")
+            is_stamp_doc = doc_type in ("non_blacklisting", "jv_agreement")
+            should_apply_lh = lh_enabled and not (apply_mode == "all_except_stamp" and is_stamp_doc)
+
+            has_top_lh = should_apply_lh and (
+                (lh.get("header_mode") == "image" and lh.get("header_image_data_url"))
+                or bool(lh.get("header_text"))
+            )
+            has_bot_lh = should_apply_lh and (
+                (lh.get("footer_mode") == "image" and lh.get("footer_image_data_url"))
+                or bool(lh.get("footer_text"))
+            )
+
+            def _decode_data_url(data_url: str) -> io.BytesIO | None:
+                try:
+                    if "," in data_url:
+                        _, b64 = data_url.split(",", 1)
+                    else:
+                        b64 = data_url
+                    return io.BytesIO(base64.b64decode(b64))
+                except Exception:
+                    return None
+
+            # Set margins & inject Top/Bottom Letterhead into Word section header/footer
             for section in doc.sections:
-                section.top_margin = Inches(1)
-                section.bottom_margin = Inches(1)
-                section.left_margin = Inches(1)
-                section.right_margin = Inches(1)
+                section.top_margin = Inches(1.25 if has_top_lh else 0.9)
+                section.bottom_margin = Inches(1.1 if has_bot_lh else 0.9)
+                section.left_margin = Inches(0.9)
+                section.right_margin = Inches(0.9)
+                section.header_distance = Inches(0.25)
+                section.footer_distance = Inches(0.25)
 
-            # Header / Title
-            p_title = doc.add_paragraph()
-            p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run_title = p_title.add_run("BID SUBMISSION PACKAGE\n")
-            run_title.bold = True
-            run_title.font.size = Pt(18)
-            run_title.font.name = "Arial"
-            run_title.font.color.rgb = RGBColor(11, 31, 51)  # Primary Navy
+                if should_apply_lh:
+                    # Top Header
+                    header = section.header
+                    hp = header.paragraphs[0] if header.paragraphs else header.add_paragraph()
+                    hp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    if lh.get("header_mode") == "image" and lh.get("header_image_data_url"):
+                        img_stream = _decode_data_url(lh["header_image_data_url"])
+                        if img_stream:
+                            hp.add_run().add_picture(img_stream, width=Inches(6.6))
+                    elif lh.get("header_text"):
+                        r_main = hp.add_run(str(lh["header_text"]).strip() + "\n")
+                        r_main.bold = True
+                        r_main.font.size = Pt(14)
+                        r_main.font.color.rgb = RGBColor(15, 23, 42)
+                        if lh.get("header_subtext"):
+                            r_sub = hp.add_run(str(lh["header_subtext"]).strip() + "\n")
+                            r_sub.font.size = Pt(9)
+                            r_sub.font.color.rgb = RGBColor(71, 85, 105)
+                        r_div = hp.add_run("_" * 82)
+                        r_div.font.size = Pt(8)
+                        r_div.font.color.rgb = RGBColor(148, 163, 184)
 
-            run_sub = p_title.add_run(f"Tender: {self.tender.title}\nRef No: {self.tender.reference_no or 'N/A'}\n")
-            run_sub.font.size = Pt(12)
-            run_sub.font.color.rgb = RGBColor(37, 99, 235)  # Primary Blue
+                    # Bottom Footer
+                    footer = section.footer
+                    fp = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
+                    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    if lh.get("footer_mode") == "image" and lh.get("footer_image_data_url"):
+                        f_stream = _decode_data_url(lh["footer_image_data_url"])
+                        if f_stream:
+                            fp.add_run().add_picture(f_stream, width=Inches(6.6))
+                    elif lh.get("footer_text"):
+                        r_fdiv = fp.add_run("_" * 82 + "\n")
+                        r_fdiv.font.size = Pt(8)
+                        r_fdiv.font.color.rgb = RGBColor(148, 163, 184)
+                        rf = fp.add_run(str(lh["footer_text"]).strip())
+                        rf.font.size = Pt(8.5)
+                        rf.font.color.rgb = RGBColor(71, 85, 105)
 
-            run_comp = p_title.add_run(f"Submitted by: {company_name}\nDate: {datetime.now().strftime('%d %B %Y')}")
-            run_comp.font.size = Pt(11)
-            run_comp.font.color.rgb = RGBColor(100, 116, 139)
+            # Document Cover / Title Banner (for full bundle or methodology; single letters go straight on letterhead)
+            if doc_type in ("all", "methodology", "tech_methodology", "qc_plan", "hse_plan"):
+                p_title = doc.add_paragraph()
+                p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                run_title = p_title.add_run("BID SUBMISSION PACKAGE\n")
+                run_title.bold = True
+                run_title.font.size = Pt(17)
+                run_title.font.name = "Arial"
+                run_title.font.color.rgb = RGBColor(11, 31, 51)
 
-            doc.add_page_break()
+                run_sub = p_title.add_run(f"Tender: {self.tender.title}\nRef No: {self.tender.reference_no or 'N/A'}\n")
+                run_sub.font.size = Pt(11.5)
+                run_sub.font.color.rgb = RGBColor(37, 99, 235)
+
+                run_comp = p_title.add_run(f"Submitted by: {company_name}\nDate: {datetime.now().strftime('%d %B %Y')}")
+                run_comp.font.size = Pt(10.5)
+                run_comp.font.color.rgb = RGBColor(100, 116, 139)
+
+                doc.add_page_break()
 
             # Sections
             for sec_title, sec_content in sections.items():

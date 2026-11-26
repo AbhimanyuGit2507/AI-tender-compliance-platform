@@ -70,8 +70,8 @@ export function Workspace() {
   const [liveCorrigenda, setLiveCorrigenda] = useState([]);
   const [liveGeneratedDocs, setLiveGeneratedDocs] = useState([]);
 
-  // Split-screen right canvas tab: 'telemetry' | 'pdf' | 'boq' | 'compiler'
-  const [canvasTab, setCanvasTab] = useState('telemetry');
+  // Split-screen right canvas tab: 'summary' (FIRST) | 'telemetry' | 'pdf' | 'boq' | 'compiler'
+  const [canvasTab, setCanvasTab] = useState('summary');
   const [focusedClause, setFocusedClause] = useState(null);
 
   // Collapsible Agent Trace Drawer
@@ -184,13 +184,26 @@ I have initialized **${stageTitle}** on **${currentTender.title}** (Ref: \`${cur
         if (!isSubscribed) return;
 
         if (compRes.status === 'fulfilled' && compRes.value) {
-          setLiveCompliance(compRes.value);
-          if (
-            compRes.value.readiness_score !== undefined &&
-            compRes.value.readiness_score !== currentTender.readinessScore
-          ) {
-            updateTender(currentTender.id, { readinessScore: compRes.value.readiness_score });
-          }
+          const cv = compRes.value;
+          setLiveCompliance(cv);
+          const v = cv.eligibility_verdict;
+          const mappedVerdict =
+            v === 'ELIGIBLE'
+              ? 'Eligible'
+              : v === 'NOT_ELIGIBLE'
+              ? 'Not Eligible'
+              : v === 'CONDITIONALLY_ELIGIBLE'
+              ? 'Conditional'
+              : v === 'PROFILE_INCOMPLETE'
+              ? 'Profile Incomplete'
+              : currentTender.verdict;
+          updateTender(currentTender.id, {
+            readinessScore: cv.readiness_score !== undefined ? cv.readiness_score : currentTender.readinessScore,
+            eligibilityVerdict: v,
+            creditGuardActive: Boolean(cv.credit_guard_active || v === 'NOT_ELIGIBLE'),
+            disqualificationReasons: Array.isArray(cv.disqualification_reasons) ? cv.disqualification_reasons : [],
+            verdict: mappedVerdict,
+          });
         }
         if (boqRes.status === 'fulfilled' && boqRes.value) {
           setLiveBOQ(boqRes.value);
@@ -236,6 +249,20 @@ I have initialized **${stageTitle}** on **${currentTender.title}** (Ref: \`${cur
   // Handle stage unlocking with delta credits & backend math evaluation
   const handleAdvanceStage = async (targetStage) => {
     if (!currentTender) return;
+    const eligVerdict = liveCompliance?.eligibility_verdict || currentTender.eligibilityVerdict;
+    if (targetStage === 3 && eligVerdict === 'NOT_ELIGIBLE') {
+      setCanvasTab('compiler');
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `guard-stage-${Date.now()}`,
+          role: 'agent',
+          text: `🛡️ **Credit-Protection Guard**: Stage 3 Bid Documentation (+${getStageDeltaCost(currentTender.pipelineStage || 0, 3)} Cr) was paused because your Company Profile evaluates as **NOT ELIGIBLE** for this tender. Your AI credits were NOT deducted.`,
+        },
+      ]);
+      return;
+    }
+
     const deltaCost = getStageDeltaCost(currentTender.pipelineStage || 0, targetStage);
 
     if (credits < deltaCost) {
@@ -243,7 +270,18 @@ I have initialized **${stageTitle}** on **${currentTender.title}** (Ref: \`${cur
       return;
     }
 
-    runTenderStage(currentTender.id, targetStage);
+    const stageRes = runTenderStage(currentTender.id, targetStage);
+    if (stageRes?.pausedOnBlocker) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `guard-blocker-${Date.now()}`,
+          role: 'agent',
+          text: `🛡️ **Credit-Protection Guard**: Paused before Stage 3 to protect **${stageRes.savedCredits || 60} AI credits** — blocker: ${stageRes.blockerSummary || 'Mandatory eligibility shortfall'}.`,
+        },
+      ]);
+      return;
+    }
     const stageName = targetStage === 2 ? 'Stage 2 (CPWD Math Audit)' : 'Stage 3 (Full Bid Compilation)';
 
     let extraDetails = '';
@@ -543,8 +581,22 @@ I have initialized **${stageTitle}** on **${currentTender.title}** (Ref: \`${cur
     }));
   };
 
-  // Compile individual bid document & trigger instant .DOCX download
-  const handleCompileDoc = async (docType, docName) => {
+  // Compile individual bid document & trigger instant .DOCX download (guarded against NOT_ELIGIBLE waste)
+  const handleCompileDoc = async (docType, docName, options = {}) => {
+    const eligVerdict = liveCompliance?.eligibility_verdict || currentTender?.eligibilityVerdict;
+    const isBlocked = eligVerdict === 'NOT_ELIGIBLE' && !options.forceOverride;
+    if (isBlocked) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `guard-${Date.now()}`,
+          role: 'agent',
+          text: `🛡️ **Credit-Protection Guard Activated**: Bid document compilation for **${docName}** was paused because your company currently evaluates as **NOT ELIGIBLE** for this tender. Update your Company Profile documents or explicitly confirm override in the Bid Drafter tab if you still wish to spend AI credits.`,
+        },
+      ]);
+      return;
+    }
+
     setCompilingDoc(docType);
     try {
       if (currentTender.backendId) {
