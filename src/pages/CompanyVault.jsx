@@ -287,10 +287,10 @@ export function CompanyVault() {
     setAddingProject(true);
     try {
       await api.addCompanyProject({
-        title: newProject.title.trim(),
+        name: newProject.title.trim(),
+        client: newProject.authority.trim() || 'Government Authority',
         value_inr: parseFloat(newProject.valueCr) * 1e7,
-        year: parseInt(newProject.year, 10) || 2025,
-        authority: newProject.authority.trim() || 'Government Authority',
+        completion_year: parseInt(newProject.year, 10) || 2025,
       });
       if (refreshCompanyVault) await refreshCompanyVault();
       setNewProject({ title: '', valueCr: '', year: '2025', authority: '' });
