@@ -216,9 +216,9 @@ export function CompanyVault() {
         turnovers:
           avgTurn > 0
             ? [
-                { fy: 'FY 2023-24', value_inr: avgTurn * 1e7 },
-                { fy: 'FY 2024-25', value_inr: avgTurn * 1e7 },
-                { fy: 'FY 2025-26', value_inr: avgTurn * 1e7 },
+                { year: 2024, value_inr: avgTurn * 1e7, display: `FY 2023-24: ₹${avgTurn} Cr` },
+                { year: 2025, value_inr: avgTurn * 1e7, display: `FY 2024-25: ₹${avgTurn} Cr` },
+                { year: 2026, value_inr: avgTurn * 1e7, display: `FY 2025-26: ₹${avgTurn} Cr` },
               ]
             : undefined,
       };
@@ -919,8 +919,10 @@ export function CompanyVault() {
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {checklist.map((cat) => {
+                  const catItems = cat.docs || cat.items || [];
+                  const catTitle = cat.category_label || cat.title || cat.category;
                   const isOpen = openCategories[cat.category] !== false;
-                  const catUploadedCount = cat.items.filter((it) => Boolean(docsByType[it.doc_type])).length;
+                  const catUploadedCount = catItems.filter((it) => Boolean(docsByType[it.doc_type])).length;
                   const accentColor = CATEGORY_COLORS[cat.category] || 'var(--accent-primary)';
 
                   return (
@@ -967,10 +969,10 @@ export function CompanyVault() {
                           </div>
                           <div>
                             <div style={{ fontSize: 13.5, fontWeight: 750, color: 'var(--text-primary)' }}>
-                              {cat.title}
+                              {catTitle}
                             </div>
                             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                              {cat.items.length} document types · {catUploadedCount} uploaded
+                              {catItems.length} document types · {catUploadedCount} uploaded
                             </div>
                           </div>
                         </div>
@@ -983,9 +985,11 @@ export function CompanyVault() {
 
                       {isOpen && (
                         <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          {cat.items.map((item) => {
+                          {catItems.map((item) => {
                             const existingDoc = docsByType[item.doc_type];
                             const isUploadingThis = uploadingDocType === item.doc_type;
+                            const itemLabel = item.title || item.label || item.doc_type;
+                            const itemDesc = item.subtitle || item.description || '';
 
                             return (
                               <div
@@ -1007,7 +1011,7 @@ export function CompanyVault() {
                                     <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                                       <FileText size={14} color={existingDoc ? '#10b981' : 'var(--text-muted)'} />
                                       <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)' }}>
-                                        {item.label}
+                                        {itemLabel}
                                       </span>
                                       <span
                                         style={{
@@ -1019,12 +1023,17 @@ export function CompanyVault() {
                                           color: existingDoc ? '#10b981' : '#f59e0b',
                                         }}
                                       >
-                                        {existingDoc ? 'Analyzed ✓' : 'Recommended'}
+                                        {existingDoc ? 'Analyzed ✓' : (item.priority || 'Recommended')}
                                       </span>
                                     </div>
                                     <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
-                                      {item.description}
+                                      {itemDesc}
                                     </div>
+                                    {item.impact && !existingDoc && (
+                                      <div style={{ fontSize: 10.5, color: 'var(--accent-primary)', marginTop: 2 }}>
+                                        {item.impact}
+                                      </div>
+                                    )}
                                   </div>
 
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
