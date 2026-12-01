@@ -658,4 +658,43 @@ class CompanyDocument(Base):
     )
 
 
+# ════════════════════════════════════════════════════════════════════
+# TABLE 21 — payment_orders (Authoritative Razorpay Order -> Credit Binding)
+# ════════════════════════════════════════════════════════════════════
+
+class PaymentOrder(Base):
+    __tablename__ = "payment_orders"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    plan_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    plan_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    order_id: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    payment_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    receipt: Mapped[str] = mapped_column(String(64), nullable=False)
+    invoice_no: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount_inr: Mapped[int] = mapped_column(Integer, nullable=False)
+    credits_to_grant: Mapped[int] = mapped_column(Integer, nullable=False)
+    validity_days: Mapped[int] = mapped_column(Integer, nullable=False, server_default="365")
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, server_default="INR")
+    mode: Mapped[str] = mapped_column(String(24), nullable=False, server_default="razorpay")
+    payment_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="created")
+    buyer_gstin: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    buyer_company: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    metadata_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_payment_orders_tenant_status", "tenant_id", "status"),
+        Index("ix_payment_orders_created", "created_at"),
+    )
+
+
 

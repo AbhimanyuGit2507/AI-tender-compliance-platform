@@ -295,3 +295,27 @@ describe('6. Client Requirements: Eligibility Gate, Unit Normalization & Letterh
     assert.strictEqual(overridden.blocked, false);
   });
 });
+
+describe('7. Razorpay Payment Order Security & Credit Integrity Suite', () => {
+  test('Frontend checkout modules avoid calling admin-only /top-up endpoint on user purchase', () => {
+    const modalCode = fs.readFileSync(path.resolve('src/components/modals/CreditTopUpModal.jsx'), 'utf8');
+    const settingsCode = fs.readFileSync(path.resolve('src/pages/Settings.jsx'), 'utf8');
+    const storeCode = fs.readFileSync(path.resolve('src/context/BidKaroStoreContext.jsx'), 'utf8');
+
+    assert.strictEqual(modalCode.includes('topUpCredits'), false, 'CreditTopUpModal must not call topUpCredits');
+    assert.strictEqual(settingsCode.includes('topUpCredits'), false, 'Settings must not call topUpCredits');
+    assert.strictEqual(
+      storeCode.includes('api.topUpCredits'),
+      false,
+      'BidKaroStoreContext purchaseCreditPack must not double-credit via api.topUpCredits'
+    );
+  });
+
+  test('Backend Razorpay router restricts /top-up to admin and checks PaymentOrder on verify-payment', () => {
+    const plansCode = fs.readFileSync(path.resolve('backend/app/api/plans.py'), 'utf8');
+    assert.strictEqual(plansCode.includes('Depends(require_admin_user)'), true);
+    assert.strictEqual(plansCode.includes('PaymentOrder.order_id == body.razorpay_order_id'), true);
+    assert.strictEqual(plansCode.includes('order.credits_to_grant'), true);
+    assert.strictEqual(plansCode.includes('status_code=503'), true);
+  });
+});

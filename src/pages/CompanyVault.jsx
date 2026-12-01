@@ -464,7 +464,7 @@ export function CompanyVault() {
 
       {/* TAB 1: COMPANY DETAILS + RECOMMENDED DOCUMENTS CHECKLIST */}
       {activeTab === 'details' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: 18, alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(400px, 100%), 1fr))', gap: 18, alignItems: 'start' }}>
           {/* LEFT COLUMN: COMPANY DETAILS & FINANCIAL METRICS */}
           <form onSubmit={handleSaveVault} className="glass-pod" style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

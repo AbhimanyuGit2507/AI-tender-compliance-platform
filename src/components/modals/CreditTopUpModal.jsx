@@ -1,66 +1,43 @@
-import React, { useState } from 'react';
-import { X, Zap, Check, ShieldCheck, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Zap, Check, ShieldCheck, AlertCircle, Smartphone } from 'lucide-react';
 import { useBidKaroStore } from '../../context/BidKaroStoreContext';
 import { useAuth } from '../../context/AuthContext';
-import { startRazorpayCheckout } from '../../services/razorpay';
+import {
+  startRazorpayCheckout,
+  preloadRazorpaySDK,
+  fetchNormalizedPacks,
+  FALLBACK_PACKS,
+} from '../../services/razorpay';
+import api from '../../services/api';
 import { PaymentSuccessModal } from './PaymentSuccessModal';
-
-const PACKS = [
-  {
-    id: 'single_pack',
-    title: 'Single Tender Pass',
-    badge: '1 Full Tender',
-    credits: 100,
-    priceInr: 199,
-    effective: '₹199 / tender',
-    features: [
-      'Stage 1: Complete NIT & Risk Screening',
-      'Stage 2: Detailed Eligibility & Risk Audit',
-      'Stage 3: Submission-Ready Bid Package (.DOCX)',
-      '1 Corrigendum Impact Sync included',
-    ],
-  },
-  {
-    id: 'growth_pack',
-    title: 'Active Bidder 5-Tender Pack',
-    badge: 'Most Popular',
-    popular: true,
-    credits: 500,
-    priceInr: 499,
-    effective: '₹99.8 / tender',
-    features: [
-      '5 Complete Tender Lifecycles',
-      'Unlimited Corrigendum Clause Diffs',
-      'Priority OCR & Annexure Extraction',
-      'Pre-Bid Relaxation Letter Generator',
-      'Direct .DOCX & .XLSX Export Bundles',
-    ],
-  },
-  {
-    id: 'pro_contractor',
-    title: 'Enterprise EPC 15-Tender Pack',
-    badge: 'Best Value · 67% Off',
-    credits: 1500,
-    priceInr: 999,
-    effective: '₹66.6 / tender',
-    features: [
-      '15 Complete Tender Lifecycles',
-      'Multi-User Shared Company Vault',
-      'Custom JV Partner Split Solver',
-      'Dedicated EPC Compliance Support',
-      'Two-Layer Final Bid Red-Flag Audit',
-    ],
-  },
-];
 
 export function CreditTopUpModal({ isOpen, onClose }) {
   const { credits, purchaseCreditPack, companyVault } = useBidKaroStore();
   const { user } = useAuth();
+  const [packs, setPacks] = useState(FALLBACK_PACKS);
+  const [gatewayConfig, setGatewayConfig] = useState(null);
   const [purchasedPack, setPurchasedPack] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentResult, setPaymentResult] = useState(null);
   const [successModalOpen, setSuccessModalOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    preloadRazorpaySDK();
+    let mounted = true;
+    Promise.all([
+      fetchNormalizedPacks(),
+      api.getRazorpayConfig().catch(() => null),
+    ]).then(([loadedPacks, cfg]) => {
+      if (!mounted) return;
+      if (loadedPacks?.length) setPacks(loadedPacks);
+      if (cfg) setGatewayConfig(cfg);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [isOpen]);
 
   if (!isOpen && !successModalOpen) return null;
 
@@ -78,12 +55,17 @@ export function CreditTopUpModal({ isOpen, onClose }) {
       onStart: () => setIsProcessing(true),
       onSuccess: (res) => {
         setIsProcessing(false);
-        purchaseCreditPack(pack.title, res.creditsAdded || pack.credits, res.amountInr || pack.priceInr);
-        setPurchasedPack(pack.title);
+        purchaseCreditPack(
+          res.planTitle || pack.title,
+          res.creditsAdded || pack.credits,
+          res.amountInr || pack.priceInr,
+          res
+        );
+        setPurchasedPack(res.planTitle || pack.title);
         setPaymentResult({
           ...res,
-          planTitle: pack.title,
-          amountInr: pack.priceInr,
+          planTitle: res.planTitle || pack.title,
+          amountInr: res.amountInr || pack.priceInr,
           creditsAdded: res.creditsAdded || pack.credits,
         });
         setSuccessModalOpen(true);
@@ -151,6 +133,29 @@ export function CreditTopUpModal({ isOpen, onClose }) {
               </button>
             </div>
 
+            {/* Gateway Notice when unconfigured */}
+            {gatewayConfig && gatewayConfig.mode === 'unconfigured' && (
+              <div
+                style={{
+                  margin: '16px 24px 0 24px',
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  background: 'rgba(245, 158, 11, 0.12)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  color: '#FBBF24',
+                  fontSize: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                <span>
+                  Live Razorpay merchant keys are awaiting activation in backend settings. Ask workspace admin to configure <code>RAZORPAY_KEY_ID</code> &amp; <code>RAZORPAY_KEY_SECRET</code>.
+                </span>
+              </div>
+            )}
+
             {/* Error Message if payment failed */}
             {errorMessage && (
               <div
@@ -196,11 +201,11 @@ export function CreditTopUpModal({ isOpen, onClose }) {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
                   gap: 16,
                 }}
               >
-                {PACKS.map((pack) => (
+                {packs.map((pack) => (
                   <div
                     key={pack.id}
                     className="surface-card"
@@ -285,7 +290,7 @@ export function CreditTopUpModal({ isOpen, onClose }) {
                 ))}
               </div>
 
-              {/* Guarantee / Delta explanation */}
+              {/* Guarantee / Express UPI + Delta explanation */}
               <div
                 style={{
                   padding: '12px 16px',
@@ -295,18 +300,23 @@ export function CreditTopUpModal({ isOpen, onClose }) {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 10,
                   fontSize: 12,
                   color: 'var(--text-secondary)',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <ShieldCheck size={16} color="var(--accent-teal)" />
+                  <Smartphone size={15} color="var(--accent-primary)" />
                   <span>
-                    <strong>No-Double-Charging Guarantee:</strong> Delta deductions ensure you only pay the incremental credit difference between stages.
+                    <strong>Express UPI / QR · Cards · NetBanking:</strong> Incremental stage credits never double-charge.
                   </span>
                 </div>
-                <div className="signature-stamp">
-                  ✓ Instant GST Invoicing (SAC 998313)
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <ShieldCheck size={15} color="var(--accent-teal)" />
+                  <span className="signature-stamp">
+                    ✓ Instant GST Invoice (SAC 998313)
+                  </span>
                 </div>
               </div>
             </div>

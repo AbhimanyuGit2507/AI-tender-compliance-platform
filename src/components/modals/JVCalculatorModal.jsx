@@ -16,17 +16,25 @@ import {
 export function JVCalculatorModal({ isOpen, onClose, tender, companyVault }) {
   if (!isOpen) return null;
 
-  const tenderValueCr = tender?.estimated_value_inr
+  const tenderValueCr = tender?.estimatedValueCr
+    ? Number(tender.estimatedValueCr)
+    : tender?.estimated_value_inr
     ? tender.estimated_value_inr / 1e7
     : tender?.valueCr || 25.0;
   const contractYears = tender?.contract_period_years || 1.5;
 
   // Partner 1 (Lead Partner)
-  const [leadName, setLeadName] = useState(companyVault?.companyName || 'Shivalik Infrastructure Pvt Ltd');
+  const [leadName, setLeadName] = useState(companyVault?.companyName || 'Lead Contractor Pvt Ltd');
   const [leadEquity, setLeadEquity] = useState(51.0);
-  const [leadTurnoverCr, setLeadTurnoverCr] = useState(companyVault?.quickMetrics?.turnover3YrAvgCr || 18.0);
-  const [leadSolvencyCr, setLeadSolvencyCr] = useState(companyVault?.quickMetrics?.solvencyCr || 8.0);
-  const [leadCommitmentsBCr, setLeadCommitmentsBCr] = useState(4.0);
+  const [leadTurnoverCr, setLeadTurnoverCr] = useState(
+    Number(companyVault?.turnover3YrAvgCr) || Number(companyVault?.quickMetrics?.turnover3YrAvgCr) || 18.0
+  );
+  const [leadSolvencyCr, setLeadSolvencyCr] = useState(
+    Number(companyVault?.solvencyCr) || Number(companyVault?.quickMetrics?.solvencyCr) || 8.0
+  );
+  const [leadCommitmentsBCr, setLeadCommitmentsBCr] = useState(
+    Number(companyVault?.existingCommitmentsBCr) || 4.0
+  );
 
   // Partner 2 (JV Associate Partner)
   const [partnerName, setPartnerName] = useState('Apex Road Builders LLP');
@@ -85,7 +93,7 @@ AND
 2. M/s ${partnerName} (JV Partner - ${partnerEquity}%)
 
 For Tender: ${tender?.title || 'Public Works Tender'}
-Ref: ${tender?.reference_no || 'NIT Reference'}
+Ref: ${tender?.refNo || tender?.reference_no || 'NIT Reference'}
 Tender Value: ₹${tenderValueCr.toFixed(2)} Crores | Period: ${contractYears} Years
 
 1. The Parties have formed a Joint Venture named "M/s ${leadName} - ${partnerName} JV".

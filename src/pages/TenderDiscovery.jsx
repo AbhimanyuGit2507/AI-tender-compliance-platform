@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import api from '../services/api';
+import { useBidKaroStore } from '../context/BidKaroStoreContext';
 
 const PORTALS = [
   { id: 'all', label: 'All Portals' },
@@ -52,6 +53,8 @@ function formatLakh(val) {
 
 export function TenderDiscovery({ showToast }) {
   const navigate = useNavigate();
+  const { companyVault } = useBidKaroStore();
+  const isMsmeRegistered = Boolean(companyVault?.isMsme || companyVault?.udyamNo);
   const [feed, setFeed] = useState([]);
   const [loading, setLoading] = useState(true);
   const [importingId, setImportingId] = useState(null);
@@ -203,7 +206,7 @@ export function TenderDiscovery({ showToast }) {
       {/* ── KPI Stats Banner ───────────────────────────────────────── */}
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(4, 1fr)',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
         gap: 16,
         marginBottom: 24,
       }}>
@@ -271,12 +274,12 @@ export function TenderDiscovery({ showToast }) {
           <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             MSME GFR 170 Status
           </div>
-          <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--color-purple)', marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ fontSize: 20, fontWeight: 800, color: isMsmeRegistered ? 'var(--color-purple)' : 'var(--color-text-primary)', marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
             <Zap size={18} />
-            EMD Exempted
+            {isMsmeRegistered ? 'EMD Exempted' : 'Standard EMD'}
           </div>
           <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 2 }}>
-            UDYAM MSE registered (100% waiver)
+            {isMsmeRegistered ? 'UDYAM MSE verified in Vault' : 'Add UDYAM in Vault for MSME waiver'}
           </div>
         </div>
       </div>

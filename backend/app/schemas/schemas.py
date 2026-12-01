@@ -337,6 +337,11 @@ class PlanTier(BaseModel):
     name: str
     price_inr: int
     tender_credits: int
+    credits: int | None = None
+    badge: str | None = None
+    effective_per_tender: int | None = None
+    is_popular: bool = False
+    validity_days: int | None = None
     features: list[str]
 
 

@@ -30,8 +30,9 @@ export function BOQCorrigendaTab({
   const boqItems = (() => {
     if (liveBOQ?.items && liveBOQ.items.length > 0) return liveBOQ.items;
     if (currentTender.boqItems && currentTender.boqItems.length > 0) return currentTender.boqItems;
+    if (currentTender.backendId) return [];
 
-    // High-fidelity fallback Schedule of Rates if unindexed
+    // Sample fallback only for unbacked offline demo
     return [
       {
         item_no: '1.01',
@@ -95,6 +96,7 @@ export function BOQCorrigendaTab({
   const corrigenda = (() => {
     if (liveCorrigenda && liveCorrigenda.length > 0) return liveCorrigenda;
     if (currentTender.corrigenda && currentTender.corrigenda.length > 0) return currentTender.corrigenda;
+    if (currentTender.backendId) return [];
 
     return [
       {

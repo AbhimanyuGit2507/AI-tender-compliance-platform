@@ -81,7 +81,12 @@ export function DocumentProofTab({
       }));
     }
 
-    // High-fidelity fallback requirements for demonstration if unindexed
+    // Never inject fake hardcoded clauses on real backend-persisted tenders
+    if (currentTender.backendId) {
+      return [];
+    }
+
+    // Sample demo fallback only when viewing offline demo without backendId
     return [
       {
         id: 'cl-1',

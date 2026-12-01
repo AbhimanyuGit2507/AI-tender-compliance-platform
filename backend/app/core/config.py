@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
+    allow_demo_checkout: bool = False
 
     # ── Google OAuth2 SSO ─────────────────────────────────────────────
     google_client_id: str = ""

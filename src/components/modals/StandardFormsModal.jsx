@@ -19,11 +19,15 @@ export function StandardFormsModal({ isOpen, onClose, tender, companyVault }) {
   const [activeForm, setActiveForm] = useState('form_a'); // form_a | form_b | form_c | form_d | form_e | form_f | form_g
   const [copied, setCopied] = useState(false);
 
-  const companyName = companyVault?.companyName || 'Shivalik Infrastructure Pvt Ltd';
-  const tenderRef = tender?.reference_no || 'NIT-2024-CWC-0941';
+  const companyName = companyVault?.companyName || 'Bidder Enterprise Pvt Ltd';
+  const tenderRef = tender?.refNo || tender?.reference_no || 'NIT-2026-REF';
   const tenderTitle = tender?.title || 'Public Works Tender';
   const authority = tender?.authority || 'The Executive Engineer / Tender Inviting Authority';
-  const tenderValueCr = tender?.estimated_value_inr ? tender.estimated_value_inr / 1e7 : 25.0;
+  const tenderValueCr = tender?.estimatedValueCr
+    ? Number(tender.estimatedValueCr)
+    : tender?.estimated_value_inr
+    ? tender.estimated_value_inr / 1e7
+    : 25.0;
 
   const forms = {
     form_a: {

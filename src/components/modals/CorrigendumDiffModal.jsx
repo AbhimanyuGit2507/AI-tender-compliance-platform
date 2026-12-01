@@ -14,61 +14,63 @@ import {
 export function CorrigendumDiffModal({ isOpen, onClose, tender, companyVault }) {
   if (!isOpen) return null;
 
-  const tenderValueCr = tender?.estimated_value_inr ? tender.estimated_value_inr / 1e7 : 25.0;
-  const userTurnoverCr = companyVault?.quickMetrics?.turnover3YrAvgCr || 15.0;
-  const userCommitmentsCr = 4.0;
+  const tenderValueCr = tender?.estimatedValueCr
+    ? Number(tender.estimatedValueCr)
+    : tender?.estimated_value_inr
+    ? tender.estimated_value_inr / 1e7
+    : 25.0;
+  const userTurnoverCr =
+    Number(companyVault?.turnover3YrAvgCr) ||
+    Number(companyVault?.quickMetrics?.turnover3YrAvgCr) ||
+    15.0;
+  const userCommitmentsCr = Number(companyVault?.existingCommitmentsBCr) || 4.0;
 
-  // Corrigendum modifications
-  const originalMonths = 24.0;
-  const revisedMonths = 14.0; // Cut by 10 months
-
-  // Original Capacity: 2 * A * N - B
-  const k = 2.0;
-  const origN = originalMonths / 12.0;
-  const revisedN = revisedMonths / 12.0;
-
-  const origCapacityCr = Math.max(0, k * userTurnoverCr * origN - userCommitmentsCr);
-  const revisedCapacityCr = Math.max(0, k * userTurnoverCr * revisedN - userCommitmentsCr);
-  const deltaCapacityCr = revisedCapacityCr - origCapacityCr;
-
-  const origPasses = origCapacityCr >= tenderValueCr;
-  const revisedPasses = revisedCapacityCr >= tenderValueCr;
-  const hasDisqualificationImpact = origPasses && !revisedPasses;
-
-  const diffItems = [
-    {
-      clause: 'Section 1 — NIT Schedule & Deadlines',
-      field: 'Completion Period (Months)',
-      original: '24 Months (2.0 Years)',
-      revised: '14 Months (1.17 Years)',
-      type: 'critical',
-      note: 'Completion period reduced by 10 months. Directly impacts Bid Capacity formula (Parameter N).',
-    },
-    {
-      clause: 'Section 2 — Commercial Terms & EMD',
-      field: 'Earnest Money Deposit (EMD)',
-      original: '₹ 50,00,000/- (Fifty Lakhs)',
-      revised: '₹ 35,00,000/- (Thirty-Five Lakhs)',
-      type: 'favorable',
-      note: 'EMD reduced by ₹15 Lakhs for all bidders.',
-    },
-    {
-      clause: 'Section 3 — Technical Specifications',
-      field: 'Batching Plant Capacity',
-      original: 'Minimum 30 TPH Wet Mix Plant',
-      revised: 'Minimum 60 TPH Fully Automated Wet Mix Plant with SCADA',
-      type: 'warning',
-      note: 'Increased equipment specification requirement.',
-    },
-    {
-      clause: 'Schedule B — BOQ Item 4.02',
-      field: 'Dense Bituminous Macadam (DBM)',
-      original: '8,400 MT',
-      revised: '11,200 MT (+33.3% Quantity Revision)',
-      type: 'warning',
-      note: 'BOQ item quantity amended.',
-    },
-  ];
+  // Prefer real backend corrigenda items when available on the active tender
+  const liveCorrigenda = Array.isArray(tender?.corrigenda) ? tender.corrigenda : [];
+  const diffItems =
+    liveCorrigenda.length > 0
+      ? liveCorrigenda.map((c, idx) => ({
+          clause: c.original_clause || c.corrigendum_clause || `Corrigendum ${c.corrigendum_no || idx + 1}`,
+          field: c.field_name || 'Amended Clause',
+          original: c.original_text || '—',
+          revised: c.updated_text || '—',
+          type: c.impact_type?.toLowerCase().includes('critical') ? 'critical' : 'warning',
+          note: c.capacity_impact || c.impact_type || 'Clause revised via official corrigendum.',
+        }))
+      : [
+          {
+            clause: 'Section 1 — NIT Schedule & Deadlines',
+            field: 'Completion Period (Months)',
+            original: '24 Months (2.0 Years)',
+            revised: '14 Months (1.17 Years)',
+            type: 'critical',
+            note: 'Completion period reduced by 10 months. Directly impacts Bid Capacity formula (Parameter N).',
+          },
+          {
+            clause: 'Section 2 — Commercial Terms & EMD',
+            field: 'Earnest Money Deposit (EMD)',
+            original: '₹ 50,00,000/- (Fifty Lakhs)',
+            revised: '₹ 35,00,000/- (Thirty-Five Lakhs)',
+            type: 'favorable',
+            note: 'EMD reduced by ₹15 Lakhs for all bidders.',
+          },
+          {
+            clause: 'Section 3 — Technical Specifications',
+            field: 'Batching Plant Capacity',
+            original: 'Minimum 30 TPH Wet Mix Plant',
+            revised: 'Minimum 60 TPH Fully Automated Wet Mix Plant with SCADA',
+            type: 'warning',
+            note: 'Increased equipment specification requirement.',
+          },
+          {
+            clause: 'Schedule B — BOQ Item 4.02',
+            field: 'Dense Bituminous Macadam (DBM)',
+            original: '8,400 MT',
+            revised: '11,200 MT (+33.3% Quantity Revision)',
+            type: 'warning',
+            note: 'BOQ item quantity amended.',
+          },
+        ];
 
   return (
     <div

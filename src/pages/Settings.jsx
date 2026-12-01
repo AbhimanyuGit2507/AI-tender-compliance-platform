@@ -25,63 +25,17 @@ import { useBidKaroStore } from '../context/BidKaroStoreContext';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { PageHeader } from '../components/common/PageHeader';
-import { startRazorpayCheckout } from '../services/razorpay';
+import {
+  startRazorpayCheckout,
+  preloadRazorpaySDK,
+  fetchNormalizedPacks,
+  FALLBACK_PACKS,
+} from '../services/razorpay';
 import { PaymentSuccessModal } from '../components/modals/PaymentSuccessModal';
 import api from '../services/api';
 
-const PACKS = [
-  {
-    id: 'single',
-    title: 'Single Tender Pass',
-    badge: '1 Full Tender',
-    popular: false,
-    credits: 100,
-    priceInr: 199,
-    effective: '₹199 / tender',
-    features: [
-      'Complete 1 full tender lifecycle from NIT screening to .DOCX bundle',
-      'Stage 1: NIT & Commercial Red Flags Screening (15 Cr)',
-      'Stage 2: Detailed Eligibility & Risk Audit (+25 Cr)',
-      'Stage 3: Technical Proposal, Undertakings & Priced BOQ (+60 Cr)',
-      '1 Corrigendum Impact Sync included',
-    ],
-  },
-  {
-    id: 'active',
-    title: 'Active Bidder 5-Tender Pack',
-    badge: 'Most Popular · 50% Off',
-    popular: true,
-    credits: 500,
-    priceInr: 499,
-    effective: '₹99.8 / tender',
-    features: [
-      'Complete 5 full tender lifecycles (₹99/tender effective)',
-      'Unlimited Corrigendum Side-by-Side Clause Diffs',
-      'Priority OCR for Scanned/State PWD Annexures',
-      '1-Click Pre-Bid Relaxation Request Generator',
-      'Direct .DOCX & .XLSX Export Bundles with 0 Blockers',
-    ],
-  },
-  {
-    id: 'enterprise',
-    title: 'Enterprise EPC 15-Tender Pack',
-    badge: 'Best Value · 67% Off',
-    popular: false,
-    credits: 1500,
-    priceInr: 999,
-    effective: '₹66.6 / tender',
-    features: [
-      'Complete 15 full tenders (₹66/tender effective)',
-      'Shared Multi-User Company Qualification Vault',
-      'Custom Joint Venture (JV) Partner Split Calculator',
-      'Two-Layer Final Bid Audit & Clause Verification',
-      'Direct Priority EPC Support Line',
-    ],
-  },
-];
-
 export function Settings() {
-  const { credits, planTier, dailyFreeAvailable, purchaseCreditPack, ledgerHistory, companyVault } = useBidKaroStore();
+  const { credits, planTier, dailyFreeAvailable, purchaseCreditPack, ledgerHistory, invoices, companyVault } = useBidKaroStore();
   const { user } = useAuth();
   const themeContext = useTheme();
   const theme = themeContext?.theme || 'dark';
@@ -90,6 +44,8 @@ export function Settings() {
   const [activeTab, setActiveTab] = useState('billing'); // 'billing' | 'settings' | 'ledger'
   const [successPaymentResult, setSuccessPaymentResult] = useState(null);
   const [successModalOpen, setSuccessModalOpen] = useState(false);
+  const [packs, setPacks] = useState(FALLBACK_PACKS);
+  const [gatewayConfig, setGatewayConfig] = useState(null);
 
   // Brevo Email Notification Preferences
   const [emailPrefs, setEmailPrefs] = useState({
@@ -101,21 +57,27 @@ export function Settings() {
   const [emailPrefsNotice, setEmailPrefsNotice] = useState(null);
 
   useEffect(() => {
-    async function loadEmailPreferences() {
-      try {
-        const prefs = await api.getEmailPreferences();
-        if (prefs) {
-          setEmailPrefs({
-            marketing_opt_in: Boolean(prefs.marketing_opt_in),
-            tender_alerts_opt_in: Boolean(prefs.tender_alerts_opt_in),
-            newsletter_opt_in: Boolean(prefs.newsletter_opt_in),
-          });
-        }
-      } catch (err) {
-        // Fallback for dev / unauthenticated
+    preloadRazorpaySDK();
+    let mounted = true;
+    Promise.all([
+      api.getEmailPreferences().catch(() => null),
+      fetchNormalizedPacks(),
+      api.getRazorpayConfig().catch(() => null),
+    ]).then(([prefs, loadedPacks, cfg]) => {
+      if (!mounted) return;
+      if (prefs) {
+        setEmailPrefs({
+          marketing_opt_in: Boolean(prefs.marketing_opt_in),
+          tender_alerts_opt_in: Boolean(prefs.tender_alerts_opt_in),
+          newsletter_opt_in: Boolean(prefs.newsletter_opt_in),
+        });
       }
-    }
-    loadEmailPreferences();
+      if (loadedPacks?.length) setPacks(loadedPacks);
+      if (cfg) setGatewayConfig(cfg);
+    });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const handleTogglePref = async (key) => {
@@ -171,11 +133,16 @@ export function Settings() {
       onStart: () => setIsProcessingPayment(true),
       onSuccess: (res) => {
         setIsProcessingPayment(false);
-        purchaseCreditPack(pack.title, res.creditsAdded || pack.credits, res.amountInr || pack.priceInr);
+        purchaseCreditPack(
+          res.planTitle || pack.title,
+          res.creditsAdded || pack.credits,
+          res.amountInr || pack.priceInr,
+          res
+        );
         setSuccessPaymentResult({
           ...res,
-          planTitle: pack.title,
-          amountInr: pack.priceInr,
+          planTitle: res.planTitle || pack.title,
+          amountInr: res.amountInr || pack.priceInr,
           creditsAdded: res.creditsAdded || pack.credits,
         });
         setSuccessModalOpen(true);
@@ -411,8 +378,8 @@ export function Settings() {
               </span>
             </div>
 
-            {/* Visual 3-Node Connected Diagram */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr auto 1fr', alignItems: 'center', gap: 12 }}>
+            {/* Visual 3-Node Connected Diagram (Responsive across mobile & desktop) */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', alignItems: 'stretch', gap: 12 }}>
               {/* Node 1 */}
               <div
                 style={{
@@ -423,7 +390,7 @@ export function Settings() {
                 }}
               >
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--accent-primary)', textTransform: 'uppercase' }}>
-                  Stage 1: NIT Screening
+                  1 · Stage 1: NIT Screening
                 </div>
                 <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)', marginTop: 2 }}>
                   15 Credits
@@ -432,8 +399,6 @@ export function Settings() {
                   1st run every day is FREE
                 </div>
               </div>
-
-              <div style={{ color: 'var(--text-tertiary)', fontSize: 16 }}>+</div>
 
               {/* Node 2 */}
               <div
@@ -445,7 +410,7 @@ export function Settings() {
                 }}
               >
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--accent-primary)', textTransform: 'uppercase' }}>
-                  Stage 2: Eligibility Audit
+                  2 · Stage 2: Eligibility Audit
                 </div>
                 <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)', marginTop: 2 }}>
                   +25 Credits
@@ -454,8 +419,6 @@ export function Settings() {
                   Cumulative total: 40 Cr
                 </div>
               </div>
-
-              <div style={{ color: 'var(--text-tertiary)', fontSize: 16 }}>+</div>
 
               {/* Node 3 */}
               <div
@@ -467,7 +430,7 @@ export function Settings() {
                 }}
               >
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--accent-primary)', textTransform: 'uppercase' }}>
-                  Stage 3: Bid Package Assembly
+                  3 · Stage 3: Bid Package Assembly
                 </div>
                 <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)', marginTop: 2 }}>
                   +60 Credits
@@ -479,9 +442,26 @@ export function Settings() {
             </div>
           </div>
 
+          {gatewayConfig && gatewayConfig.mode === 'unconfigured' && (
+            <div
+              className="glass-pod"
+              style={{
+                padding: '12px 18px',
+                marginBottom: 18,
+                background: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: '#FBBF24',
+                fontSize: 12.5,
+                fontWeight: 600,
+              }}
+            >
+              Razorpay live merchant credentials (`RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`) are not set on the API server yet. Instant UPI & card checkout activates automatically once added in Render Environment.
+            </div>
+          )}
+
           {/* 3 Outcome-Oriented Procurement Packs */}
-          <div id="packs-section" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16, marginBottom: 32 }}>
-            {PACKS.map((pack) => {
+          <div id="packs-section" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16, marginBottom: 32 }}>
+            {packs.map((pack) => {
               const isPop = pack.popular;
 
               return (
@@ -548,11 +528,12 @@ export function Settings() {
                   </div>
 
                   <button
+                    disabled={isProcessingPayment}
                     onClick={() => handleBuy(pack)}
                     className={`btn ${isPop ? 'btn-primary' : 'btn-secondary'}`}
                     style={{ width: '100%', marginTop: 20, padding: '10px 0', fontSize: 13 }}
                   >
-                    Activate {pack.title}
+                    {isProcessingPayment ? 'Opening UPI / Razorpay...' : `Pay ₹${pack.priceInr} · ${pack.title}`}
                   </button>
                 </div>
               );
@@ -642,7 +623,7 @@ export function Settings() {
                   Registered Entity Name
                 </div>
                 <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)', marginTop: 4 }}>
-                  {companyVault?.legalName || 'Shivalik Infrastructure & Engineering Pvt Ltd'}
+                  {companyVault?.companyName || user?.company_name || 'Configure in Company Vault'}
                 </div>
               </div>
 
@@ -660,7 +641,7 @@ export function Settings() {
                   Operating Territory
                 </div>
                 <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)', marginTop: 4 }}>
-                  {companyVault?.region || 'Delhi NCR / Pan-India'}
+                  {companyVault?.location || 'Pan-India'}
                 </div>
               </div>
 
@@ -724,7 +705,6 @@ export function Settings() {
                   style={{
                     padding: '6px 14px',
                     borderRadius: 20,
-                    border: 'none',
                     fontSize: 12,
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -765,7 +745,6 @@ export function Settings() {
                   style={{
                     padding: '6px 14px',
                     borderRadius: 20,
-                    border: 'none',
                     fontSize: 12,
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -806,7 +785,6 @@ export function Settings() {
                   style={{
                     padding: '6px 14px',
                     borderRadius: 20,
-                    border: 'none',
                     fontSize: 12,
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -844,9 +822,75 @@ export function Settings() {
         </div>
       )}
 
-      {/* ── TAB 3: CREDIT LEDGER & AUDIT TRAIL ── */}
+      {/* ── TAB 3: CREDIT LEDGER & TAX INVOICES ── */}
       {activeTab === 'ledger' && (
-        <div className="animate-in">
+        <div className="animate-in" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {Array.isArray(invoices) && invoices.length > 0 && (
+            <div className="glass-pod" style={{ padding: 22 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  <FileCheck2 size={16} color="var(--status-pass)" />
+                  <span>GST Tax Invoices (SAC 998313)</span>
+                </div>
+                <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                  18% GST Inclusive · Instant Receipt
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {invoices.map((inv) => (
+                  <div
+                    key={inv.invoice_no || inv.order_id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 10,
+                      padding: '12px 16px',
+                      background: 'var(--bg-surface)',
+                      borderRadius: 8,
+                      border: '1px solid var(--border-subtle)',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {inv.plan_name} · {inv.invoice_no || inv.order_id}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                        {inv.paid_at ? new Date(inv.paid_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Verified'} · {inv.payment_method ? inv.payment_method.toUpperCase() : 'RAZORPAY'} · +{inv.credits_added} Cr
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>₹{inv.amount_inr}</strong>
+                      {inv.invoice_no && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: '5px 12px', fontSize: 11.5 }}
+                          onClick={() => {
+                            setSuccessPaymentResult({
+                              invoiceNo: inv.invoice_no,
+                              paymentId: inv.payment_id,
+                              orderId: inv.order_id,
+                              planTitle: inv.plan_name,
+                              amountInr: inv.amount_inr,
+                              creditsAdded: inv.credits_added,
+                              newBalance: credits,
+                            });
+                            setSuccessModalOpen(true);
+                          }}
+                        >
+                          <Download size={12} /> View Invoice
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="glass-pod" style={{ padding: 22 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 700, color: 'var(--text-primary)' }}>
@@ -890,7 +934,9 @@ export function Settings() {
                       >
                         {tx.delta}
                       </span>
-                      <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>Balance: {tx.balance} Cr</div>
+                      <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                        {tx.costInr ? `₹${tx.costInr}` : `Balance: ${tx.balance} Cr`}
+                      </div>
                     </div>
                   </div>
                 ))

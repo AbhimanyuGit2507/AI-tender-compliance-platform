@@ -58,11 +58,15 @@ class ApiService {
     }
   }
 
-  async request(endpoint, options = {}, isRetry = false) {
+  _resolveUrl(endpoint) {
     const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
-    const targetUrl = (endpoint.startsWith('http://') || endpoint.startsWith('https://') || !apiBase)
+    return (endpoint.startsWith('http://') || endpoint.startsWith('https://') || !apiBase)
       ? endpoint
       : `${apiBase}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+  }
+
+  async request(endpoint, options = {}, isRetry = false) {
+    const targetUrl = this._resolveUrl(endpoint);
 
     const headers = {
       ...(options.headers || {}),
@@ -138,7 +142,7 @@ class ApiService {
   }
 
   async login(email, password) {
-    const res = await fetch('/api/auth/login', {
+    const res = await fetch(this._resolveUrl('/api/auth/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
@@ -154,7 +158,7 @@ class ApiService {
   }
 
   async register(companyName, name, email, password, gstin = null, marketingOptIn = true) {
-    const res = await fetch('/api/auth/register', {
+    const res = await fetch(this._resolveUrl('/api/auth/register'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -177,7 +181,7 @@ class ApiService {
   }
 
   async sendOtp(email) {
-    const res = await fetch('/api/auth/otp/send', {
+    const res = await fetch(this._resolveUrl('/api/auth/otp/send'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email }),
@@ -191,7 +195,7 @@ class ApiService {
   }
 
   async verifyOtp(email, otp, companyName = null, marketingOptIn = true) {
-    const res = await fetch('/api/auth/otp/verify', {
+    const res = await fetch(this._resolveUrl('/api/auth/otp/verify'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -212,7 +216,7 @@ class ApiService {
   }
 
   async loginWithGoogle(credential, companyName = null, marketingOptIn = true) {
-    const res = await fetch('/api/auth/google', {
+    const res = await fetch(this._resolveUrl('/api/auth/google'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -232,7 +236,7 @@ class ApiService {
   }
 
   async forgotPassword(email) {
-    const res = await fetch('/api/auth/forgot-password', {
+    const res = await fetch(this._resolveUrl('/api/auth/forgot-password'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email }),
@@ -246,7 +250,7 @@ class ApiService {
   }
 
   async resetPassword(email, otp, newPassword) {
-    const res = await fetch('/api/auth/reset-password', {
+    const res = await fetch(this._resolveUrl('/api/auth/reset-password'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, otp, new_password: newPassword }),
@@ -270,7 +274,7 @@ class ApiService {
   }
 
   async subscribeNewsletter(email, name = null, company = null, source = 'landing_page') {
-    const res = await fetch('/api/newsletter/subscribe', {
+    const res = await fetch(this._resolveUrl('/api/newsletter/subscribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, name, company, source }),
@@ -677,7 +681,18 @@ class ApiService {
     return await this.request('/api/plans/credits');
   }
 
-  async topUpCredits(credits, planTier = 'growth_pack', amountInr = 0, description = 'Credit Top-Up') {
+  async consumeCredits({ stage, tenderId = null, useDailyPass = false }) {
+    return await this.request('/api/plans/consume', {
+      method: 'POST',
+      body: JSON.stringify({
+        stage,
+        tender_id: tenderId ? String(tenderId) : null,
+        use_daily_pass: Boolean(useDailyPass),
+      }),
+    });
+  }
+
+  async topUpCredits(credits, planTier = 'growth_pack', amountInr = 0, description = 'Credit Top-Up', targetTenantId = null) {
     return await this.request('/api/plans/top-up', {
       method: 'POST',
       body: JSON.stringify({
@@ -685,11 +700,16 @@ class ApiService {
         plan_tier: planTier,
         amount_inr: amountInr,
         description,
+        target_tenant_id: targetTenantId || undefined,
       }),
     });
   }
 
   // ── Razorpay Payment Gateway ───────────────────────────────────────
+  async getRazorpayConfig() {
+    return await this.request('/api/plans/razorpay/config');
+  }
+
   async createRazorpayOrder(planId) {
     return await this.request('/api/plans/razorpay/create-order', {
       method: 'POST',
@@ -779,11 +799,12 @@ class ApiService {
     return await this.request('/api/admin/metrics');
   }
 
-  async getAdminTenants({ page = 1, limit = 25, search = '' } = {}) {
+  async getAdminTenants({ page = 1, limit = 25, search = '', filter = 'all' } = {}) {
     const params = new URLSearchParams();
     if (page) params.set('page', String(page));
     if (limit) params.set('limit', String(limit));
-    if (search) params.set('search', search);
+    if (search) params.set('q', search);
+    if (filter && filter !== 'all') params.set('status_filter', filter);
     const qs = params.toString() ? `?${params.toString()}` : '';
     return await this.request(`/api/admin/tenants${qs}`);
   }
@@ -842,21 +863,29 @@ class ApiService {
     });
   }
 
+  async updateAdminSettings(settingsMap = {}) {
+    const entries = Object.entries(settingsMap);
+    return await Promise.all(
+      entries.map(([key, value]) => this.updateAdminSetting(key, value))
+    );
+  }
+
   async getAdminAuditLogs({ page = 1, limit = 50, action = '', search = '' } = {}) {
     const params = new URLSearchParams();
-    if (page) params.set('page', String(page));
     if (limit) params.set('limit', String(limit));
-    if (action) params.set('action', action);
-    if (search) params.set('search', search);
+    const offset = Math.max(0, (page - 1) * limit);
+    if (offset) params.set('offset', String(offset));
+    if (action || search) params.set('action', action || search);
     const qs = params.toString() ? `?${params.toString()}` : '';
     return await this.request(`/api/admin/audit-logs${qs}`);
   }
 
   async getAdminEmailLogs({ page = 1, limit = 50, search = '' } = {}) {
     const params = new URLSearchParams();
-    if (page) params.set('page', String(page));
     if (limit) params.set('limit', String(limit));
-    if (search) params.set('search', search);
+    const offset = Math.max(0, (page - 1) * limit);
+    if (offset) params.set('offset', String(offset));
+    if (search) params.set('recipient', search);
     const qs = params.toString() ? `?${params.toString()}` : '';
     return await this.request(`/api/admin/email-logs${qs}`);
   }

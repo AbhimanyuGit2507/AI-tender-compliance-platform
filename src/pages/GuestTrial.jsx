@@ -383,10 +383,10 @@ export function GuestTrial() {
                 {/* Formats Accepted Badges */}
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, justifyContent: 'center' }}>
                   <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 4, background: isLight ? '#e2e8f0' : 'rgba(255, 255, 255, 0.06)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                    PDF
+                    PDF Only
                   </span>
                   <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 4, background: isLight ? '#e2e8f0' : 'rgba(255, 255, 255, 0.06)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                    Excel BOQ
+                    OCR Ready
                   </span>
                   <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 4, background: isLight ? '#e2e8f0' : 'rgba(255, 255, 255, 0.06)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
                     Max 25MB

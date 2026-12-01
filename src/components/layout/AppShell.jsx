@@ -17,6 +17,9 @@ import {
   CheckCircle2,
   LogOut,
   ShieldAlert,
+  Compass,
+  Menu,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useBidKaroStore } from '../../context/BidKaroStoreContext';
@@ -28,6 +31,7 @@ import { OnboardingWizard } from '../onboarding/OnboardingWizard';
 export function AppShell({ children }) {
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const { user, logout, showOnboarding, markOnboardingComplete } = useAuth();
   const { credits, planTier, dailyFreeAvailable, dailyFreePass, companyVault, tenders } = useBidKaroStore();
   const { theme, resolvedTheme, setTheme } = useTheme();
@@ -51,8 +55,9 @@ export function AppShell({ children }) {
   const hasVaultIssues = companyVault?.certificates?.some((c) => c.status !== 'Valid');
   const islandBodyRef = useRef(null);
 
-  // Reset scroll container position on route changes to prevent viewport displacement
+  // Reset scroll container position and close mobile drawer on route changes
   useEffect(() => {
+    setMobileNavOpen(false);
     if (islandBodyRef.current) {
       islandBodyRef.current.scrollTop = 0;
     }
@@ -75,6 +80,8 @@ export function AppShell({ children }) {
   let currentBreadcrumb = 'Workspace / Tender Intake';
   if (location.pathname === '/dashboard') {
     currentBreadcrumb = 'Tenders Pipeline';
+  } else if (location.pathname === '/discovery') {
+    currentBreadcrumb = 'GeM & CPPP Tender Discovery';
   } else if (location.pathname === '/vault') {
     currentBreadcrumb = 'Company Qualification Vault';
   } else if (location.pathname === '/settings') {
@@ -98,6 +105,12 @@ export function AppShell({ children }) {
       icon: LayoutGrid,
       active: location.pathname === '/dashboard',
       badge: tenders?.length ? `${tenders.length}` : null,
+    },
+    {
+      to: '/discovery',
+      label: 'Live Discovery',
+      icon: Compass,
+      active: location.pathname === '/discovery',
     },
     {
       to: '/vault',
@@ -138,8 +151,15 @@ export function AppShell({ children }) {
           }}
         />
       )}
+      {/* Mobile Backdrop Drawer Overlay */}
+      {mobileNavOpen && (
+        <div
+          className="mobile-drawer-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
       {/* ── LEFT SLEEK STRUCTURAL RAIL (248px) ── */}
-      <aside className="agent-rail">
+      <aside className={`agent-rail ${mobileNavOpen ? 'mobile-open' : ''}`}>
         {/* Brand Header */}
         <div
           onClick={() => navigate('/workspace')}
@@ -516,9 +536,17 @@ export function AppShell({ children }) {
       {/* ── FLOATING INSET WORKSPACE CANVAS ISLAND ── */}
       <main className="agent-canvas-island">
         {/* Top Minimalist Glass Bar */}
-        <header className="island-topbar" style={{ minHeight: 56, padding: '0 24px' }}>
-          {/* Left: Breadcrumb */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+        <header className="island-topbar" style={{ minHeight: 56, padding: '0 20px' }}>
+          {/* Left: Mobile Menu + Breadcrumb */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <button
+              type="button"
+              className="mobile-nav-btn"
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+              aria-label="Toggle Navigation"
+            >
+              {mobileNavOpen ? <X size={18} /> : <Menu size={18} />}
+            </button>
             <div
               style={{
                 fontSize: 14,
@@ -536,9 +564,10 @@ export function AppShell({ children }) {
           </div>
 
           {/* Right: Daily Pass + Credit Pill + Vault Health */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
             {dailyFreeAvailable ? (
               <div
+                className="hide-mobile"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -560,6 +589,7 @@ export function AppShell({ children }) {
               </div>
             ) : (
               <div
+                className="hide-mobile"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -582,6 +612,7 @@ export function AppShell({ children }) {
 
             {/* Quick Vault Health Indicator */}
             <button
+              className="hide-mobile"
               onClick={() => navigate('/vault')}
               style={{
                 display: 'flex',

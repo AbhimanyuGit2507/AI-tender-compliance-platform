@@ -418,9 +418,30 @@ I have initialized **${stageTitle}** on **${currentTender.title}** (Ref: \`${cur
             if (selectedStage === 'corrigendum_only') setCorrigendumDiffOpen(true);
             if (selectedStage === 'emd_audit_only') setCanvasTab('telemetry');
           },
-          (err) => {
-            console.warn('SSE upload stream ended, fallback local:', err);
+          async (err) => {
+            console.warn('SSE upload stream dropped, polling backend tender record:', err);
+            setUploadStep('Finalizing tender ingestion from server...');
+            let recovered = null;
+            for (let attempt = 0; attempt < 4; attempt++) {
+              try {
+                const polled = await api.getTender(uploadedTenderId);
+                if (polled && polled.id) {
+                  recovered = polled;
+                  if (polled.status && polled.status !== 'processing') break;
+                }
+              } catch (_) {}
+              await new Promise((r) => setTimeout(r, 1500));
+            }
             setIsUploading(false);
+            if (recovered) {
+              await refreshBackendTender(uploadedTenderId);
+              navigate(`/workspace/${uploadedTenderId}`);
+              if (selectedStage === 'boq_only') setCanvasTab('boq');
+              if (selectedStage === 'forms_only') setCanvasTab('compiler');
+              if (selectedStage === 'corrigendum_only') setCorrigendumDiffOpen(true);
+              if (selectedStage === 'emd_audit_only') setCanvasTab('telemetry');
+              return;
+            }
             const fallbackTender = createUploadedTender(file);
             fallbackTender.pipelineStage = targetStageNum;
             if (dailyFreeAvailable && (selectedStage === 'stage1' || targetStageNum >= 1)) {
@@ -691,18 +712,7 @@ I have initialized **${stageTitle}** on **${currentTender.title}** (Ref: \`${cur
   const deltaCostToStage3 = getStageDeltaCost(currentTender.pipelineStage || 0, 3);
 
   return (
-    <div
-      style={{
-        display: 'grid',
-        gridTemplateColumns: '1.05fr 0.95fr',
-        gridTemplateRows: 'minmax(0, 1fr)',
-        height: '100%',
-        maxHeight: '100%',
-        minHeight: 0,
-        overflow: 'hidden',
-        background: 'transparent',
-      }}
-    >
+    <div className="workspace-split-grid">
       {/* ── LEFT COLUMN (52%): AUTONOMOUS AGENT REASONING STREAM ── */}
       <div
         style={{

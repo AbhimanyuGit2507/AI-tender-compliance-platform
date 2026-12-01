@@ -13,6 +13,7 @@ import { CompanyVault } from './pages/CompanyVault';
 import { Settings } from './pages/Settings';
 import { GuestTrial } from './pages/GuestTrial';
 import { Admin } from './pages/Admin';
+import { TenderDiscovery } from './pages/TenderDiscovery';
 import './index.css';
 
 class ErrorBoundary extends Component {
@@ -95,8 +96,9 @@ export default function App() {
                           <Route path="/workspace/:tenderId" element={<Workspace />} />
                           <Route path="/app" element={<Navigate to="/workspace" replace />} />
 
-                          {/* 2. My Tenders Dashboard */}
+                          {/* 2. My Tenders Dashboard & Discovery */}
                           <Route path="/dashboard" element={<Dashboard />} />
+                          <Route path="/discovery" element={<TenderDiscovery />} />
                           <Route path="/tenders" element={<Navigate to="/dashboard" replace />} />
 
                           {/* 3. Company Qualification Vault */}

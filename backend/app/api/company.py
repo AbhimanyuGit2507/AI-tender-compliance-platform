@@ -637,12 +637,30 @@ async def delete_company_certificate(
 
 # ── 4. Live Credit Balance & Transaction History ────────────────────
 
+_LEDGER_OP_LABELS = {
+    "signup_bonus": "Welcome Bonus Credits",
+    "plan_purchase": "Plan Credit Pack Purchase",
+    "razorpay_purchase": "Razorpay Express Checkout Recharge",
+    "razorpay_webhook": "Razorpay Webhook Captured Recharge",
+    "admin_topup": "Admin Manual Credit Adjustment",
+    "daily_free_screening": "Daily Free Stage 1 Screening Pass",
+    "stage1_screening": "Stage 1: NIT Extraction & Summary",
+    "stage2_eligibility": "Stage 2: Vault Compliance & Eligibility Audit",
+    "stage3_compile": "Stage 3: Full Bid Document Compilation (.DOCX)",
+    "rag_query": "AI Evidence Citation Query",
+    "audit_review": "Two-Layer Pre-Submission Red-Team Audit",
+    "boq_export": "BOQ Line-Item Extraction & Excel Export",
+}
+
+
 @router.get("/credits")
 async def get_company_credits(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Returns the tenant's current credit balance and recent transactions."""
+    """Returns the tenant's current credit balance, transaction ledger, and recent tax invoices."""
+    from app.models import PaymentOrder
+
     tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
     tenant = tenant_res.scalar_one_or_none()
     if not tenant:
@@ -652,9 +670,17 @@ async def get_company_credits(
         select(CreditLedgerEntry)
         .where(CreditLedgerEntry.tenant_id == user.tenant_id)
         .order_by(CreditLedgerEntry.created_at.desc())
-        .limit(20)
+        .limit(40)
     )
     entries = ledger_res.scalars().all()
+
+    orders_res = await db.execute(
+        select(PaymentOrder)
+        .where(PaymentOrder.tenant_id == user.tenant_id, PaymentOrder.status == "paid")
+        .order_by(PaymentOrder.created_at.desc())
+        .limit(20)
+    )
+    orders = orders_res.scalars().all()
 
     return {
         "tenant_id": str(tenant.id),
@@ -664,10 +690,29 @@ async def get_company_credits(
             {
                 "id": str(e.id),
                 "operation_type": e.operation_type,
+                "description": _LEDGER_OP_LABELS.get(e.operation_type, e.operation_type.replace("_", " ").title()),
                 "credits_delta": e.credits_delta,
+                "cost_inr": float(e.cost_inr) if e.cost_inr is not None else None,
+                "tender_id": str(e.tender_id) if e.tender_id else None,
+                "expires_at": e.expires_at.isoformat() if e.expires_at else None,
                 "created_at": e.created_at.isoformat(),
             }
             for e in entries
+        ],
+        "invoices": [
+            {
+                "invoice_no": o.invoice_no,
+                "order_id": o.order_id,
+                "payment_id": o.payment_id,
+                "plan_id": o.plan_id,
+                "plan_name": o.plan_name,
+                "amount_inr": o.amount_inr,
+                "credits_added": o.credits_to_grant,
+                "payment_method": o.payment_method,
+                "mode": o.mode,
+                "paid_at": o.paid_at.isoformat() if o.paid_at else o.created_at.isoformat(),
+            }
+            for o in orders
         ],
     }
 

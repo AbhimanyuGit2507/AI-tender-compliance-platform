@@ -1541,19 +1541,19 @@ export function LandingPage() {
             {/* Starter */}
             <div style={glassPodStyle}>
               <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 8 }}>
-                Starter Single Pass
+                Single Tender Pass
               </div>
               <div style={{ fontSize: 32, fontWeight: 800, marginBottom: 4, fontFamily: 'var(--font-display)' }}>
-                ₹1,499
+                ₹199
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 20 }}>
-                15 Credits · 1 Complete Tender Evaluation
+                100 Credits · 1 Complete Tender Lifecycle
               </div>
               <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 20, lineHeight: 1.5 }}>
                 Ideal for evaluating a single high-value tender or conducting emergency pre-bid compliance screening.
               </p>
               <button
-                onClick={() => navigate('/login')}
+                onClick={() => navigate('/signup')}
                 className="btn btn-secondary"
                 style={{ width: '100%', marginBottom: 24 }}
               >
@@ -1562,15 +1562,15 @@ export function LandingPage() {
               <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />
-                  <span>1 Full NIT Screening & Synopsis</span>
+                  <span>1 Full NIT Screening &amp; Synopsis (15 Cr)</span>
                 </li>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />
-                  <span>Detailed Eligibility Audit</span>
+                  <span>Detailed Vault Eligibility Audit (+25 Cr)</span>
                 </li>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />
-                  <span>Pre-Bid Query Letter (.DOCX)</span>
+                  <span>Turnkey Bid Pack on Letterhead (+60 Cr)</span>
                 </li>
               </ul>
             </div>
@@ -1599,16 +1599,16 @@ export function LandingPage() {
                   letterSpacing: '0.04em',
                 }}
               >
-                Most Popular
+                Most Popular · 50% Off
               </div>
               <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-cta)', marginBottom: 8 }}>
-                Contractor 5-Pack
+                Active Bidder 5-Pack
               </div>
               <div style={{ fontSize: 32, fontWeight: 800, marginBottom: 4, fontFamily: 'var(--font-display)' }}>
-                ₹3,999
+                ₹499
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 20 }}>
-                100 Credits · 5 Complete Tender Packages
+                500 Credits · 5 Complete Tenders (~₹99.8/tender)
               </div>
               <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 20, lineHeight: 1.5 }}>
                 The standard choice for active EPC contractors and MSME suppliers actively bidding each month.
@@ -1642,7 +1642,7 @@ export function LandingPage() {
                 </li>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />
-                  <span>Company Qualification Vault</span>
+                  <span>Company Qualification Vault &amp; Letterhead</span>
                 </li>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />
@@ -1654,36 +1654,36 @@ export function LandingPage() {
             {/* Enterprise */}
             <div style={glassPodStyle}>
               <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 8 }}>
-                Enterprise Unlimited
+                Enterprise EPC 15-Pack
               </div>
               <div style={{ fontSize: 32, fontWeight: 800, marginBottom: 4, fontFamily: 'var(--font-display)' }}>
-                Custom
+                ₹999
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 20 }}>
-                Dedicated Multi-Seat Deployment
+                1,500 Credits · 15 Complete Tenders (~₹66.6/tender)
               </div>
               <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 20, lineHeight: 1.5 }}>
-                For large infrastructure conglomerates, concessionaires, and joint ventures needing dedicated team access.
+                Built for infrastructure contractors, multi-bidder teams, and joint ventures running parallel bids.
               </p>
               <button
-                onClick={() => navigate('/login')}
+                onClick={() => navigate('/signup')}
                 className="btn btn-secondary"
                 style={{ width: '100%', marginBottom: 24 }}
               >
-                Contact Enterprise
+                Choose 15-Pack
               </button>
               <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />
-                  <span>Unlimited Tender Document Analyses</span>
+                  <span>15 Complete Tender Document Analyses</span>
                 </li>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />
-                  <span>Custom Qualification Criteria</span>
+                  <span>JV Split &amp; Two-Layer Red-Team Audit</span>
                 </li>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />
-                  <span>Multi-User Role Permissions</span>
+                  <span>Instant UPI / Cards · GST Invoice (SAC 998313)</span>
                 </li>
                 <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Check size={15} color="#10b981" />

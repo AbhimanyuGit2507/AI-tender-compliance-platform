@@ -20,6 +20,7 @@ from app.models.models import (
     SubscriptionPlan,
     NewsletterSubscriber,
     CompanyDocument,
+    PaymentOrder,
 )
 
 __all__ = [
@@ -43,5 +44,6 @@ __all__ = [
     "SubscriptionPlan",
     "NewsletterSubscriber",
     "CompanyDocument",
+    "PaymentOrder",
 ]
 

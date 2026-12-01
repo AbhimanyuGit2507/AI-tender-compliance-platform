@@ -61,3 +61,41 @@ async def test_razorpay_tax_invoice_endpoint():
             inv = res.json()
             assert inv["invoice_no"] == test_inv
             assert inv["sac_code"] == "998313"
+
+
+@pytest.mark.asyncio
+async def test_razorpay_security_guards():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        tenant_id = uuid.uuid4()
+        user_id = uuid.uuid4()
+
+        # 1. Gateway config endpoint never leaks secret and returns structured readiness
+        cfg_res = await client.get("/api/plans/razorpay/config")
+        assert cfg_res.status_code == 200
+        cfg = cfg_res.json()
+        assert "configured" in cfg
+        assert "checkout_flow" in cfg
+        assert "key_secret" not in str(cfg)
+
+        # 2. Regular contractor token cannot call admin-only /api/plans/top-up
+        contractor_token = create_access_token(user_id=user_id, tenant_id=tenant_id, role="member")
+        topup_res = await client.post(
+            "/api/plans/top-up",
+            json={"credits": 10000, "plan_tier": "pro_contractor"},
+            headers={"Authorization": f"Bearer {contractor_token}"},
+        )
+        assert topup_res.status_code == 403
+
+        # 3. Verify payment rejects fabricated order IDs not created by backend
+        verify_res = await client.post(
+            "/api/plans/razorpay/verify-payment",
+            json={
+                "razorpay_order_id": "order_forged_123",
+                "razorpay_payment_id": "pay_forged_123",
+                "razorpay_signature": "fake",
+                "plan_id": "pro_contractor",
+            },
+            headers={"Authorization": f"Bearer {contractor_token}"},
+        )
+        assert verify_res.status_code in (400, 404)

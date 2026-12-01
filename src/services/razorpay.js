@@ -1,9 +1,8 @@
 /**
- * BidKaro — Unified Razorpay Checkout Service
- * 
- * Provides production-grade checkout initialization, SDK loading,
- * customer prefill from Auth/Vault, cryptographic backend verification,
- * and sandbox/development fallback.
+ * BidKaro — Unified Razorpay Express Checkout Service
+ *
+ * Preloads checkout.js cleanly, prioritizes UPI QR / Intent (GPay, PhonePe, Paytm)
+ * for instant single-tap Indian contractor payments, and enforces server-side order verification.
  */
 
 import api from './api';
@@ -11,7 +10,7 @@ import api from './api';
 let sdkPromise = null;
 
 /**
- * Singleton loader for Razorpay Checkout script.
+ * Singleton loader / preloader for Razorpay Checkout script.
  */
 export function loadRazorpaySDK() {
   if (typeof window === 'undefined') return Promise.resolve(false);
@@ -19,6 +18,15 @@ export function loadRazorpaySDK() {
 
   if (!sdkPromise) {
     sdkPromise = new Promise((resolve) => {
+      const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+      if (existing) {
+        existing.addEventListener('load', () => resolve(true));
+        existing.addEventListener('error', () => {
+          sdkPromise = null;
+          resolve(false);
+        });
+        return;
+      }
       const script = document.createElement('script');
       script.src = 'https://checkout.razorpay.com/v1/checkout.js';
       script.async = true;
@@ -35,6 +43,89 @@ export function loadRazorpaySDK() {
   return sdkPromise;
 }
 
+export const preloadRazorpaySDK = loadRazorpaySDK;
+
+export const FALLBACK_PACKS = [
+  {
+    id: 'single_pack',
+    title: 'Single Tender Pass',
+    badge: '1 Full Tender',
+    popular: false,
+    credits: 100,
+    priceInr: 199,
+    effective: '₹199 / tender',
+    features: [
+      'Complete 1 full tender lifecycle from NIT screening to .DOCX bundle',
+      'Stage 1: NIT & Commercial Red Flags Screening (15 Cr)',
+      'Stage 2: Detailed Eligibility & Risk Audit (+25 Cr)',
+      'Stage 3: Technical Proposal, Undertakings & Priced BOQ (+60 Cr)',
+      '1 Corrigendum Impact Sync included',
+    ],
+  },
+  {
+    id: 'growth_pack',
+    title: 'Active Bidder 5-Tender Pack',
+    badge: 'Most Popular · 50% Off',
+    popular: true,
+    credits: 500,
+    priceInr: 499,
+    effective: '₹99.8 / tender',
+    features: [
+      'Complete 5 full tender lifecycles (₹99.8/tender effective)',
+      'Unlimited Corrigendum Side-by-Side Clause Diffs',
+      'Priority OCR for Scanned/State PWD Annexures',
+      '1-Click Pre-Bid Relaxation Request Generator',
+      'Direct .DOCX & .XLSX Export Bundles with 0 Blockers',
+    ],
+  },
+  {
+    id: 'pro_contractor',
+    title: 'Enterprise EPC 15-Tender Pack',
+    badge: 'Best Value · 67% Off',
+    popular: false,
+    credits: 1500,
+    priceInr: 999,
+    effective: '₹66.6 / tender',
+    features: [
+      'Complete 15 full tenders (₹66.6/tender effective)',
+      'Shared Multi-User Company Qualification Vault',
+      'Custom Joint Venture (JV) Partner Split Calculator',
+      'Two-Layer Final Bid Audit & Clause Verification',
+      'Direct Priority EPC Support Line',
+    ],
+  },
+];
+
+/**
+ * Fetch admin-managed plans from backend /api/plans with normalized credits,
+ * falling back cleanly to FALLBACK_PACKS when offline or unseeded.
+ */
+export async function fetchNormalizedPacks() {
+  try {
+    const serverPlans = await api.listPlans();
+    if (!Array.isArray(serverPlans) || serverPlans.length === 0) {
+      return FALLBACK_PACKS;
+    }
+    return serverPlans.map((p, idx) => {
+      const credits = p.credits && p.credits >= 100 ? p.credits : (p.tender_credits || 1) * 100;
+      const tendersCount = Math.max(1, Math.round(credits / 100));
+      const perTender = p.effective_per_tender || Math.round((p.price_inr || 199) / tendersCount);
+      return {
+        id: normalizePlanId(p.tier_id || p.id),
+        title: p.name,
+        badge: p.badge || (tendersCount === 5 ? 'Most Popular' : `${tendersCount} Full Tenders`),
+        popular: Boolean(p.is_popular ?? idx === 1),
+        credits,
+        priceInr: Number(p.price_inr || 199),
+        effective: `₹${perTender} / tender`,
+        features: Array.isArray(p.features) && p.features.length > 0 ? p.features : FALLBACK_PACKS[idx % 3].features,
+      };
+    });
+  } catch (_) {
+    return FALLBACK_PACKS;
+  }
+}
+
 /**
  * Normalizes input plan identifier into canonical backend tier ID.
  */
@@ -47,19 +138,7 @@ export function normalizePlanId(rawId) {
 }
 
 /**
- * Main Checkout Handler
- * 
- * @param {Object} params
- * @param {string} params.planId - Target plan or credit pack ID
- * @param {string} [params.planTitle] - Display name of plan
- * @param {number} [params.priceInr] - Total cost in INR
- * @param {number} [params.credits] - Number of credits granted
- * @param {Object} [params.user] - Authenticated user details ({ full_name, email, phone })
- * @param {Object} [params.companyVault] - Company Vault details ({ companyName, gstin })
- * @param {Function} [params.onStart] - Callback when checkout sequence initiates
- * @param {Function} params.onSuccess - Callback on verified payment completion
- * @param {Function} [params.onError] - Callback on error
- * @param {Function} [params.onDismiss] - Callback on user cancellation
+ * Main Express Modal Checkout Handler (UPI QR / Intent First + Cards + NetBanking).
  */
 export async function startRazorpayCheckout({
   planId,
@@ -78,22 +157,23 @@ export async function startRazorpayCheckout({
   try {
     if (typeof onStart === 'function') onStart();
 
-    // 1. Request Order Creation from Backend
-    const order = await api.createRazorpayOrder(canonicalPlanId);
+    // Load SDK in parallel with server order creation for near-instant modal open
+    const [order, isSdkReady] = await Promise.all([
+      api.createRazorpayOrder(canonicalPlanId),
+      loadRazorpaySDK(),
+    ]);
+
     if (!order || !order.order_id) {
       throw new Error('Failed to generate secure payment order with backend');
     }
 
-    // 2. Ensure Razorpay Checkout SDK is ready
-    const isSdkReady = await loadRazorpaySDK();
-
-    // 3. Fallback for Local Dev Mode, Test Mode, or Adblocker CDN Block
-    if (order.is_test_mode || !isSdkReady || !window.Razorpay) {
-      const mockPaymentId = `pay_dev_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    // Explicit demo simulation shortcut ONLY when server explicitly created a demo order
+    if (order.is_test_mode && !order.is_live_gateway) {
+      const demoPaymentId = `pay_demo_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const verifyRes = await api.verifyRazorpayPayment({
         razorpay_order_id: order.order_id,
-        razorpay_payment_id: mockPaymentId,
-        razorpay_signature: 'dev_mock_signature_approved',
+        razorpay_payment_id: demoPaymentId,
+        razorpay_signature: 'demo_checkout_verified',
         plan_id: canonicalPlanId,
       });
 
@@ -101,28 +181,37 @@ export async function startRazorpayCheckout({
         onSuccess({
           status: 'success',
           orderId: order.order_id,
-          paymentId: mockPaymentId,
-          invoiceNo: verifyRes.invoice_no || `INV-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-DEV`,
+          paymentId: demoPaymentId,
+          invoiceNo: verifyRes.invoice_no,
           creditsAdded: verifyRes.credits_added || credits || order.credits,
-          planTitle: order.plan_title || planTitle,
-          amountInr: order.amount_inr || priceInr,
+          planTitle: verifyRes.plan_title || order.plan_title || planTitle,
+          amountInr: verifyRes.amount_inr || order.amount_inr || priceInr,
           newBalance: verifyRes.new_balance,
+          planTier: verifyRes.plan_tier || order.plan_id,
+          paymentMethod: verifyRes.payment_method || 'demo',
           isDevMode: true,
         });
       }
       return;
     }
 
-    // 4. Configure Razorpay Interactive Modal
+    if (!isSdkReady || !window.Razorpay) {
+      throw new Error(
+        'Razorpay payment popup failed to load. Please disable ad/script blockers for checkout.razorpay.com and try again.'
+      );
+    }
+
     const customerName =
+      order.prefill_name ||
       user.full_name ||
       user.name ||
-      companyVault.authorizedSignatory?.name ||
+      companyVault.signatoryName ||
       companyVault.companyName ||
+      order.company_name ||
       'Contractor';
 
-    const customerEmail = user.email || companyVault.authorizedSignatory?.email || '';
-    const customerPhone = user.phone || companyVault.authorizedSignatory?.mobile || '';
+    const customerEmail = order.prefill_email || user.email || companyVault.officeEmail || '';
+    const customerPhone = user.phone || companyVault.officePhone || '';
 
     const options = {
       key: order.key_id,
@@ -136,6 +225,33 @@ export async function startRazorpayCheckout({
         email: customerEmail,
         contact: customerPhone,
       },
+      config: {
+        display: {
+          blocks: {
+            upi: {
+              name: 'Instant Pay via UPI / QR (Fastest)',
+              instruments: [{ method: 'upi' }],
+            },
+            other: {
+              name: 'Cards, NetBanking & Wallets',
+              instruments: [
+                { method: 'card' },
+                { method: 'netbanking' },
+                { method: 'wallet' },
+              ],
+            },
+          },
+          sequence: ['block.upi', 'block.other'],
+          preferences: {
+            show_default_blocks: true,
+          },
+        },
+      },
+      retry: {
+        enabled: true,
+        max_count: 3,
+      },
+      timeout: 300,
       notes: {
         tenant_id: user.tenant_id || '',
         plan_id: canonicalPlanId,
@@ -143,12 +259,11 @@ export async function startRazorpayCheckout({
         gstin: companyVault.gstin || '',
       },
       theme: {
-        color: '#2563EB', // BidKaro Electric Royal Blue
+        color: '#2563EB',
         backdrop_color: 'rgba(15, 23, 42, 0.85)',
       },
       handler: async (response) => {
         try {
-          // Cryptographically verify payment on server
           const verifyRes = await api.verifyRazorpayPayment({
             razorpay_order_id: response.razorpay_order_id,
             razorpay_payment_id: response.razorpay_payment_id,
@@ -164,14 +279,16 @@ export async function startRazorpayCheckout({
               signature: response.razorpay_signature,
               invoiceNo: verifyRes.invoice_no,
               creditsAdded: verifyRes.credits_added || order.credits,
-              planTitle: order.plan_title,
-              amountInr: order.amount_inr,
+              planTitle: verifyRes.plan_title || order.plan_title,
+              amountInr: verifyRes.amount_inr || order.amount_inr,
               newBalance: verifyRes.new_balance,
+              planTier: verifyRes.plan_tier || order.plan_id,
+              paymentMethod: verifyRes.payment_method,
               isDevMode: false,
             });
           }
         } catch (verifyErr) {
-          console.error('[BidKaro Razorpay] Signature verification error:', verifyErr);
+          console.error('[BidKaro Razorpay] Gateway verification error:', verifyErr);
           if (typeof onError === 'function') {
             onError(verifyErr?.message || 'Payment verification failed on server. Please contact support.');
           }
@@ -206,6 +323,7 @@ export async function startRazorpayCheckout({
 
 export default {
   loadRazorpaySDK,
+  preloadRazorpaySDK,
   startRazorpayCheckout,
   normalizePlanId,
 };

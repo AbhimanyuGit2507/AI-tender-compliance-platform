@@ -256,9 +256,80 @@ export function BidKaroStoreProvider({ children }) {
 
   const [tenders, setTenders] = useState([]);
   const [companyVault, setCompanyVault] = useState(DEFAULT_COMPANY_VAULT);
-  const [ledgerHistory, setLedgerHistory] = useState([
-    { id: 'tx-1', date: 'Initial Grant', desc: 'Welcome Procurement Credits', delta: '+25 Cr', balance: 25 },
-  ]);
+  const [invoices, setInvoices] = useState([]);
+  const [ledgerHistory, setLedgerHistory] = useState([]);
+
+  const refreshCredits = async () => {
+    if (!api.isAuthenticated()) return null;
+    try {
+      const [creditData, compCredits] = await Promise.all([
+        api.getCredits().catch(() => null),
+        api.getCompanyCredits().catch(() => null),
+      ]);
+
+      if (creditData) {
+        if (typeof creditData.available_credits === 'number') {
+          setCredits(creditData.available_credits);
+        }
+        if (creditData.plan_tier) {
+          setPlanTier(creditData.plan_tier);
+        }
+      }
+
+      if (compCredits) {
+        if (typeof compCredits.credit_balance === 'number') {
+          setCredits(compCredits.credit_balance);
+        }
+        if (compCredits.plan_tier) {
+          setPlanTier(compCredits.plan_tier);
+        }
+        if (Array.isArray(compCredits.invoices)) {
+          setInvoices(compCredits.invoices);
+        }
+        if (Array.isArray(compCredits.transactions)) {
+          const opDescMap = {
+            plan_purchase: 'Plan Credit Pack Purchase',
+            razorpay_purchase: 'Razorpay Express Checkout Recharge',
+            razorpay_webhook: 'Razorpay Webhook Captured Recharge',
+            admin_topup: 'Admin Credit Adjustment',
+            daily_free_screening: 'Daily Free Stage 1 Screening Pass',
+            stage1_screening: 'Stage 1: NIT Extraction & Summary',
+            stage2_eligibility: 'Stage 2: Vault Compliance & Eligibility Audit',
+            stage3_compile: 'Stage 3: Full Bid Package Compilation (.DOCX)',
+            rag_query: 'Copilot Tender Q&A Inquiry',
+            compliance: 'Compliance Clause Audit',
+            ingestion: 'Tender Parsing & Document Ingestion',
+            bid_generate: 'Bid Package Compilation',
+            signup_bonus: 'Welcome Procurement Credits',
+          };
+          const mappedLedger = compCredits.transactions.map((tx, idx) => {
+            const desc = tx.description || opDescMap[tx.operation_type] || `Operation: ${tx.operation_type}`;
+            const dateStr = tx.created_at
+              ? new Date(tx.created_at).toLocaleString('en-IN', {
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                })
+              : 'Recent';
+            const deltaStr = tx.credits_delta > 0 ? `+${tx.credits_delta} Cr` : `${tx.credits_delta} Cr`;
+            return {
+              id: tx.id || `tx-${idx}`,
+              date: dateStr,
+              desc,
+              delta: deltaStr,
+              costInr: tx.cost_inr,
+              expiresAt: tx.expires_at,
+              balance: compCredits.credit_balance,
+            };
+          });
+          setLedgerHistory(mappedLedger);
+        }
+      }
+      return compCredits || creditData;
+    } catch (e) {
+      console.warn('Backend credits sync note:', e.message);
+      return null;
+    }
+  };
 
   // Sync state with live FastAPI backend on startup / auth changes
   useEffect(() => {
@@ -271,6 +342,8 @@ export function BidKaroStoreProvider({ children }) {
           setCompanyVault(DEFAULT_COMPANY_VAULT);
           setCredits(0);
           setPlanTier('growth_pack');
+          setInvoices([]);
+          setLedgerHistory([]);
         }
         return;
       }
@@ -287,54 +360,9 @@ export function BidKaroStoreProvider({ children }) {
           console.warn('Backend vault sync note:', e.message);
         }
 
-        // 2. Live Credits Balance, Plan Tier & Ledger History
-        try {
-          const creditData = await api.getCredits();
-          if (isMounted && creditData) {
-            if (typeof creditData.available_credits === 'number') {
-              setCredits(creditData.available_credits);
-            }
-            if (creditData.plan_tier) {
-              setPlanTier(creditData.plan_tier);
-            }
-          }
-
-          const compCredits = await api.getCompanyCredits();
-          if (isMounted && compCredits) {
-            if (compCredits.plan_tier) {
-              setPlanTier(compCredits.plan_tier);
-            }
-            if (Array.isArray(compCredits.transactions) && compCredits.transactions.length > 0) {
-              const opDescMap = {
-                plan_purchase: 'Purchased 5 Tenders Growth Pack (₹499)',
-                rag_query: 'Copilot Tender Q&A Inquiry',
-                compliance: 'Compliance Clause Audit',
-                ingestion: 'Tender Parsing & Document Ingestion',
-                bid_generate: 'Bid Package Compilation',
-                signup_bonus: 'Welcome Procurement Credits',
-              };
-              const mappedLedger = compCredits.transactions.map((tx, idx) => {
-                const desc = opDescMap[tx.operation_type] || `Operation: ${tx.operation_type}`;
-                const dateStr = tx.created_at
-                  ? new Date(tx.created_at).toLocaleString('en-IN', {
-                      dateStyle: 'medium',
-                      timeStyle: 'short',
-                    })
-                  : 'Recent';
-                const deltaStr = tx.credits_delta > 0 ? `+${tx.credits_delta} Cr` : `${tx.credits_delta} Cr`;
-                return {
-                  id: tx.id || `tx-${idx}`,
-                  date: dateStr,
-                  desc,
-                  delta: deltaStr,
-                  balance: tx.credits_delta,
-                };
-              });
-              setLedgerHistory(mappedLedger);
-            }
-          }
-        } catch (e) {
-          console.warn('Backend credits sync note:', e.message);
+        // 2. Live Credits Balance, Plan Tier, Invoices & Ledger History
+        if (isMounted) {
+          await refreshCredits();
         }
 
         // 3. Live Tenders
@@ -621,6 +649,28 @@ export function BidKaroStoreProvider({ children }) {
     setCredits((prev) => prev - requestedDelta);
     if (usedDailyFree) setDailyFreeAvailable(false);
 
+    if (api.isAuthenticated()) {
+      const stageMap = { 1: 'stage1_screening', 2: 'stage2_eligibility', 3: 'stage3_compile' };
+      const stageKey = stageMap[targetStage];
+      if (stageKey) {
+        api.consumeCredits({
+          stage: stageKey,
+          tenderId: tender.backendId || tender.id,
+          useDailyPass: Boolean(usedDailyFree && targetStage === 1),
+        })
+          .then((res) => {
+            if (res && typeof res.new_balance === 'number') {
+              setCredits(res.new_balance);
+            }
+            refreshCredits();
+          })
+          .catch((err) => {
+            console.warn('Stage credit persistence note:', err.message);
+            refreshCredits();
+          });
+      }
+    }
+
     setTenders((prev) =>
       prev.map((t) =>
         t.id === tenderId || t.backendId === tenderId
@@ -682,31 +732,51 @@ export function BidKaroStoreProvider({ children }) {
       ]);
       return newBal;
     });
+
+    if (api.isAuthenticated()) {
+      const lower = (description || '').toLowerCase();
+      const stage = lower.includes('audit')
+        ? 'audit_review'
+        : lower.includes('boq')
+        ? 'boq_export'
+        : 'rag_query';
+      api.consumeCredits({ stage })
+        .then((res) => {
+          if (res && typeof res.new_balance === 'number') {
+            setCredits(res.new_balance);
+          }
+        })
+        .catch(() => {});
+    }
   };
 
-  const purchaseCreditPack = (packTitle, creditAmount, priceInr) => {
+  const purchaseCreditPack = (packTitle, creditAmount, priceInr, verifiedResult = null) => {
     const tierMap = {
       'Single Tender Pass': 'single_pack',
       'Active Bidder 5-Tender Pack': 'growth_pack',
       'Enterprise EPC 15-Tender Pack': 'pro_contractor',
     };
-    const newTier = tierMap[packTitle] || 'growth_pack';
+    const newTier = verifiedResult?.planTier || tierMap[packTitle] || 'growth_pack';
     setPlanTier(newTier);
-    setCredits((prev) => prev + creditAmount);
+    const nextBalance =
+      typeof verifiedResult?.newBalance === 'number'
+        ? verifiedResult.newBalance
+        : credits + creditAmount;
+    setCredits(nextBalance);
     setLedgerHistory((prev) => [
       {
         id: `tx-${Date.now()}`,
         date: 'Just now',
         desc: `Purchased ${packTitle} (₹${priceInr})`,
         delta: `+${creditAmount} Cr`,
-        balance: credits + creditAmount,
+        costInr: priceInr,
+        balance: nextBalance,
       },
       ...prev,
     ]);
 
-    api.topUpCredits(creditAmount, newTier, priceInr, `Purchased ${packTitle}`).catch((err) => {
-      console.warn('Backend top-up credits note:', err.message);
-    });
+    // Sync authoritative ledger, balance, and generated invoice from PostgreSQL without re-crediting
+    refreshCredits();
   };
 
   const updateVaultQuickMetrics = ({ turnover3YrAvgCr, netWorthCr, solvencyCr, maxTurnoverACr }) => {
@@ -790,6 +860,8 @@ export function BidKaroStoreProvider({ children }) {
         companyVault,
         setCompanyVault,
         ledgerHistory,
+        invoices,
+        refreshCredits,
         getStageDeltaCost,
         createUploadedTender,
         runTenderStage,

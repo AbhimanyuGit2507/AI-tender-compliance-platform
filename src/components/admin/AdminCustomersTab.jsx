@@ -118,7 +118,7 @@ export function AdminCustomersTab({
                   >
                     <td style={{ padding: '14px 16px' }}>
                       <div style={{ fontWeight: 700, color: 'var(--text-primary)', marginBottom: 2 }}>
-                        {t.name}
+                        {t.company_name || t.name}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}>
                         <span>{t.id.slice(0, 8)}...</span>

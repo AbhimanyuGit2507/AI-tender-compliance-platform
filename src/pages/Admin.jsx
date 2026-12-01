@@ -168,51 +168,21 @@ export function Admin() {
   const fetchTenants = useCallback(async () => {
     try {
       setTenantsLoading(true);
-      const res = await api.listAdminTenants({
+      const res = await api.getAdminTenants({
         search: tenantsSearch,
         filter: tenantsFilter,
         page: tenantsPage,
         limit: 20,
       });
-      if (res && res.tenants) {
-        setTenants(res.tenants);
-        setTenantsTotal(res.total || res.tenants.length);
+      const list = res?.items || res?.tenants;
+      if (Array.isArray(list)) {
+        setTenants(list);
+        setTenantsTotal(res.total || list.length);
       }
     } catch (err) {
       console.warn('Tenants list fallback:', err.message);
-      setTenants([
-        {
-          id: 'tenant-demo-01',
-          name: 'Shivalik Infrastructure Ltd',
-          owner_email: 'director@shivalikinfra.in',
-          plan_tier: 'pro_contractor',
-          credit_balance: 620,
-          tender_count: 14,
-          is_active: true,
-          created_at: '2026-01-15T10:00:00Z',
-        },
-        {
-          id: 'tenant-demo-02',
-          name: 'Apex Highway Constructions Pvt Ltd',
-          owner_email: 'bids@apexinfra.in',
-          plan_tier: 'growth_pack',
-          credit_balance: 140,
-          tender_count: 5,
-          is_active: true,
-          created_at: '2026-02-01T14:30:00Z',
-        },
-        {
-          id: 'tenant-demo-03',
-          name: 'Premier EPC & Civil Works',
-          owner_email: 'tenders@premierepc.com',
-          plan_tier: 'single_pack',
-          credit_balance: 15,
-          tender_count: 1,
-          is_active: true,
-          created_at: '2026-02-10T09:15:00Z',
-        },
-      ]);
-      setTenantsTotal(3);
+      setTenants([]);
+      setTenantsTotal(0);
     } finally {
       setTenantsLoading(false);
     }
@@ -221,7 +191,7 @@ export function Admin() {
   const fetchPlans = useCallback(async () => {
     try {
       setPlansLoading(true);
-      const res = await api.listAdminPlans();
+      const res = await api.getAdminPlans();
       if (Array.isArray(res) && res.length > 0) {
         setPlans(res);
       }
@@ -290,34 +260,38 @@ export function Admin() {
       const res = await api.getAdminSettings();
       if (res) {
         setSettingsData(res);
-        if (res.stage_costs) {
+        const sc = res.stage_costs?.value || res.stage_costs;
+        if (sc) {
           setStageCostsForm({
-            stage1: res.stage_costs.stage1 || 15,
-            stage2_delta: res.stage_costs.stage2_delta || 25,
-            stage3_delta: res.stage_costs.stage3_delta || 60,
-            free_trial_credits: res.stage_costs.free_trial_credits || 25,
+            stage1: sc.stage1 || 15,
+            stage2_delta: sc.stage2_delta || 25,
+            stage3_delta: sc.stage3_delta || 60,
+            free_trial_credits: sc.free_trial_credits || 25,
           });
         }
-        if (res.guest_trial) {
+        const gt = res.guest_trial?.value || res.guest_trial;
+        if (gt) {
           setGuestTrialForm({
-            daily_free_limit: res.guest_trial.daily_free_limit || 1,
-            window_hours: res.guest_trial.window_hours || 24,
-            max_pages: res.guest_trial.max_pages || 40,
+            daily_free_limit: gt.daily_free_limit || 1,
+            window_hours: gt.window_hours || 24,
+            max_pages: gt.max_pages || 40,
           });
         }
-        if (res.ai_routing) {
+        const ar = res.ai_routing?.value || res.ai_routing;
+        if (ar) {
           setAiRoutingForm({
-            primary_provider: res.ai_routing.primary_provider || 'groq',
-            active_model: res.ai_routing.active_model || 'llama-3.3-70b-versatile',
-            temperature: res.ai_routing.temperature !== undefined ? res.ai_routing.temperature : 0.1,
+            primary_provider: ar.primary_provider || 'groq',
+            active_model: ar.active_model || 'llama-3.3-70b-versatile',
+            temperature: ar.temperature !== undefined ? ar.temperature : 0.1,
           });
         }
-        if (res.governance) {
+        const gov = res.governance?.value || res.governance;
+        if (gov) {
           setGovernanceForm({
-            allow_guest_trials: res.governance.allow_guest_trials ?? true,
-            brevo_live_email: res.governance.brevo_live_email ?? false,
-            strict_gstin_check: res.governance.strict_gstin_check ?? true,
-            maintenance_mode: res.governance.maintenance_mode ?? false,
+            allow_guest_trials: gov.allow_guest_trials ?? true,
+            brevo_live_email: gov.brevo_live_email ?? false,
+            strict_gstin_check: gov.strict_gstin_check ?? true,
+            maintenance_mode: gov.maintenance_mode ?? false,
           });
         }
       }
@@ -332,11 +306,13 @@ export function Admin() {
     try {
       setLogsLoading(true);
       if (logSubTab === 'audit') {
-        const res = await api.listAdminAuditLogs({ search: logSearch, limit: 50 });
-        if (res && res.logs) setAuditLogs(res.logs);
+        const res = await api.getAdminAuditLogs({ search: logSearch, limit: 50 });
+        const list = res?.items || res?.logs;
+        if (Array.isArray(list)) setAuditLogs(list);
       } else {
-        const res = await api.listAdminEmailLogs({ search: logSearch, limit: 50 });
-        if (res && res.logs) setEmailLogs(res.logs);
+        const res = await api.getAdminEmailLogs({ search: logSearch, limit: 50 });
+        const list = res?.items || res?.logs;
+        if (Array.isArray(list)) setEmailLogs(list);
       }
     } catch (err) {
       console.warn('Logs API fallback:', err.message);
@@ -360,8 +336,8 @@ export function Admin() {
   // ── CRM Handlers ──────────────────────────────────────────────────────
   const handleChangeTenantTier = async (tenant, newTier) => {
     try {
-      await api.updateAdminTenantTier(tenant.id, newTier);
-      showToast(`Updated ${tenant.name} to ${newTier}`);
+      await api.updateAdminTenantPlan(tenant.id, newTier);
+      showToast(`Updated ${tenant.company_name || tenant.name} to ${newTier}`);
       fetchTenants();
     } catch (err) {
       showToast('Failed to update tenant tier', 'error');
@@ -370,8 +346,8 @@ export function Admin() {
 
   const handleToggleTenantStatus = async (tenant) => {
     try {
-      await api.toggleAdminTenantStatus(tenant.id, !tenant.is_active);
-      showToast(`${tenant.name} ${tenant.is_active ? 'suspended' : 'reactivated'}`);
+      await api.updateAdminTenantStatus(tenant.id, !tenant.is_active);
+      showToast(`${tenant.company_name || tenant.name} ${tenant.is_active ? 'suspended' : 'reactivated'}`);
       fetchTenants();
     } catch (err) {
       showToast('Failed to update tenant status', 'error');
@@ -384,7 +360,7 @@ export function Admin() {
     setCreditSubmitting(true);
     try {
       await api.grantAdminCredits(creditModalTenant.id, creditDelta, creditReason);
-      showToast(`Granted ${creditDelta > 0 ? `+${creditDelta}` : creditDelta} credits to ${creditModalTenant.name}`);
+      showToast(`Granted ${creditDelta > 0 ? `+${creditDelta}` : creditDelta} credits to ${creditModalTenant.company_name || creditModalTenant.name}`);
       setCreditModalTenant(null);
       fetchTenants();
       fetchMetrics();

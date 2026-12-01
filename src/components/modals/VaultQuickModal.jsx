@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, UploadCloud, Sparkles, Check, ArrowRight, ShieldAlert } from 'lucide-react';
 import { useBidKaroStore } from '../../context/BidKaroStoreContext';
+import api from '../../services/api';
 
 export function VaultQuickModal({ isOpen, onClose, onComplete }) {
   const { companyVault, updateVaultQuickMetrics } = useBidKaroStore();

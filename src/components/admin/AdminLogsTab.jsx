@@ -107,7 +107,7 @@ export function AdminLogsTab({
                       {log.ip_address || '—'}
                     </td>
                     <td style={{ padding: '10px 14px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-secondary)' }}>
-                      {log.details_jsonb ? JSON.stringify(log.details_jsonb).slice(0, 80) : '—'}
+                      {(log.details || log.details_jsonb) ? JSON.stringify(log.details || log.details_jsonb).slice(0, 80) : '—'}
                     </td>
                   </tr>
                 ))
@@ -146,7 +146,7 @@ export function AdminLogsTab({
                       {log.created_at ? new Date(log.created_at).toLocaleString() : '—'}
                     </td>
                     <td style={{ padding: '10px 14px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                      {log.recipient_email}
+                      {log.recipient || log.recipient_email || '—'}
                     </td>
                     <td style={{ padding: '10px 14px', color: 'var(--text-secondary)' }}>
                       {log.subject || log.template_name || 'Transactional Alert'}
