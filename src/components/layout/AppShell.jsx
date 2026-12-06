@@ -27,6 +27,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { CreditTopUpModal } from '../modals/CreditTopUpModal';
 import { VaultQuickModal } from '../modals/VaultQuickModal';
 import { OnboardingWizard } from '../onboarding/OnboardingWizard';
+import { BidBharoLogo } from '../brand/BidKaroLogo';
 
 export function AppShell({ children }) {
   const [topUpOpen, setTopUpOpen] = useState(false);
@@ -134,7 +135,7 @@ export function AppShell({ children }) {
             icon: ShieldAlert,
             active: location.pathname.startsWith('/admin'),
             badge: 'OPS',
-            badgeColor: '#8b5cf6',
+            badgeColor: 'var(--accent-primary)',
           },
         ]
       : []),
@@ -166,43 +167,11 @@ export function AppShell({ children }) {
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 12,
             cursor: 'pointer',
-            padding: '10px 8px 20px',
+            padding: '10px 6px 20px',
           }}
         >
-          <div
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 10,
-              background: 'linear-gradient(135deg, rgba(99,102,241,0.22) 0%, rgba(249,115,22,0.14) 100%)',
-              border: '1px solid rgba(99,102,241,0.32)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 2px 14px rgba(99,102,241,0.24)',
-              flexShrink: 0,
-            }}
-          >
-            <img src="/bidkaro-lightning-logo.png" alt="BidKaro Logo" style={{ width: 30, height: 30, objectFit: 'contain' }} />
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            <span
-              style={{
-                fontFamily: 'var(--font-display)',
-                fontSize: 19,
-                fontWeight: 700,
-                letterSpacing: '-0.02em',
-                color: 'var(--text-primary)',
-              }}
-            >
-              BidKaro
-            </span>
-            <span style={{ fontSize: 11, color: 'var(--accent-primary)', fontFamily: 'var(--font-sans)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-              Tender Intelligence
-            </span>
-          </div>
+          <BidBharoLogo variant="full" height={38} priority />
         </div>
 
         {/* Navigation Items */}

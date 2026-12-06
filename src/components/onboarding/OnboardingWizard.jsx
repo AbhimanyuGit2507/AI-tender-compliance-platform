@@ -168,15 +168,15 @@ function StepWelcome({ persona, setPersona, onNext }) {
           width: 64,
           height: 64,
           borderRadius: '50%',
-          background: 'linear-gradient(135deg, rgba(139,92,246,0.2), rgba(6,182,212,0.15))',
-          border: '1px solid rgba(139,92,246,0.3)',
+          background: 'linear-gradient(135deg, rgba(3,98,206,0.22), rgba(0,169,243,0.16))',
+          border: '1px solid rgba(0,169,243,0.34)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           margin: '0 auto 20px',
         }}
       >
-        <Sparkles size={28} color="#8b5cf6" />
+        <Sparkles size={28} color="#00a9f3" />
       </div>
       <h2
         style={{
@@ -187,7 +187,7 @@ function StepWelcome({ persona, setPersona, onNext }) {
           letterSpacing: '-0.02em',
         }}
       >
-        Welcome to BidKaro
+        Welcome to BidBharo
       </h2>
       <p style={{ fontSize: 14, color: 'var(--text-secondary, #94a3b8)', marginBottom: 32, lineHeight: 1.6 }}>
         Let's set up your account in under 2 minutes. Choose how you'd like to get started:
@@ -197,17 +197,17 @@ function StepWelcome({ persona, setPersona, onNext }) {
         {[
           {
             id: 'explorer',
-            icon: <Zap size={18} color="#8b5cf6" />,
+            icon: <Zap size={18} color="#ec4f01" />,
             title: 'Quick Explorer',
-            desc: "I want to test BidKaro immediately — I'll add company details later.",
-            color: '#8b5cf6',
+            desc: "I want to test BidBharo immediately — I'll add company details later.",
+            color: '#ec4f01',
           },
           {
             id: 'manager',
-            icon: <Shield size={18} color="#06b6d4" />,
+            icon: <Shield size={18} color="#00a9f3" />,
             title: 'Tender Manager',
             desc: "I'm setting up for production — guide me through a complete profile so AI results are accurate from day one.",
-            color: '#06b6d4',
+            color: '#00a9f3',
           },
         ].map(({ id, icon, title, desc, color }) => (
           <button
@@ -258,7 +258,7 @@ function StepWelcome({ persona, setPersona, onNext }) {
         style={{
           width: '100%',
           padding: '13px 20px',
-          background: persona ? 'linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%)' : 'rgba(255,255,255,0.05)',
+          background: persona ? 'var(--accent-gradient)' : 'rgba(255,255,255,0.05)',
           border: 'none',
           borderRadius: 10,
           color: persona ? '#fff' : '#475569',
@@ -349,11 +349,11 @@ function StepCompanyBasics({ data, onChange, onNext, onBack, persona }) {
     <div>
       <div style={{ marginBottom: 20 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-          <Building2 size={18} color="#8b5cf6" />
+          <Building2 size={18} color="#00a9f3" />
           <h3 style={{ fontSize: 18, fontWeight: 800 }}>Company Basics</h3>
         </div>
         <p style={{ fontSize: 13, color: 'var(--text-secondary, #94a3b8)' }}>
-          This lets BidKaro personalise compliance checks to your organisation.
+          This lets BidBharo personalise compliance checks to your organisation.
         </p>
       </div>
 
@@ -392,7 +392,7 @@ function StepCompanyBasics({ data, onChange, onNext, onBack, persona }) {
         >
           {selectedCategory === 'All Sectors' ? (
             BUSINESS_TYPE_CATEGORIES.map((cat) => (
-              <optgroup key={cat.category} label={cat.category} style={{ background: '#0f172a', color: '#8b5cf6', fontWeight: 700 }}>
+              <optgroup key={cat.category} label={cat.category} style={{ background: '#0f1a34', color: '#60a5fa', fontWeight: 700 }}>
                 {cat.options.map((opt) => (
                   <option key={opt} value={opt} style={{ background: '#1e293b', color: '#f8fafc', fontWeight: 400 }}>
                     {opt}
@@ -407,7 +407,7 @@ function StepCompanyBasics({ data, onChange, onNext, onBack, persona }) {
               </option>
             ))
           )}
-          <option value="__OTHER__" style={{ background: '#1e293b', color: '#8b5cf6', fontWeight: 600 }}>
+          <option value="__OTHER__" style={{ background: '#1e293b', color: '#fd7702', fontWeight: 600 }}>
             + Other (Please specify custom...)
           </option>
         </SelectField>
@@ -469,15 +469,15 @@ function StepFinancials({ data, onChange, onNext, onBack }) {
       <div
         style={{
           background: 'rgba(6,182,212,0.06)',
-          border: '1px solid rgba(6,182,212,0.15)',
+          border: '1px solid rgba(0, 169, 243, 0.25)',
           borderRadius: 10,
           padding: '10px 14px',
           fontSize: 12,
-          color: '#67e8f9',
+          color: 'var(--accent-cyan)',
           marginBottom: 18,
         }}
       >
-        💡 BidKaro uses CPWD/PWD financial rules: max bid ≈ 2× average annual turnover minus existing commitments.
+        💡 BidBharo uses CPWD/PWD financial rules: max bid ≈ 2× average annual turnover minus existing commitments.
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
@@ -531,11 +531,11 @@ function StepFirstTender({ onNext, onBack, onSkip, onFileSelect, tenderFile, isU
     <div>
       <div style={{ marginBottom: 24 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-          <Sparkles size={18} color="#8b5cf6" />
+          <Sparkles size={18} color="#00a9f3" />
           <h3 style={{ fontSize: 18, fontWeight: 800 }}>Analyze Your First Tender</h3>
         </div>
         <p style={{ fontSize: 13, color: 'var(--text-secondary, #94a3b8)' }}>
-          Upload a tender PDF to see BidKaro in action right now. You can always do this later.
+          Upload a tender PDF to see BidBharo in action right now. You can always do this later.
         </p>
       </div>
 
@@ -545,12 +545,12 @@ function StepFirstTender({ onNext, onBack, onSkip, onFileSelect, tenderFile, isU
         onDrop={handleDrop}
         onClick={() => fileRef.current?.click()}
         style={{
-          border: `2px dashed ${drag || tenderFile ? '#8b5cf6' : 'rgba(255,255,255,0.12)'}`,
+          border: `2px dashed ${drag || tenderFile ? '#00a9f3' : 'rgba(255,255,255,0.12)'}`,
           borderRadius: 14,
           padding: '36px 20px',
           textAlign: 'center',
           cursor: 'pointer',
-          background: drag ? 'rgba(139,92,246,0.06)' : tenderFile ? 'rgba(139,92,246,0.04)' : 'rgba(255,255,255,0.02)',
+          background: drag ? 'rgba(0,169,243,0.08)' : tenderFile ? 'rgba(3,98,206,0.08)' : 'rgba(255,255,255,0.02)',
           marginBottom: 20,
           transition: 'all 0.2s',
         }}
@@ -558,7 +558,7 @@ function StepFirstTender({ onNext, onBack, onSkip, onFileSelect, tenderFile, isU
         <input ref={fileRef} type="file" accept=".pdf" style={{ display: 'none' }} onChange={(e) => onFileSelect(e.target.files?.[0])} />
         {tenderFile ? (
           <>
-            <FileText size={28} color="#8b5cf6" style={{ margin: '0 auto 12px' }} />
+            <FileText size={28} color="#00a9f3" style={{ margin: '0 auto 12px' }} />
             <p style={{ fontSize: 14, fontWeight: 700 }}>{tenderFile.name}</p>
             <p style={{ fontSize: 12, color: 'var(--text-tertiary, #64748b)', marginTop: 4 }}>
               {(tenderFile.size / (1024 * 1024)).toFixed(1)}MB · Click to change
@@ -592,7 +592,7 @@ function StepFirstTender({ onNext, onBack, onSkip, onFileSelect, tenderFile, isU
           style={{
             flex: 2,
             padding: '11px 16px',
-            background: tenderFile && !isUploading ? 'linear-gradient(135deg, #8b5cf6, #6d28d9)' : 'rgba(255,255,255,0.05)',
+            background: tenderFile && !isUploading ? 'var(--accent-gradient)' : 'rgba(255,255,255,0.05)',
             border: 'none',
             borderRadius: 10,
             color: tenderFile && !isUploading ? '#fff' : '#475569',
@@ -641,8 +641,8 @@ function FormField({ label, placeholder, value, onChange, type = 'text', mono = 
           transition: 'border-color 0.15s, box-shadow 0.15s',
         }}
         onFocus={(e) => {
-          e.target.style.borderColor = '#8b5cf6';
-          e.target.style.boxShadow = '0 0 0 3px rgba(139, 92, 246, 0.15)';
+          e.target.style.borderColor = '#00a9f3';
+          e.target.style.boxShadow = '0 0 0 3px rgba(0, 169, 243, 0.16)';
         }}
         onBlur={(e) => {
           e.target.style.borderColor = 'var(--border-strong)';
@@ -685,8 +685,8 @@ function SelectField({ label, value, onChange, children, required = false, helpe
             transition: 'border-color 0.15s, box-shadow 0.15s',
           }}
           onFocus={(e) => {
-            e.target.style.borderColor = '#8b5cf6';
-            e.target.style.boxShadow = '0 0 0 3px rgba(139, 92, 246, 0.15)';
+            e.target.style.borderColor = '#00a9f3';
+            e.target.style.boxShadow = '0 0 0 3px rgba(0, 169, 243, 0.16)';
           }}
           onBlur={(e) => {
             e.target.style.borderColor = 'var(--border-strong)';
@@ -736,7 +736,7 @@ function StepNav({ onBack, onNext, canNext = true, skipLabel }) {
         style={{
           flex: skipLabel ? 1 : 'auto',
           padding: '11px 20px',
-          background: canNext ? 'linear-gradient(135deg, #8b5cf6, #6d28d9)' : 'rgba(255,255,255,0.05)',
+          background: canNext ? 'var(--accent-gradient)' : 'rgba(255,255,255,0.05)',
           border: 'none',
           borderRadius: 10,
           color: canNext ? '#fff' : '#475569',
@@ -771,7 +771,7 @@ function ProgressBar({ step, total, steps }) {
               gap: 6,
               fontSize: 11,
               fontWeight: i <= step ? 600 : 400,
-              color: i < step ? '#22c55e' : i === step ? '#a78bfa' : 'var(--text-tertiary, #64748b)',
+              color: i < step ? '#56b405' : i === step ? '#00a9f3' : 'var(--text-tertiary, #64748b)',
             }}
           >
             <div
@@ -781,11 +781,11 @@ function ProgressBar({ step, total, steps }) {
                 borderRadius: '50%',
                 background:
                   i < step
-                    ? '#22c55e'
+                    ? '#56b405'
                     : i === step
-                    ? 'linear-gradient(135deg, #8b5cf6, #6d28d9)'
+                    ? 'var(--accent-gradient)'
                     : 'rgba(255,255,255,0.06)',
-                border: i === step ? 'none' : `1px solid ${i < step ? '#22c55e' : 'rgba(255,255,255,0.1)'}`,
+                border: i === step ? 'none' : `1px solid ${i < step ? '#56b405' : 'rgba(255,255,255,0.1)'}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -805,7 +805,7 @@ function ProgressBar({ step, total, steps }) {
         <div
           style={{
             height: '100%',
-            background: 'linear-gradient(90deg, #8b5cf6, #06b6d4)',
+            background: 'linear-gradient(90deg, #0362ce, #00a9f3, #ec4f01)',
             borderRadius: 99,
             width: `${((step) / (total - 1)) * 100}%`,
             transition: 'width 0.4s ease',

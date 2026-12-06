@@ -141,7 +141,7 @@ export function TenderIntakeScopeModal({
                 Tender Intake & Objective Scope
               </h3>
               <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
-                Select what operations BidKaro AI should execute on this tender dossier
+                Select what operations BidBharo AI should execute on this tender dossier
               </p>
             </div>
           </div>

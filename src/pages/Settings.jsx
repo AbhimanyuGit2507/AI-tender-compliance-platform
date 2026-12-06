@@ -775,7 +775,7 @@ export function Settings() {
                     Platform Announcements & Webinar Invitations
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                    Exclusive invites to pre-bid masterclasses and major BidKaro platform feature updates.
+                    Exclusive invites to pre-bid masterclasses and major BidBharo platform feature updates.
                   </div>
                 </div>
                 <button

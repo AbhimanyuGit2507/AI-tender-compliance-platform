@@ -20,36 +20,36 @@
   --color-border-strong:    #CBD5E1;   /* Emphasized border on hover */
   --color-border-focus:     #3B82F6;   /* Focus outline */
 
-  /* ── Brand Precision Blue & Indigo (Primary) ── */
-  --color-blue:             #2563EB;   /* Primary Brand Blue */
-  --color-blue-dark:        #1D4ED8;   /* Primary Hover */
-  --color-blue-light:       #60A5FA;   /* Accent highlight */
+  /* ── Brand Royal Cobalt Blue & Sovereign Navy (from BidBharo BB Emblem) ── */
+  --color-blue:             #013D8D;   /* Primary Brand Cobalt */
+  --color-blue-dark:        #01255C;   /* Sovereign Navy */
+  --color-blue-light:       #0362CE;   /* Cobalt Highlight */
   --color-blue-subtle:      #EFF6FF;   /* Primary soft background */
   --color-blue-border:      #BFDBFE;   /* Primary soft border */
-  --color-blue-hover:       #1D4ED8;
-  --color-blue-glow:        rgba(37, 99, 235, 0.16);
+  --color-blue-hover:       #0362CE;
+  --color-blue-glow:        rgba(1, 61, 141, 0.18);
 
-  /* ── Brand Electric Teal / AI Copilot ── */
-  --color-teal:             #0284C7;   /* RAG / AI Copilot Cyan */
-  --color-teal-dark:        #0369A1;
+  /* ── Brand Signal Orange & Electric Cyan ── */
+  --color-teal:             #00A9F3;   /* Electric Cyan Rim Accent */
+  --color-teal-dark:        #0284C7;
   --color-teal-subtle:      #F0F9FF;
   --color-teal-border:      #BAE6FD;
-  --color-ai:               #0284C7;
-  --color-ai-subtle:        #F0F9FF;
-  --color-ai-border:        #BAE6FD;
+  --color-ai:               #0362CE;
+  --color-ai-subtle:        #EFF6FF;
+  --color-ai-border:        #BFDBFE;
 
-  /* ── Semantic Status Colors (Indian Procurement Optimized) ── */
+  /* ── Semantic Status Colors (Verified Checkmark Green + Signal Orange) ── */
   /* Success: Compliant / Qualified / Verified */
-  --color-success:          #059669;
-  --color-success-light:    #10B981;
-  --color-success-subtle:   #ECFDF5;
-  --color-success-border:   #A7F3D0;
+  --color-success:          #15803D;
+  --color-success-light:    #56B405;
+  --color-success-subtle:   #F0FDF4;
+  --color-success-border:   #BBF7D0;
 
   /* Warning: Review / Expiring / EMD Payable */
-  --color-warning:          #D97706;
-  --color-warning-light:    #F59E0B;
-  --color-warning-subtle:   #FFFBEB;
-  --color-warning-border:   #FDE68A;
+  --color-warning:          #EC4F01;
+  --color-warning-light:    #FD7702;
+  --color-warning-subtle:   #FFF4ED;
+  --color-warning-border:   #FDBA74;
 
   /* Critical: Disqualified / Missing / Non-Compliant */
   --color-critical:         #E11D48;
@@ -63,8 +63,8 @@
   --color-purple-border:    #DDD6FE;
 
   /* ── Typography & Text Hierarchy ── */
-  --color-text-primary:     #0F172A;   /* Slate 900 — Maximum readability */
-  --color-text-secondary:   #334155;   /* Slate 700 — High-clarity secondary text */
+  --color-text-primary:     #01255C;   /* Sovereign Navy — Matches BidBharo wordmark */
+  --color-text-secondary:   #1E3A5F;   /* Crisp Navy-Slate secondary text */
   --color-text-tertiary:    #475569;   /* Slate 600 — Legible captions & metadata */
   --color-text-muted:       #64748B;   /* Slate 500 — Placeholders & subtle icons */
   --color-text-disabled:    #CBD5E1;
@@ -123,11 +123,11 @@
   --shadow-button:    0 1px 2px 0 rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.2);
 
   /* ── Gradients ── */
-  --grad-primary: linear-gradient(180deg, #3B82F6 0%, #2563EB 100%);
-  --grad-blue:    linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+  --grad-primary: linear-gradient(180deg, #0362CE 0%, #013D8D 100%);
+  --grad-blue:    linear-gradient(135deg, #01255C 0%, #013D8D 60%, #00A9F3 100%);
   --grad-surface: #FFFFFF;
-  --grad-ai:      linear-gradient(135deg, #2563EB 0%, #0284C7 100%);
-  --grad-mesh:    radial-gradient(at 0% 0%, rgba(239, 246, 255, 0.8) 0px, transparent 50%), radial-gradient(at 100% 0%, rgba(240, 253, 250, 0.6) 0px, transparent 50%);
+  --grad-ai:      linear-gradient(135deg, #013D8D 0%, #00A9F3 100%);
+  --grad-mesh:    radial-gradient(at 0% 0%, rgba(1, 61, 141, 0.08) 0px, transparent 50%), radial-gradient(at 100% 0%, rgba(236, 79, 1, 0.06) 0px, transparent 50%);
 
   /* ── Sidebar System ── */
   --sidebar-width:            248px;

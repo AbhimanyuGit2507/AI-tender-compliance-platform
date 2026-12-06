@@ -122,7 +122,7 @@ export function WorkspaceChatStream({
                 </div>
                 <p style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55, margin: 0 }}>
                   {currentTender.rejectionReason ||
-                    'The uploaded file is an Indian Resident Identity Document issued by the Unique Identification Authority of India (UIDAI). BidKaro only analyzes Notices Inviting Tender (NIT), RFPs, and BOQs.'}
+                    'The uploaded file is an Indian Resident Identity Document issued by the Unique Identification Authority of India (UIDAI). BidBharo only analyzes Notices Inviting Tender (NIT), RFPs, and BOQs.'}
                 </p>
               </div>
             </div>
@@ -419,19 +419,19 @@ export function WorkspaceChatStream({
                       width: 22,
                       height: 22,
                       borderRadius: '50%',
-                      background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)',
+                      background: 'var(--accent-gradient)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       color: '#FFFFFF',
-                      boxShadow: '0 2px 8px rgba(249, 115, 22, 0.3)',
+                      boxShadow: '0 2px 8px var(--accent-glow)',
                       flexShrink: 0,
                     }}
                   >
                     <Sparkles size={11} />
                   </div>
                   <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
-                    BidKaro Copilot
+                    BidBharo Copilot
                   </span>
                   <span
                     style={{
@@ -575,19 +575,19 @@ export function WorkspaceChatStream({
                   width: 22,
                   height: 22,
                   borderRadius: '50%',
-                  background: 'linear-gradient(135deg, rgba(99,102,241,0.25) 0%, rgba(139,92,246,0.20) 100%)',
+                  background: 'var(--accent-gradient)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   color: '#FFFFFF',
-                  boxShadow: '0 0 12px rgba(249, 115, 22, 0.4)',
+                  boxShadow: '0 0 12px var(--accent-glow)',
                   flexShrink: 0,
                 }}
               >
                 <Sparkles size={11} className="gemini-sparkle-spin" />
               </div>
               <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
-                BidKaro Copilot
+                BidBharo Copilot
               </span>
               <span
                 style={{

@@ -64,10 +64,10 @@ const DEFAULT_CHECKLIST = [
 ];
 
 const CATEGORY_COLORS = {
-  registration: '#6366f1',
-  financial: '#f59e0b',
-  work_experience: '#10b981',
-  certifications: '#a855f7',
+  registration: 'var(--accent-primary)',
+  financial: '#fd7702',
+  work_experience: '#56b405',
+  certifications: '#00a9f3',
 };
 
 export function CompanyVault() {

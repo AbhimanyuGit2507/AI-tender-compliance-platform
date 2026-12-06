@@ -40,21 +40,21 @@ export function GeminiGlowBackground({ interactive = true, particleCount = 42, i
       active: false,
     };
 
-    // Color palette — adapts to theme
+    // Color palette — harmonized with BidBharo logo (Cobalt, Orange, Cyan, Verified Green)
     const darkColors = [
-      'rgba(59, 130, 246, ',   // Gemini Blue
-      'rgba(139, 92, 246, ',   // Royal Violet
-      'rgba(6, 182, 212, ',    // Neon Cyan
-      'rgba(16, 185, 129, ',   // Emerald Green
-      'rgba(99, 102, 241, ',   // Indigo
+      'rgba(3, 98, 206, ',     // Royal Cobalt (#0362CE)
+      'rgba(236, 79, 1, ',     // Signal Orange (#EC4F01)
+      'rgba(0, 169, 243, ',    // Electric Cyan (#00A9F3)
+      'rgba(86, 180, 5, ',     // Bid Checkmark Green (#56B405)
+      'rgba(59, 130, 246, ',   // Azure Lift
     ];
 
     const lightColors = [
-      'rgba(37, 99, 235, ',    // Deep Blue
-      'rgba(109, 40, 217, ',   // Deep Violet
-      'rgba(8, 145, 178, ',    // Deep Cyan
-      'rgba(5, 150, 105, ',    // Deep Emerald
-      'rgba(67, 56, 202, ',    // Deep Indigo
+      'rgba(1, 61, 141, ',     // Logo Cobalt (#013D8D)
+      'rgba(236, 79, 1, ',     // Signal Orange (#EC4F01)
+      'rgba(0, 169, 243, ',    // Electric Cyan (#00A9F3)
+      'rgba(86, 180, 5, ',     // Bid Green (#56B405)
+      'rgba(1, 37, 92, ',      // Deep Navy (#01255C)
     ];
 
     const colors = isLight ? lightColors : darkColors;

@@ -250,7 +250,7 @@ export function TwoLayerAuditModal({ isOpen, onClose, auditResult, onResolveFind
           }}
         >
           <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-            BidKaro Audit Engine v2.4 · CPWD Manual & Indian Procurement Standards
+            BidBharo Audit Engine v2.4 · CPWD Manual & Indian Procurement Standards
           </span>
           <button
             onClick={onClose}

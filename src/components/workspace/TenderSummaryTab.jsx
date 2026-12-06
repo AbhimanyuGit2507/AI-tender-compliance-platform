@@ -219,7 +219,7 @@ export function TenderSummaryTab({ currentTender, onProceedToEligibility }) {
         {/* Tender Document Fee */}
         <div className="glass-pod" style={{ padding: '12px 14px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase' }}>
-            <Receipt size={13} color="#a855f7" /> Tender Doc Fee
+            <Receipt size={13} color="var(--accent-primary)" /> Tender Doc Fee
           </div>
           <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--text-primary)', fontFamily: 'var(--font-mono)', marginTop: 6 }}>
             {feeDisplay}

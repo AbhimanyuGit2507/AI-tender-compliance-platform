@@ -242,7 +242,7 @@ export function BidPackageCompilerTab({
             lineHeight: 1.5,
           }}
         >
-          <strong>Procurement Rule:</strong> In Indian public tenders, revealing any financial/rate figures in Cover 1 results in instant technical disqualification. BidKaro drafts verified technical and statutory packages with <strong>0% commercial price leakage</strong>.
+          <strong>Procurement Rule:</strong> In Indian public tenders, revealing any financial/rate figures in Cover 1 results in instant technical disqualification. BidBharo drafts verified technical and statutory packages with <strong>0% commercial price leakage</strong>.
         </div>
       </div>
 

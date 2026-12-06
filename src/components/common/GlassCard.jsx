@@ -28,30 +28,30 @@ export function GlassCard({
   // Variant-specific styling tokens for Obsidian Dark & Alabaster Light
   const darkVariants = {
     default: {
-      background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%), rgba(10, 16, 32, 0.62)',
+      background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%), rgba(10, 18, 38, 0.64)',
       border: '1px solid rgba(255, 255, 255, 0.14)',
       boxShadow: `
         inset 0 1px 0 0 rgba(255, 255, 255, 0.22),
         inset 0 0 0 1px rgba(255, 255, 255, 0.04),
         0 20px 48px -12px rgba(0, 0, 0, 0.70),
-        0 0 32px -8px rgba(99, 102, 241, 0.15)
+        0 0 32px -8px rgba(3, 98, 206, 0.18)
       `,
     },
     glow: {
-      background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(56, 189, 248, 0.04) 100%), rgba(10, 16, 34, 0.70)',
-      border: '1px solid rgba(99, 102, 241, 0.40)',
+      background: 'linear-gradient(135deg, rgba(3, 98, 206, 0.14) 0%, rgba(0, 169, 243, 0.05) 100%), rgba(10, 18, 38, 0.72)',
+      border: '1px solid rgba(0, 169, 243, 0.36)',
       boxShadow: `
         inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
-        0 0 55px -10px rgba(99, 102, 241, 0.35),
+        0 0 55px -10px rgba(3, 98, 206, 0.38),
         0 24px 60px -10px rgba(0, 0, 0, 0.75)
       `,
     },
     accent: {
-      background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.14) 0%, rgba(56, 189, 248, 0.06) 100%), rgba(10, 16, 32, 0.65)',
-      border: '1px solid rgba(99, 102, 241, 0.40)',
+      background: 'linear-gradient(135deg, rgba(3, 98, 206, 0.14) 0%, rgba(236, 79, 1, 0.05) 100%), rgba(10, 18, 38, 0.68)',
+      border: '1px solid rgba(59, 130, 246, 0.38)',
       boxShadow: `
         inset 0 1px 0 0 rgba(255, 255, 255, 0.25),
-        0 0 40px -10px rgba(99, 102, 241, 0.28),
+        0 0 40px -10px rgba(3, 98, 206, 0.30),
         0 20px 50px -10px rgba(0, 0, 0, 0.75)
       `,
     },
@@ -100,21 +100,21 @@ export function GlassCard({
       `,
     },
     glow: {
-      background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.08) 0%, rgba(240, 245, 255, 0.88) 100%)',
-      border: '1px solid rgba(99, 102, 241, 0.30)',
+      background: 'linear-gradient(135deg, rgba(1, 61, 141, 0.07) 0%, rgba(235, 244, 255, 0.90) 100%)',
+      border: '1px solid rgba(1, 61, 141, 0.26)',
       boxShadow: `
         inset 0 1px 0 0 rgba(255, 255, 255, 1),
-        0 0 32px -8px rgba(99, 102, 241, 0.18),
-        0 14px 34px -8px rgba(15, 23, 42, 0.08)
+        0 0 32px -8px rgba(1, 61, 141, 0.16),
+        0 14px 34px -8px rgba(1, 37, 92, 0.08)
       `,
     },
     accent: {
-      background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.10) 0%, rgba(240, 245, 255, 0.85) 100%)',
-      border: '1px solid rgba(99, 102, 241, 0.30)',
+      background: 'linear-gradient(135deg, rgba(1, 61, 141, 0.09) 0%, rgba(255, 244, 237, 0.70) 100%)',
+      border: '1px solid rgba(1, 61, 141, 0.26)',
       boxShadow: `
         inset 0 1px 0 0 rgba(255, 255, 255, 1),
-        0 0 28px -8px rgba(99, 102, 241, 0.16),
-        0 12px 30px -8px rgba(15, 23, 42, 0.07)
+        0 0 28px -8px rgba(1, 61, 141, 0.15),
+        0 12px 30px -8px rgba(1, 37, 92, 0.07)
       `,
     },
     interactive: {

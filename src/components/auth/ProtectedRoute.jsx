@@ -38,7 +38,7 @@ export function ProtectedRoute({ children }) {
           <Sparkles size={24} color="#FFFFFF" className="spin" />
         </div>
         <div style={{ fontSize: 13, color: 'var(--text-secondary, #94A3B8)', fontWeight: 600 }}>
-          Authenticating BidKaro Workspace...
+          Authenticating BidBharo Workspace...
         </div>
       </div>
     );

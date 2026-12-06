@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import api from '../services/api';
 import { useTheme } from '../context/ThemeContext';
+import { BidBharoLogo } from '../components/brand/BidKaroLogo';
 
 const ANALYSIS_STEPS = [
   { key: 'uploading', label: 'Extracting NIT text & clause structure' },
@@ -200,25 +201,9 @@ export function GuestTrial() {
           <div style={{ height: 16, width: 1, background: 'var(--border-subtle)' }} />
           <div
             onClick={() => navigate('/')}
-            style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
+            style={{ display: 'flex', alignItems: 'center', cursor: 'pointer' }}
           >
-            <div
-              style={{
-                width: 26,
-                height: 26,
-                borderRadius: 4,
-                background: 'var(--accent-cta)',
-                color: '#fff',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontWeight: 800,
-                fontSize: 13,
-              }}
-            >
-              B
-            </div>
-            <span style={{ fontSize: 16, fontWeight: 800 }}>BidKaro</span>
+            <BidBharoLogo variant="full" height={32} priority />
           </div>
         </div>
 

@@ -32,7 +32,7 @@ export function GeminiThinkingBlock({
         : 'Querying high-dimensional vector index for relevant tender clauses...',
     },
     {
-      icon: <Database size={12} color="#8b5cf6" />,
+      icon: <Database size={12} color="var(--accent-cyan)" />,
       label: 'Vault Cross-Reference',
       desc: 'Cross-checking Company Vault financial turnover, net worth, and past project parameters...',
     },
@@ -87,7 +87,7 @@ export function GeminiThinkingBlock({
         margin: '6px 0 10px',
         borderRadius: 10,
         background: isThinking
-          ? 'linear-gradient(135deg, rgba(249, 115, 22, 0.06) 0%, rgba(139, 92, 246, 0.06) 100%)'
+          ? 'linear-gradient(135deg, rgba(236, 79, 1, 0.08) 0%, rgba(3, 98, 206, 0.08) 100%)'
           : 'var(--bg-elevated)',
         border: isThinking
           ? '1px solid rgba(249, 115, 22, 0.35)'

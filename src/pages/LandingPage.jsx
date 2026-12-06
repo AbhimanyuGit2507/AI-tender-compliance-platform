@@ -36,6 +36,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { GlassCard } from '../components/common/GlassCard';
 import { GlassBadge } from '../components/common/GlassBadge';
+import { BidBharoLogo } from '../components/brand/BidKaroLogo';
 
 // ── Framer Motion Variants ──────────────────────────────────
 const containerVariants = {
@@ -156,16 +157,16 @@ const SAMPLE_TENDERS = [
 
 const FAQS = [
   {
-    q: 'How does BidKaro audit past project experience eligibility?',
-    a: 'BidKaro parses the tender NIT criteria and automatically verifies your past completed works (3 works of 40%, 2 works of 60%, or 1 work of 80% of estimated tender value). It applies statutory annual escalation (7% or 10%) on your past project certificates from your company vault to give you an exact qualification determination.',
+    q: 'How does BidBharo audit past project experience eligibility?',
+    a: 'BidBharo parses the tender NIT criteria and automatically verifies your past completed works (3 works of 40%, 2 works of 60%, or 1 work of 80% of estimated tender value). It applies statutory annual escalation (7% or 10%) on your past project certificates from your company vault to give you an exact qualification determination.',
   },
   {
     q: 'Are my tender documents and company financials kept secure?',
-    a: 'Yes. All documents uploaded to BidKaro are isolated by tenant ID and encrypted in transit and at rest. Your documents are never shared or used for public AI training.',
+    a: 'Yes. All documents uploaded to BidBharo are isolated by tenant ID and encrypted in transit and at rest. Your documents are never shared or used for public AI training.',
   },
   {
-    q: 'Does BidKaro support GeM, CPPP, and State PWD tenders?',
-    a: 'Yes. BidKaro accepts any standard PDF or scanned NIT document from GeM (Government e-Marketplace), CPPP (Central Public Procurement Portal), IREPS (Railways), NHAI, CPWD, and all state procurement portals.',
+    q: 'Does BidBharo support GeM, CPPP, and State PWD tenders?',
+    a: 'Yes. BidBharo accepts any standard PDF or scanned NIT document from GeM (Government e-Marketplace), CPPP (Central Public Procurement Portal), IREPS (Railways), NHAI, CPWD, and all state procurement portals.',
   },
   {
     q: 'Can I generate pre-bid clarification queries for ambiguous clauses?',
@@ -274,49 +275,9 @@ export function LandingPage() {
           {/* Logo & Brand */}
           <div
             onClick={() => navigate('/')}
-            style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}
+            style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', flexShrink: 0 }}
           >
-            <div
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 8,
-                background: 'rgba(99, 102, 241, 0.12)',
-                border: '1px solid rgba(99, 102, 241, 0.28)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: '0 2px 10px rgba(99, 102, 241, 0.2)',
-                flexShrink: 0,
-              }}
-            >
-              <img src="/bidkaro-lightning-logo.png" alt="BidKaro" style={{ width: 28, height: 28, objectFit: 'contain' }} />
-            </div>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-              <span
-                style={{
-                  fontSize: 19,
-                  fontWeight: 600,
-                  letterSpacing: '-0.02em',
-                  color: 'var(--text-primary)',
-                  fontFamily: 'var(--font-display)',
-                }}
-              >
-                BidKaro
-              </span>
-              <span
-                style={{
-                  fontSize: 10.5,
-                  fontFamily: 'var(--font-sans)',
-                  fontWeight: 600,
-                  color: 'var(--accent-primary)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
-                }}
-              >
-                AI Tender Platform
-              </span>
-            </div>
+            <BidBharoLogo variant="full" height={38} priority />
           </div>
 
           {/* Navigation Links */}
@@ -448,10 +409,13 @@ export function LandingPage() {
             inset: 0,
             zIndex: 0,
             pointerEvents: 'none',
-            background:
-              'radial-gradient(ellipse 900px 500px at 50% -60px, rgba(99,102,241,0.18) 0%, transparent 70%), ' +
-              'radial-gradient(ellipse 600px 400px at 90% 40%, rgba(249,115,22,0.10) 0%, transparent 65%), ' +
-              'radial-gradient(ellipse 500px 500px at 10% 80%, rgba(16,185,129,0.07) 0%, transparent 65%)',
+            background: isLight
+              ? 'radial-gradient(ellipse 900px 500px at 50% -60px, rgba(1,61,141,0.09) 0%, transparent 70%), ' +
+                'radial-gradient(ellipse 600px 400px at 90% 40%, rgba(236,79,1,0.07) 0%, transparent 65%), ' +
+                'radial-gradient(ellipse 500px 500px at 10% 80%, rgba(86,180,5,0.05) 0%, transparent 65%)'
+              : 'radial-gradient(ellipse 900px 500px at 50% -60px, rgba(3,98,206,0.22) 0%, transparent 70%), ' +
+                'radial-gradient(ellipse 600px 400px at 90% 40%, rgba(236,79,1,0.12) 0%, transparent 65%), ' +
+                'radial-gradient(ellipse 500px 500px at 10% 80%, rgba(0,169,243,0.09) 0%, transparent 65%)',
           }}
         />
 
@@ -489,9 +453,9 @@ export function LandingPage() {
                     gap: 7,
                     padding: '5px 14px',
                     borderRadius: 999,
-                    background: 'rgba(99, 102, 241, 0.10)',
-                    border: '1px solid rgba(99, 102, 241, 0.28)',
-                    color: 'var(--accent-primary-light, #a5b4fc)',
+                    background: 'var(--accent-subtle)',
+                    border: '1px solid var(--accent-border)',
+                    color: isLight ? 'var(--accent-primary)' : 'var(--accent-primary-light)',
                     fontSize: 11,
                     fontWeight: 700,
                     letterSpacing: '0.06em',
@@ -532,7 +496,7 @@ export function LandingPage() {
                     fontFamily: 'var(--font-roman)',
                     fontStyle: 'italic',
                     fontWeight: 400,
-                    color: 'var(--accent-primary-light, #c7d2fe)',
+                    color: isLight ? 'var(--accent-primary)' : 'var(--accent-primary-light)',
                     paddingRight: 4,
                     whiteSpace: 'nowrap',
                   }}
@@ -541,7 +505,9 @@ export function LandingPage() {
                 </span>{' '}
                 <span
                   style={{
-                    background: 'linear-gradient(135deg, var(--accent-cta) 0%, #fb923c 55%, var(--accent-primary) 100%)',
+                    background: isLight
+                      ? 'linear-gradient(135deg, #ec4f01 0%, #d83d00 50%, #013d8d 100%)'
+                      : 'linear-gradient(135deg, #fd7702 0%, #ec4f01 52%, #00a9f3 100%)',
                     WebkitBackgroundClip: 'text',
                     WebkitTextFillColor: 'transparent',
                   }}
@@ -593,16 +559,16 @@ export function LandingPage() {
                     display: 'flex',
                     alignItems: 'center',
                     gap: 8,
-                    boxShadow: '0 4px 20px rgba(249,115,22,0.35)',
+                    boxShadow: '0 4px 20px var(--accent-cta-glow)',
                     transition: 'transform 150ms ease, box-shadow 150ms ease',
                   }}
                   onMouseEnter={(e) => {
                     e.currentTarget.style.transform = 'translateY(-1px)';
-                    e.currentTarget.style.boxShadow = '0 8px 28px rgba(249,115,22,0.45)';
+                    e.currentTarget.style.boxShadow = '0 8px 28px var(--accent-cta-glow)';
                   }}
                   onMouseLeave={(e) => {
                     e.currentTarget.style.transform = 'translateY(0)';
-                    e.currentTarget.style.boxShadow = '0 4px 20px rgba(249,115,22,0.35)';
+                    e.currentTarget.style.boxShadow = '0 4px 20px var(--accent-cta-glow)';
                   }}
                 >
                   <span>Run Free Tender Audit</span>
@@ -618,10 +584,10 @@ export function LandingPage() {
                     display: 'flex',
                     alignItems: 'center',
                     gap: 8,
-                    color: 'var(--accent-primary-light, #a5b4fc)',
-                    border: '1px solid rgba(99,102,241,0.30)',
+                    color: isLight ? 'var(--accent-primary)' : 'var(--accent-primary-light)',
+                    border: '1px solid var(--accent-border)',
                     borderRadius: 10,
-                    background: 'rgba(99,102,241,0.08)',
+                    background: 'var(--accent-subtle)',
                     textDecoration: 'none',
                     backdropFilter: 'blur(8px)',
                     transition: 'background 150ms ease',
@@ -951,7 +917,7 @@ export function LandingPage() {
               Read 400-Page NITs in 60 Seconds
             </h3>
             <p style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: 20 }}>
-              Upload any complex government NIT or RFP. BidKaro reads through General Conditions of Contract (GCC), Special Conditions (SCC), and Technical Specifications to extract critical data instantly.
+              Upload any complex government NIT or RFP. BidBharo reads through General Conditions of Contract (GCC), Special Conditions (SCC), and Technical Specifications to extract critical data instantly.
             </p>
             <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
               <li style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13.5 }}>
@@ -1068,7 +1034,7 @@ export function LandingPage() {
               Zero Guesswork on Eligibility Rules
             </h3>
             <p style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: 20 }}>
-              Never waste resources preparing a tender proposal only to be disqualified during technical evaluation. BidKaro verifies your qualifications against government formulas with mathematical precision.
+              Never waste resources preparing a tender proposal only to be disqualified during technical evaluation. BidBharo verifies your qualifications against government formulas with mathematical precision.
             </p>
             <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
               <li style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13.5 }}>
@@ -1214,7 +1180,7 @@ export function LandingPage() {
               Explore Live NIT <span style={{ fontFamily: 'var(--font-roman)', fontStyle: 'italic', fontWeight: 400, color: 'var(--accent-primary-light, #c7d2fe)' }}>Compliance</span> Audits
             </h2>
             <p style={{ fontSize: 15, color: 'var(--text-secondary)', maxWidth: 620, margin: '0 auto' }}>
-              Select an active Indian government tender to see how BidKaro decomposes complex specifications into actionable compliance intelligence.
+              Select an active Indian government tender to see how BidBharo decomposes complex specifications into actionable compliance intelligence.
             </p>
           </div>
 
@@ -1241,9 +1207,9 @@ export function LandingPage() {
                       : '1px solid var(--border-subtle)',
                   background:
                     selectedTenderId === t.id
-                      ? 'rgba(99, 102, 241, 0.12)'
+                      ? 'var(--accent-subtle)'
                       : 'var(--bg-surface)',
-                  color: selectedTenderId === t.id ? (isLight ? 'var(--accent-primary)' : 'var(--accent-primary-light, #a5b4fc)') : 'var(--text-secondary)',
+                  color: selectedTenderId === t.id ? (isLight ? 'var(--accent-primary)' : 'var(--accent-primary-light)') : 'var(--text-secondary)',
                   fontWeight: 600,
                   fontSize: 13,
                   cursor: 'pointer',
@@ -1435,7 +1401,7 @@ export function LandingPage() {
       >
         <GlassBadge variant="subtle">PROCESS SIMPLICITY</GlassBadge>
         <h2 style={{ fontSize: 'clamp(28px, 4vw, 40px)', fontWeight: 800, margin: '14px 0 10px', fontFamily: 'var(--font-display)', letterSpacing: '-0.03em' }}>
-          How BidKaro Works
+          How BidBharo Works
         </h2>
         <p style={{ fontSize: 15, color: 'var(--text-secondary)', maxWidth: 600, margin: '0 auto 50px' }}>
           From raw government tender PDF to verified, submission-ready bid documents in 3 straightforward steps.
@@ -1719,7 +1685,7 @@ export function LandingPage() {
         >
           <div style={{ ...glassPodStyle, padding: 28 }}>
             <p style={{ fontSize: 14, color: 'var(--text-primary)', lineHeight: 1.6, marginBottom: 20 }}>
-              "In NHAI packages, a single missed joint venture condition can waste months of prep. BidKaro flagged Clause 4.3(a) within 15 seconds of upload. It saved us from a costly technical disqualification."
+              "In NHAI packages, a single missed joint venture condition can waste months of prep. BidBharo flagged Clause 4.3(a) within 15 seconds of upload. It saved us from a costly technical disqualification."
             </p>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <div
@@ -2076,29 +2042,11 @@ export function LandingPage() {
           }}
         >
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-              <div
-                style={{
-                  width: 26,
-                  height: 26,
-                  borderRadius: 4,
-                  background: 'var(--accent-cta)',
-                  color: '#ffffff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontWeight: 800,
-                  fontSize: 13,
-                }}
-              >
-                B
-              </div>
-              <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--text-primary)', fontFamily: 'var(--font-display)' }}>
-                BidKaro
-              </span>
+            <div style={{ display: 'flex', alignItems: 'center', marginBottom: 12 }}>
+              <BidBharoLogo variant="full" height={34} />
             </div>
             <p style={{ fontSize: 12, lineHeight: 1.6, color: 'var(--text-muted)' }}>
-              Autonomous AI tender analysis & compliance platform for Indian infrastructure contractors and MSME vendors.
+              Autonomous AI tender documentation &amp; compliance platform for Indian infrastructure contractors and MSME vendors.
             </p>
           </div>
 
@@ -2154,7 +2102,7 @@ export function LandingPage() {
             color: 'var(--text-muted)',
           }}
         >
-          <div>© {new Date().getFullYear()} BidKaro. All rights reserved. Indian Public Procurement Intelligence.</div>
+          <div>© {new Date().getFullYear()} BidBharo. All rights reserved. Indian Public Procurement Intelligence.</div>
           <div>Built with enterprise compliance standards for government contractors.</div>
         </div>
       </footer>

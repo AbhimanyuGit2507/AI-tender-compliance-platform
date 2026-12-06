@@ -217,7 +217,7 @@ export async function startRazorpayCheckout({
       key: order.key_id,
       amount: order.amount,
       currency: order.currency || 'INR',
-      name: 'BidKaro Tender Intelligence',
+      name: 'BidBharo — AI Tender Documentation',
       description: `${order.plan_title} (${order.credits} Credits)`,
       order_id: order.order_id,
       prefill: {
@@ -259,8 +259,8 @@ export async function startRazorpayCheckout({
         gstin: companyVault.gstin || '',
       },
       theme: {
-        color: '#2563EB',
-        backdrop_color: 'rgba(15, 23, 42, 0.85)',
+        color: '#0362CE',
+        backdrop_color: 'rgba(6, 11, 24, 0.85)',
       },
       handler: async (response) => {
         try {

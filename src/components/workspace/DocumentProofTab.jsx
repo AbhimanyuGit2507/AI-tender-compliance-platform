@@ -764,7 +764,7 @@ export function DocumentProofTab({
                       fontFamily: 'sans-serif',
                     }}
                   >
-                    <span>BidKaro AI Verified Document OCR</span>
+                    <span>BidBharo AI Verified Document OCR</span>
                     <span>Page {currentPage}</span>
                   </div>
                 </div>

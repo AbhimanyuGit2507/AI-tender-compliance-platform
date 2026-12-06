@@ -155,7 +155,7 @@ export function AdminOverviewTab({ metrics }) {
         {/* AI Compute Economics Card */}
         <div className="surface-card" style={{ padding: 24 }}>
           <h3 style={{ fontSize: 15, fontWeight: 800, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Cpu size={16} color="#8b5cf6" />
+            <Cpu size={16} color="var(--accent-cyan)" />
             <span>AI Infrastructure & Inference Telemetry</span>
           </h3>
           <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 20 }}>

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { BidBharoLogo } from '../components/brand/BidKaroLogo';
 
 export function Auth({ defaultMode = 'login' }) {
   const [authMethod, setAuthMethod] = useState('otp'); // 'otp' | 'password'
@@ -439,7 +440,7 @@ export function Auth({ defaultMode = 'login' }) {
           }}
         >
           <ArrowLeft size={13} />
-          <span>Back to BidKaro</span>
+          <span>Back to BidBharo</span>
         </button>
       </div>
 
@@ -478,7 +479,7 @@ export function Auth({ defaultMode = 'login' }) {
         style={{
           width: '42%',
           background:
-            'radial-gradient(ellipse 90% 60% at 50% 0%, rgba(37, 99, 235, 0.16), transparent 75%), radial-gradient(ellipse 70% 50% at 85% 25%, rgba(249, 115, 22, 0.10), transparent 70%), radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.04) 1px, transparent 0) 0 0 / 28px 28px, #07090e',
+            'radial-gradient(ellipse 90% 60% at 50% 0%, rgba(3, 98, 206, 0.22), transparent 75%), radial-gradient(ellipse 70% 50% at 85% 25%, rgba(236, 79, 1, 0.14), transparent 70%), radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.04) 1px, transparent 0) 0 0 / 28px 28px, #060b18',
           color: '#ffffff',
           padding: '80px 48px',
           display: 'flex',
@@ -489,29 +490,8 @@ export function Auth({ defaultMode = 'login' }) {
       >
         <div>
           {/* Logo */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 40 }}>
-            <div
-              style={{
-                width: 38,
-                height: 38,
-                borderRadius: 8,
-                background: 'rgba(249, 115, 22, 0.12)',
-                border: '1px solid rgba(249, 115, 22, 0.28)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: '0 2px 12px rgba(249, 115, 22, 0.25)',
-                flexShrink: 0,
-              }}
-            >
-              <img src="/bidkaro-lightning-logo.png" alt="BidKaro" style={{ width: 30, height: 30, objectFit: 'contain' }} />
-            </div>
-            <div>
-              <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '-0.03em' }}>BidKaro</div>
-              <div style={{ fontSize: 11, color: 'var(--accent-primary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                AI Tender Platform
-              </div>
-            </div>
+          <div style={{ display: 'flex', alignItems: 'center', marginBottom: 40 }}>
+            <BidBharoLogo variant="full" height={42} forceTheme="dark" priority />
           </div>
 
           <h2 style={{ fontSize: 32, fontWeight: 800, lineHeight: 1.2, letterSpacing: '-0.02em', marginBottom: 20 }}>
@@ -570,7 +550,7 @@ export function Auth({ defaultMode = 'login' }) {
           }}
         >
           <p style={{ fontSize: 13, color: '#e2e8f0', lineHeight: 1.5, margin: 0, fontStyle: 'normal' }}>
-            "BidKaro flagged a critical JV disqualification clause on our ₹142 Cr NHAI highway bid in 15 seconds. Saved us weeks of effort."
+            "BidBharo flagged a critical JV disqualification clause on our ₹142 Cr NHAI highway bid in 15 seconds. Saved us weeks of effort."
           </p>
           <div style={{ marginTop: 12, fontSize: 12, fontWeight: 700, color: 'var(--accent-primary)' }}>
             Rajesh Kulkarni · VP Tendering, Infrastructure EPC Firm
@@ -591,6 +571,9 @@ export function Auth({ defaultMode = 'login' }) {
         }}
       >
         <div style={{ maxWidth: 420, width: '100%' }}>
+          <div className="show-mobile-only" style={{ marginBottom: 20, justifyContent: 'flex-start' }}>
+            <BidBharoLogo variant="full" height={34} priority />
+          </div>
           <div style={{ marginBottom: 28 }}>
             <h1 style={{ fontSize: 24, fontWeight: 800, letterSpacing: '-0.025em', marginBottom: 6 }}>
               {isLogin ? 'Sign in to your account' : 'Create your contractor account'}

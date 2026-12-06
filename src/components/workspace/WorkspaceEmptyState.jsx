@@ -314,7 +314,7 @@ export function WorkspaceEmptyState({
                   lineHeight: 1.55,
                 }}
               >
-                Upload your tender document (NIT, RFP, or BOQ) above. BidKaro's Procurement AI will
+                Upload your tender document (NIT, RFP, or BOQ) above. BidBharo's Procurement AI will
                 instantly audit your eligibility, detect hidden contract risks, and compile
                 submission-ready bid documents.
               </div>

@@ -42,6 +42,12 @@ export function ThemeProvider({ children }) {
       }
       setResolvedTheme(active);
       root.setAttribute('data-theme', active);
+      root.style.colorScheme = active;
+      const metaTheme = document.querySelector('meta[name="theme-color"]:not([media])')
+        || document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', active === 'light' ? '#eef3fa' : '#060b18');
+      }
     };
 
     applyTheme();
