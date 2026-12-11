@@ -21,7 +21,6 @@ from app.api import (
     company,
     compliance,
     corrigendum,
-    discovery,
     generation,
     newsletter,
     plans,
@@ -221,7 +220,6 @@ def create_app() -> FastAPI:
     # ── Routers ─────────────────────────────────────────────────────
     app.include_router(auth.router)
     app.include_router(trial.router)
-    app.include_router(discovery.router)
     app.include_router(tenders.router)
     app.include_router(rag.router)
     app.include_router(compliance.router)

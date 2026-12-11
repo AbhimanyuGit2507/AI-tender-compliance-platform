@@ -17,7 +17,6 @@ import {
   CheckCircle2,
   LogOut,
   ShieldAlert,
-  Compass,
   Menu,
   X,
 } from 'lucide-react';
@@ -81,8 +80,6 @@ export function AppShell({ children }) {
   let currentBreadcrumb = 'Workspace / Tender Intake';
   if (location.pathname === '/dashboard') {
     currentBreadcrumb = 'Tenders Pipeline';
-  } else if (location.pathname === '/discovery') {
-    currentBreadcrumb = 'GeM & CPPP Tender Discovery';
   } else if (location.pathname === '/vault') {
     currentBreadcrumb = 'Company Qualification Vault';
   } else if (location.pathname === '/settings') {
@@ -106,12 +103,6 @@ export function AppShell({ children }) {
       icon: LayoutGrid,
       active: location.pathname === '/dashboard',
       badge: tenders?.length ? `${tenders.length}` : null,
-    },
-    {
-      to: '/discovery',
-      label: 'Live Discovery',
-      icon: Compass,
-      active: location.pathname === '/discovery',
     },
     {
       to: '/vault',
