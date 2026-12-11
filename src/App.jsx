@@ -6,6 +6,13 @@ import { BidKaroStoreProvider } from './context/BidKaroStoreContext';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { AppShell } from './components/layout/AppShell';
 import { LandingPage } from './pages/LandingPage';
+import {
+  BlogPage,
+  ContactPage,
+  PrivacyPolicyPage,
+  SolutionsPage,
+  TermsPage,
+} from './pages/PublicPages';
 import { Auth } from './pages/Auth';
 import { Workspace } from './pages/Workspace';
 import { Dashboard } from './pages/Dashboard';
@@ -73,8 +80,15 @@ export default function App() {
           <BidKaroStoreProvider>
             <BrowserRouter>
               <Routes>
-                {/* Public Landing & Marketing Route */}
+                {/* Public Landing & Marketing Routes */}
                 <Route path="/" element={<LandingPage />} />
+                <Route path="/solutions" element={<SolutionsPage />} />
+                <Route path="/blog" element={<BlogPage />} />
+                <Route path="/contact" element={<ContactPage />} />
+                <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+                <Route path="/terms-and-conditions" element={<TermsPage />} />
+                <Route path="/terms" element={<Navigate to="/terms-and-conditions" replace />} />
+                <Route path="/faq" element={<Navigate to="/#faqs" replace />} />
 
                 {/* Guest Free Trial — no auth required */}
                 <Route path="/try" element={<GuestTrial />} />

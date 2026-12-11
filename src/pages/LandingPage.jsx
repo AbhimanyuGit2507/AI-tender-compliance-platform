@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Sparkles,
@@ -33,6 +33,8 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { PublicFooter, PublicHeader } from '../components/layout/PublicSiteChrome';
+import { SolutionsWorkflowSection } from '../components/solutions/SolutionsWorkflowSection';
 import { useTheme } from '../context/ThemeContext';
 import { GlassCard } from '../components/common/GlassCard';
 import { GlassBadge } from '../components/common/GlassBadge';
@@ -157,6 +159,10 @@ const SAMPLE_TENDERS = [
 
 const FAQS = [
   {
+    q: 'Is the BidBharo eligibility check final, and what documents do I need?',
+    a: 'BidBharo first shows a structured Tender Summary before running an AI-assisted preliminary eligibility assessment using your Company Profile documents (Registration & Identity including Company Letterhead, Financial Documents, Work Experience, and Certifications & Licenses). Final eligibility and acceptance are always subject to the requirements and decision of the respective tendering authority.',
+  },
+  {
     q: 'How does BidBharo audit past project experience eligibility?',
     a: 'BidBharo parses the tender NIT criteria and automatically verifies your past completed works (3 works of 40%, 2 works of 60%, or 1 work of 80% of estimated tender value). It applies statutory annual escalation (7% or 10%) on your past project certificates from your company vault to give you an exact qualification determination.',
   },
@@ -196,9 +202,19 @@ const glassPodStyle = {
 
 export function LandingPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { isAuthenticated } = useAuth();
-  const { resolvedTheme, setTheme } = useTheme();
+  const { resolvedTheme } = useTheme();
   const isLight = resolvedTheme === 'light';
+
+  useEffect(() => {
+    if (location.hash) {
+      const target = document.getElementById(location.hash.replace('#', ''));
+      if (target) {
+        setTimeout(() => target.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      }
+    }
+  }, [location.hash]);
 
   const [selectedTenderId, setSelectedTenderId] = useState('nhai-highway');
   const [isScanning, setIsScanning] = useState(false);
@@ -248,149 +264,7 @@ export function LandingPage() {
         overflowX: 'hidden',
       }}
     >
-      {/* ── Glassmorphic Sticky Navigation Bar ──────────────── */}
-      <header
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 50,
-          width: '100%',
-          background: isLight ? 'rgba(255, 255, 255, 0.90)' : 'rgba(6, 8, 16, 0.75)',
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
-          borderBottom: isLight ? '1px solid rgba(0,0,0,0.07)' : '1px solid rgba(255,255,255,0.07)',
-          transition: 'all 150ms ease',
-        }}
-      >
-        <div
-          style={{
-            maxWidth: 1240,
-            margin: '0 auto',
-            padding: '12px 24px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          {/* Logo & Brand */}
-          <div
-            onClick={() => navigate('/')}
-            style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', flexShrink: 0 }}
-          >
-            <BidBharoLogo variant="full" height={38} priority />
-          </div>
-
-          {/* Navigation Links */}
-          <nav
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 28,
-              fontSize: 13.5,
-              fontFamily: 'var(--font-heading)',
-              fontWeight: 500,
-              color: 'var(--text-secondary)',
-            }}
-            className="hide-mobile"
-          >
-            <a
-              href="#capabilities"
-              style={{ color: 'inherit', textDecoration: 'none' }}
-              onMouseEnter={(e) => (e.target.style.color = 'var(--text-primary)')}
-              onMouseLeave={(e) => (e.target.style.color = 'var(--text-secondary)')}
-            >
-              Features
-            </a>
-            <a
-              href="#live-audit"
-              style={{ color: 'inherit', textDecoration: 'none' }}
-              onMouseEnter={(e) => (e.target.style.color = 'var(--text-primary)')}
-              onMouseLeave={(e) => (e.target.style.color = 'var(--text-secondary)')}
-            >
-              Live Audits
-            </a>
-            <a
-              href="#pricing"
-              style={{ color: 'inherit', textDecoration: 'none' }}
-              onMouseEnter={(e) => (e.target.style.color = 'var(--text-primary)')}
-              onMouseLeave={(e) => (e.target.style.color = 'var(--text-secondary)')}
-            >
-              Pricing
-            </a>
-            <a
-              href="#faqs"
-              style={{ color: 'inherit', textDecoration: 'none' }}
-              onMouseEnter={(e) => (e.target.style.color = 'var(--text-primary)')}
-              onMouseLeave={(e) => (e.target.style.color = 'var(--text-secondary)')}
-            >
-              FAQ
-            </a>
-          </nav>
-
-          {/* Right Action Area */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button
-              onClick={() => setTheme(isLight ? 'dark' : 'light')}
-              style={{
-                background: 'transparent',
-                border: isLight ? '1px solid #cbd5e1' : '1px solid rgba(255, 255, 255, 0.12)',
-                borderRadius: 6,
-                width: 34,
-                height: 34,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                color: isLight ? 'var(--accent-primary)' : '#f8fafc',
-              }}
-              title={isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-            >
-              {isLight ? <Moon size={15} /> : <Sun size={15} />}
-            </button>
-
-            {isAuthenticated ? (
-              <button
-                onClick={() => navigate('/workspace')}
-                className="btn btn-primary"
-                style={{ padding: '8px 18px', fontSize: 13 }}
-              >
-                <span>Client Portal</span>
-                <ArrowRight size={14} />
-              </button>
-            ) : (
-              <>
-                <button
-                  onClick={() => navigate('/login')}
-                  className="btn btn-ghost"
-                  style={{ fontSize: 13, padding: '7px 14px' }}
-                >
-                  Sign In
-                </button>
-                <button
-                  onClick={() => navigate('/workspace')}
-                  style={{
-                    padding: '8px 18px',
-                    fontSize: 13,
-                    fontWeight: 700,
-                    background: 'var(--accent-cta)',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: 8,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    boxShadow: '0 0 20px rgba(249,115,22,0.25)',
-                  }}
-                >
-                  <span>Start Free</span>
-                  <ArrowRight size={14} />
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      </header>
+      <PublicHeader />
 
       {/* ── Hero Section with Animated Mesh Background ──────── */}
       <section
@@ -1389,93 +1263,8 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* ── How It Works (3 Clear Steps) ────────────────────── */}
-      <section
-        id="how-it-works"
-        style={{
-          maxWidth: 1040,
-          margin: '0 auto',
-          padding: '80px 24px',
-          textAlign: 'center',
-        }}
-      >
-        <GlassBadge variant="subtle">PROCESS SIMPLICITY</GlassBadge>
-        <h2 style={{ fontSize: 'clamp(28px, 4vw, 40px)', fontWeight: 800, margin: '14px 0 10px', fontFamily: 'var(--font-display)', letterSpacing: '-0.03em' }}>
-          How BidBharo Works
-        </h2>
-        <p style={{ fontSize: 15, color: 'var(--text-secondary)', maxWidth: 600, margin: '0 auto 50px' }}>
-          From raw government tender PDF to verified, submission-ready bid documents in 3 straightforward steps.
-        </p>
-
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-            gap: 24,
-            textAlign: 'left',
-          }}
-        >
-          <div style={glassPodStyle}>
-            <div
-              style={{
-                fontSize: 32,
-                fontWeight: 800,
-                color: 'var(--accent-cta)',
-                marginBottom: 12,
-                fontFamily: 'var(--font-mono)',
-              }}
-            >
-              01
-            </div>
-            <h3 style={{ fontSize: 17, fontWeight: 700, marginBottom: 8 }}>
-              Upload Tender Document
-            </h3>
-            <p style={{ fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Drag and drop any NIT, RFP, or BOQ file from CPPP, GeM, or state portals. No manual OCR or formatting cleanup required.
-            </p>
-          </div>
-
-          <div style={glassPodStyle}>
-            <div
-              style={{
-                fontSize: 32,
-                fontWeight: 800,
-                color: '#10b981',
-                marginBottom: 12,
-                fontFamily: 'var(--font-mono)',
-              }}
-            >
-              02
-            </div>
-            <h3 style={{ fontSize: 17, fontWeight: 700, marginBottom: 8 }}>
-              AI Audits Eligibility & Traps
-            </h3>
-            <p style={{ fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              The engine checks your past project values, 3-year turnover, and solvency against NIT thresholds, while scanning for severe penalty clauses.
-            </p>
-          </div>
-
-          <div style={glassPodStyle}>
-            <div
-              style={{
-                fontSize: 32,
-                fontWeight: 800,
-                color: 'var(--accent-primary)',
-                marginBottom: 12,
-                fontFamily: 'var(--font-mono)',
-              }}
-            >
-              03
-            </div>
-            <h3 style={{ fontSize: 17, fontWeight: 700, marginBottom: 8 }}>
-              Export Compliant Package
-            </h3>
-            <p style={{ fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Download pre-bid clarification letters, clause-by-clause compliance statements, and bid documents in editable Microsoft Word (.docx) format.
-            </p>
-          </div>
-        </div>
-      </section>
+      {/* ── BidBharo 5-Step Solutions Workflow ───────────────── */}
+      <SolutionsWorkflowSection id="solutions" />
 
       {/* ── Transparent Pricing Packs ───────────────────────── */}
       <section
@@ -2021,91 +1810,7 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* ── Enterprise Footer ───────────────────────────────── */}
-      <footer
-        style={{
-          borderTop: '1px solid var(--border-subtle)',
-          padding: '50px 24px 30px',
-          background: isLight ? '#f8fafc' : 'var(--bg-canvas)',
-          fontSize: 13,
-          color: 'var(--text-secondary)',
-        }}
-      >
-        <div
-          style={{
-            maxWidth: 1120,
-            margin: '0 auto',
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-            gap: 32,
-            marginBottom: 40,
-          }}
-        >
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', marginBottom: 12 }}>
-              <BidBharoLogo variant="full" height={34} />
-            </div>
-            <p style={{ fontSize: 12, lineHeight: 1.6, color: 'var(--text-muted)' }}>
-              Autonomous AI tender documentation &amp; compliance platform for Indian infrastructure contractors and MSME vendors.
-            </p>
-          </div>
-
-          <div>
-            <div style={{ fontWeight: 700, color: 'var(--text-primary)', marginBottom: 12 }}>
-              Platform
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 }}>
-              <a href="#capabilities" style={{ color: 'inherit', textDecoration: 'none' }}>Capabilities</a>
-              <a href="#live-audit" style={{ color: 'inherit', textDecoration: 'none' }}>Live NIT Audit</a>
-              <a href="#pricing" style={{ color: 'inherit', textDecoration: 'none' }}>Pricing Packs</a>
-              <span onClick={() => navigate('/try')} style={{ cursor: 'pointer' }}>Guest Free Trial</span>
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontWeight: 700, color: 'var(--text-primary)', marginBottom: 12 }}>
-              Compliance Standards
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 }}>
-              <span>CPWD Works Manual 2024</span>
-              <span>General Financial Rules (GFR 170)</span>
-              <span>NHAI EPC Model Concession</span>
-              <span>GeM General Terms & Conditions</span>
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontWeight: 700, color: 'var(--text-primary)', marginBottom: 12 }}>
-              Account & Legal
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 }}>
-              <span onClick={() => navigate('/login')} style={{ cursor: 'pointer' }}>Contractor Sign In</span>
-              <span onClick={() => navigate('/signup')} style={{ cursor: 'pointer' }}>Register Organization</span>
-              <span>Privacy Policy</span>
-              <span>Terms of Service</span>
-            </div>
-          </div>
-        </div>
-
-        <div
-          style={{
-            maxWidth: 1120,
-            margin: '0 auto',
-            paddingTop: 20,
-            borderTop: '1px solid var(--border-subtle)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 12,
-            fontSize: 12,
-            color: 'var(--text-muted)',
-          }}
-        >
-          <div>© {new Date().getFullYear()} BidBharo. All rights reserved. Indian Public Procurement Intelligence.</div>
-          <div>Built with enterprise compliance standards for government contractors.</div>
-        </div>
-      </footer>
+      <PublicFooter />
     </div>
   );
 }
