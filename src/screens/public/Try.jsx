@@ -7,6 +7,8 @@ import { useTitle } from '../../lib/useTitle';
 import { WELCOME_COPY } from '../../lib/site';
 import PublicLayout from './PublicLayout';
 import { saveGuestTender } from './guestTender';
+import UnlockBrief from './UnlockBrief';
+import './try.css';
 
 const MAX_MB = 20; // matches backend trial.py MAX_FILE_BYTES
 const MAX_BYTES = MAX_MB * 1024 * 1024;
@@ -64,7 +66,7 @@ function toRequirements(r) {
       ? { text: x }
       : { text: x.text || x.requirement || x.label || x.title, page: x.page ?? x.page_number, clause: x.clause }))
     .filter((x) => x.text)
-    .slice(0, 6);
+    .slice(0, 8);
 }
 
 function Result({ result, file }) {
@@ -92,6 +94,14 @@ function Result({ result, file }) {
           <h2 id="result-title">{title}</h2>
           {result.summary && <p className="muted">{result.summary}</p>}
         </div>
+
+        {carries && (
+          <UnlockBrief
+            tenderId={result.tender_id || result.id}
+            anonSessionId={result.anon_session_id}
+            title={title}
+          />
+        )}
 
         {facts.length > 0 && (
           <dl className="pub-facts">
@@ -131,11 +141,11 @@ function Result({ result, file }) {
       <div className="pub-result-cta">
         <p className="small">
           {carries
-            ? 'Create a free account and this tender moves into it. Add your turnover and past works, and BidBharo checks each rule against them.'
+            ? 'Next: add your turnover and past works, and BidBharo checks each rule above against them.'
             : `Create a free account, then upload this NIT again. ${WELCOME_COPY}.`}
         </p>
         <div className="row">
-          <Link to="/signup?from=trial" className="btn btn-primary">Create free account to check if you qualify</Link>
+          <Link to="/signup?from=trial" className="btn btn-primary">Check if you qualify</Link>
           <Link to="/login?from=trial" className="btn btn-ghost">I have an account</Link>
         </div>
       </div>
@@ -293,6 +303,14 @@ export default function Try() {
           )}
 
           {phase === 'done' && result && <Result result={result} file={file} />}
+
+          {phase === 'pick' && !file && (
+            <ol className="try-steps" aria-label="How the free check works">
+              <li><strong>Upload the NIT.</strong><span className="small muted">Text PDF, up to {MAX_MB} MB.</span></li>
+              <li><strong>See the read on screen.</strong><span className="small muted">Authority, dates, EMD and requirements, each with its page.</span></li>
+              <li><strong>Download the brief.</strong><span className="small muted">A Word file for your team. One email, no password.</span></li>
+            </ol>
+          )}
         </div>
       </div>
     </PublicLayout>

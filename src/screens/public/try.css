@@ -1,0 +1,39 @@
+/* /try: the download gate and the three-step explainer */
+.unlock {
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-3, 10px);
+  background: var(--paper-2);
+  padding: var(--s-4);
+  display: grid;
+  gap: var(--s-3);
+}
+.unlock-file { display: flex; align-items: center; gap: var(--s-3); flex-wrap: wrap; }
+.unlock-file > svg { width: 28px; height: 28px; flex: none; color: var(--cobalt, var(--ink-2)); }
+.unlock-file .btn svg { width: 16px; height: 16px; }
+.unlock-form { border-top: 1px solid var(--rule); padding-top: var(--s-3); }
+.unlock-row { display: flex; gap: var(--s-2); flex-wrap: wrap; }
+.unlock-row .input { flex: 1 1 220px; min-width: 0; }
+.unlock-code { letter-spacing: 0.35em; font-variant-numeric: tabular-nums; max-width: 12ch; flex: 0 1 12ch; }
+.unlock-done { display: flex; gap: var(--s-3); align-items: flex-start; }
+.unlock-done > svg { width: 22px; height: 22px; flex: none; color: var(--ok, #1a7f4b); margin-top: 2px; }
+
+.try-steps {
+  list-style: none;
+  margin: var(--s-6) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s-4);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  counter-reset: try;
+}
+.try-steps li { display: grid; gap: var(--s-1); counter-increment: try; padding-top: var(--s-3); border-top: 2px solid var(--rule); }
+.try-steps li::before {
+  content: counter(try);
+  font-weight: 600;
+  color: var(--saffron-ink, var(--ink-2));
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+  .try-steps { grid-template-columns: 1fr; }
+  .unlock-row .btn { width: 100%; }
+}

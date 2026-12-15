@@ -92,6 +92,12 @@ class TrialAnalysisResponse(BaseModel):
     filename: str
     summary: str
     key_requirements: list[str]
+    requirements: list[dict] = []       # {"text", "page"}: page is where the NIT says it
+    authority: str | None = None
+    tender_ref: str | None = None
+    closing_date: str | None = None     # YYYY-MM-DD
+    estimated_value: int | None = None  # rupees
+    emd_amount: int | None = None       # rupees
     key_risks: list[str]
     compliance_score: int  # 0-100
     readiness_label: str  # "Strong" | "Conditional" | "Challenging"
@@ -216,6 +222,12 @@ async def guest_analyze(
         filename=file.filename or "tender.pdf",
         summary=result["summary"],
         key_requirements=result["key_requirements"],
+        requirements=result["requirements"],
+        authority=result["facts"].get("authority"),
+        tender_ref=result["facts"].get("tender_ref"),
+        closing_date=result["facts"].get("closing_date"),
+        estimated_value=result["facts"].get("estimated_value"),
+        emd_amount=result["facts"].get("emd_amount"),
         key_risks=result["key_risks"],
         compliance_score=result["compliance_score"],
         readiness_label=result["readiness_label"],
@@ -250,6 +262,8 @@ async def _save_guest_tender(db: AsyncSession, pdf: bytes, filename: str, result
             "source": "guest_trial",
             "summary": result["summary"],
             "key_requirements": result["key_requirements"],
+            "facts": result["facts"],
+            "requirements": result["requirements"],
             "key_risks": result["key_risks"],
             "page_count": result["page_count"],
         },
@@ -283,12 +297,18 @@ async def _run_quick_analysis(pdf_bytes: bytes, filename: str, settings) -> dict
     prompt = f"""You are an expert Indian government procurement analyst. Analyze this tender document excerpt and return ONLY valid JSON (no markdown, no explanation).
 
 TENDER TEXT (first ~{len(text_snippet)} chars):
-{text_snippet[:8000]}
+{text_snippet[:14000]}
 
+Use only what the text says; use null when a value is not stated. List up to 8 requirements: turnover, similar works, registrations, EMD, bid validity.
 Return this exact JSON structure:
 {{
   "summary": "2-3 sentence summary of what this tender is for",
-  "key_requirements": ["requirement 1", "requirement 2", "requirement 3", "requirement 4", "requirement 5"],
+  "authority": "issuing department or organisation, or null",
+  "tender_ref": "tender / NIT number exactly as written, or null",
+  "closing_date": "bid submission end date as YYYY-MM-DD, or null",
+  "estimated_value": "estimated contract value as written, or null",
+  "emd_amount": "earnest money deposit as written, or null",
+  "requirements": [{{"text": "one eligibility or qualification requirement", "page": <page number from the [p.N] marker where it appears>}}],
   "key_risks": ["risk 1", "risk 2", "risk 3"],
   "compliance_score": <integer 0-100 representing how well a typical mid-size contractor would qualify>,
   "readiness_label": "<one of: Strong | Conditional | Challenging>"
@@ -303,7 +323,7 @@ Return this exact JSON structure:
         prompt=prompt,
         user_prompt=prompt,
         response_json=True,
-        max_tokens=800,
+        max_tokens=1400,
         temperature=0.1,
     )
 
@@ -322,7 +342,9 @@ Return this exact JSON structure:
         from app.services.llm_router import LLMUnavailableError
         raise LLMUnavailableError("tier1", "AI returned no usable analysis")
     summary = str(data["summary"])
-    key_requirements = data.get("key_requirements") if isinstance(data.get("key_requirements"), list) else []
+    from app.services.tender_brief import normalise_read
+    read = normalise_read(data)
+    key_requirements = [r["text"] for r in read["requirements"]]
     key_risks = data.get("key_risks") if isinstance(data.get("key_risks"), list) else []
     try:
         score_val = max(0, min(100, int(data.get("compliance_score"))))
@@ -335,7 +357,9 @@ Return this exact JSON structure:
 
     return {
         "summary": summary,
-        "key_requirements": [str(r) for r in key_requirements],
+        "key_requirements": key_requirements,
+        "facts": read["facts"],
+        "requirements": read["requirements"],
         "key_risks": [str(r) for r in key_risks],
         "compliance_score": score_val,
         "readiness_label": readiness,
@@ -353,7 +377,7 @@ def _extract_pdf_text(pdf_bytes: bytes, max_pages: int = 30) -> str:
         for i in range(min(len(doc), max_pages)):
             page_text = doc[i].get_text()
             if page_text and page_text.strip():
-                texts.append(page_text)
+                texts.append(f"[p.{i + 1}] {page_text}")
         if texts:
             return "\n\n".join(texts)
     except Exception as exc:
@@ -363,7 +387,7 @@ def _extract_pdf_text(pdf_bytes: bytes, max_pages: int = 30) -> str:
         import pdfplumber
         with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
             pages = pdf.pages[:max_pages]
-            texts = [p.extract_text() for p in pages if p.extract_text()]
+            texts = [f"[p.{n}] {t}" for n, p in enumerate(pages, 1) if (t := p.extract_text())]
             return "\n\n".join(texts)
     except Exception:
         return ""

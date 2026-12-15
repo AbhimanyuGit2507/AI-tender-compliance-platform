@@ -282,6 +282,28 @@ async def attach_tender_documents(
     }
 
 
+@router.get("/{tender_id}/brief")
+async def download_tender_brief(
+    tender_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_registered_user),
+):
+    """The Word brief for the free read carried into this account. Free: it only restates the stored read."""
+    from app.services.tender_brief import build_brief_docx
+
+    tender = await _owned_tender(db, tender_id, user)
+    read = tender.summary_jsonb if isinstance(tender.summary_jsonb, dict) else {}
+    if not read.get("summary"):
+        raise HTTPException(status_code=404, detail="This tender has no free read to download.")
+    blob = build_brief_docx(tender.title or "Tender brief", read)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", (tender.title or "tender"))[:60].strip("_") or "tender"
+    return Response(
+        content=blob,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="BidBharo_brief_{safe}.docx"'},
+    )
+
+
 @router.get("")
 async def list_tenders(
     db: AsyncSession = Depends(get_db),

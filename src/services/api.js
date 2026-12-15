@@ -698,6 +698,10 @@ class ApiService {
     return this._downloadBlob(`/api/generation/${tenderId}/download/${docId}`, filename);
   }
 
+  async downloadTenderBrief(tenderId, filename = 'BidBharo_tender_brief.docx') {
+    return this._downloadBlob(`/api/tenders/${tenderId}/brief`, filename);
+  }
+
   async downloadBOQFile(tenderId, filename = 'BOQ.xlsx') {
     return this._downloadBlob(`/api/boq/${tenderId}/export`, filename);
   }

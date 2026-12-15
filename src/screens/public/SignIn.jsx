@@ -105,6 +105,9 @@ export default function SignIn({ mode = 'login' }) {
       try {
         const mig = await api.migrateGuestSession(g.id, g.anonSessionId);
         if (!dest) dest = `/tenders/${mig?.primary_tender_id || g.id}/overview`;
+        if (params.get('download') === '1') {
+          try { await api.downloadTenderBrief(mig?.primary_tender_id || g.id); } catch { /* the brief is also on the tender */ }
+        }
       } catch {
         /* the trial tender stays unclaimed; the user can upload it again */
       }
