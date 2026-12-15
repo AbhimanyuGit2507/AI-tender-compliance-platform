@@ -1,0 +1,12 @@
+User-agent: *
+Allow: /
+Disallow: /today
+Disallow: /find
+Disallow: /tenders
+Disallow: /company
+Disallow: /billing
+Disallow: /settings
+Disallow: /admin
+Disallow: /api/
+
+Sitemap: https://bidbharo.com/sitemap.xml

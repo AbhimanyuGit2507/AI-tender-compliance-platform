@@ -27,10 +27,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
 from app.models import CompanyDocument, CompanyFact, CreditLedgerEntry, Tenant
 from app.schemas.schemas import CompanyFactCreate, CompanyFactRead
+from app.services import credits as credits_svc
 from app.services.llm_router import LLMTier, get_llm_router
 
 logger = structlog.get_logger(__name__)
@@ -792,6 +794,10 @@ async def upload_old_bid_to_autofill(
     content = await file.read()
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File exceeds 25MB limit")
+    # Free, but capped per tenant per IST day (429 daily_limit); logged in the ledger with credits_delta=0.
+    await credits_svc.record_company_doc_read(
+        db, user.tenant_id, get_settings().company_doc_reads_per_day, note=(file.filename or "")[:128]
+    )
 
     text_excerpt = ""
     try:
@@ -1021,6 +1027,10 @@ async def upload_and_analyze_company_document(
     content = await file.read()
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File exceeds 25MB limit")
+    # Free, but capped per tenant per IST day (429 daily_limit); logged in the ledger with credits_delta=0.
+    await credits_svc.record_company_doc_read(
+        db, user.tenant_id, get_settings().company_doc_reads_per_day, note=(file.filename or "")[:128]
+    )
 
     filename = file.filename or "company_document"
     mime_type = file.content_type or "application/octet-stream"

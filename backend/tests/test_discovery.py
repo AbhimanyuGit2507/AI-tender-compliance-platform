@@ -1,197 +1,156 @@
 """
-BidKaro — Integration Tests for Security Middleware & Tender Discovery Feeds
-Verifies:
-1. Security headers & processing latency middleware (X-Process-Time-Ms, X-Content-Type-Options, etc.)
-2. GET /api/discovery/feed with deterministic Company Vault pre-qualification
-3. Filtering discovery feed by portal and qualified_only
-4. POST /api/discovery/{id}/import 1-click workspace ingestion
+BidBharo — Tests for the live tender discovery feed (India Tenders Register adapter).
+The ITR API is mocked with httpx.MockTransport; no network or API key needed.
 """
 from __future__ import annotations
 
 import uuid
+
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
+from app.api import discovery
 from app.core.database import get_session_factory
 from app.core.security import create_access_token, hash_password
 from app.main import create_app
-from app.models import Tenant, Tender, TenderRequirement, User
+from app.models import CompanyFact, Tenant, Tender, User
+from app.services.tender_feed import ITRClient, TenderFeedError
 
 app = create_app()
 db_session = get_session_factory()
 
+SEARCH_PAYLOAD = {
+    "total": 2, "page": 1, "per_page": 20, "has_more": False, "next_page": None,
+    "tenders": [
+        {"irn": "TFBC02998D0BE", "title": "Road surface repair works", "buyer": "NE Rly / Engineering",
+         "state": "uttar-pradesh", "category": "works", "district": None, "value_inr": 2_00_00_000.0,
+         "emd_inr": 2_00_000.0, "published_at": "2026-11-20T10:48:00.000Z",
+         "closing_at": "2026-12-30T09:30:00.000Z", "status": "active",
+         "source": {"id": "ireps", "name": "IREPS", "tender_id": "NER-IZN-2026-125"},
+         "url": "https://indiatendersregister.com/tender/x-TFBC02998D0BE"},
+        {"irn": "TBAC752AED2FA", "title": "Mega bridge package", "buyer": "NHAI", "state": "bihar",
+         "category": "works", "value_inr": 500_00_00_000.0, "emd_inr": 5_00_00_000.0,
+         "closing_at": "2027-01-10T09:30:00.000Z", "status": "active",
+         "source": {"id": "cppp", "name": "CPPP", "tender_id": "2026_NHAI_1"}, "url": "https://x/y"},
+    ],
+}
+DETAIL_PAYLOAD = {
+    "irn": "TFBC02998D0BE", "title": "Road surface repair works", "ref_no": "NER-IZN-2026-125",
+    "buyer": {"chain": ["Indian Railways", "NE Rly", "Engineering"]},
+    "source": {"id": "ireps", "name": "IREPS", "tender_id": "NER-IZN-2026-125"},
+    "category": "works", "value_inr": 2_00_00_000.0, "emd_inr": 2_00_000.0,
+    "dates": {"bid_submission_end": "2026-12-30T09:30:00.000Z"}, "location": {"text": "Izzatnagar"},
+    "status": "active", "flags": {}, "corrigenda": [], "url": "https://x/t",
+    "documents": [{"id": 11, "name": "NIT.pdf", "kind": "nit"}, {"id": 12, "name": "drawing.dwg", "kind": "drawing"}],
+}
 
-@pytest.mark.asyncio
-async def test_security_and_timing_middleware():
-    """Verify production security headers and latency header on API responses."""
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-        res = await client.get("/api/health")
-        assert res.status_code == 200
-        assert "X-Process-Time-Ms" in res.headers
-        assert float(res.headers["X-Process-Time-Ms"]) >= 0.0
-        assert res.headers.get("X-Content-Type-Options") == "nosniff"
-        assert res.headers.get("X-Frame-Options") == "DENY"
-        assert res.headers.get("X-XSS-Protection") == "1; mode=block"
+
+def _mock_itr(calls: list[str]) -> ITRClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        assert request.headers["Authorization"] == "Bearer test-key"
+        if request.url.path.endswith("/tenders/search"):
+            return httpx.Response(200, json=SEARCH_PAYLOAD)
+        if request.url.path.endswith("/tender/TFBC02998D0BE"):
+            return httpx.Response(200, json=DETAIL_PAYLOAD)
+        if request.url.path.endswith("/tender/TMISSING00000"):
+            return httpx.Response(404, json={"error": "not_found", "message": "No such tender."})
+        return httpx.Response(402, json={"error": "insufficient_balance", "message": "Top up."})
+
+    return ITRClient(api_key="test-key", transport=httpx.MockTransport(handler))
 
 
-@pytest.mark.asyncio
-async def test_discovery_feed_and_prequalification():
-    """Verify live discovery feed calculates qualification against tenant's vault."""
-    tenant_id = uuid.uuid4()
-    user_id = uuid.uuid4()
-    email = f"discovery_{uuid.uuid4().hex[:6]}@apexinfra.in"
-
+async def _make_user(with_vault: bool) -> tuple[str, uuid.UUID]:
+    tenant_id, user_id = uuid.uuid4(), uuid.uuid4()
+    email = f"disc_{uuid.uuid4().hex[:8]}@example.in"
     async with db_session() as db:
-        tenant = Tenant(
-            id=tenant_id,
-            name="Apex Infratech Ltd",
-            plan_tier="growth_pack",
-            credit_balance=20,
-        )
-        user = User(
-            id=user_id,
-            tenant_id=tenant_id,
-            email=email,
-            password_hash=hash_password("Password123!"),
-            role="owner",
-            is_anonymous=False,
-        )
-        db.add_all([tenant, user])
+        db.add(Tenant(id=tenant_id, name="Test Infra", plan_tier="free", credit_balance=10))
+        await db.flush()
+        db.add(User(id=user_id, tenant_id=tenant_id, email=email, password_hash=hash_password("Password123!"),
+                    role="owner", is_anonymous=False))
+        if with_vault:
+            for year, amt in ((2024, 1_00_00_000.0), (2023, 90_00_000.0), (2022, 80_00_000.0)):
+                db.add(CompanyFact(tenant_id=tenant_id, fact_category="turnover", fact_key=f"turnover_{year}",
+                                   numeric_value=amt, json_payload={"year": year}))
+            db.add(CompanyFact(tenant_id=tenant_id, fact_category="project", fact_key="Rail road works",
+                               numeric_value=1_80_00_000.0, json_payload={"completion_year": 2025}))
         await db.commit()
-
-    token = create_access_token(user_id=user_id, tenant_id=tenant_id, role="owner")
-    headers = {"Authorization": f"Bearer {token}"}
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-        # 1. Unauthenticated request should fail
-        unauth_res = await client.get("/api/discovery/feed")
-        assert unauth_res.status_code == 401
-
-        # 2. Populate Company Vault via API
-        vault_payload = {
-            "company_name": "Apex Infratech Ltd",
-            "is_msme": True,
-            "msme_reg_no": "UDYAM-MH-03-0099887",
-            "turnovers": [
-                {"year": 2024, "value_inr": 45_00_00_000.0},
-                {"year": 2023, "value_inr": 42_00_00_000.0},
-                {"year": 2022, "value_inr": 40_00_00_000.0},
-            ],
-            "max_turnover_a": 45_00_00_000.0,
-            "active_commitments_b": 15_00_00_000.0,
-            "net_worth": 50_00_00_000.0,
-        }
-        await client.put("/api/company/vault", headers=headers, json=vault_payload)
-
-        # Add past high-value project
-        await client.post(
-            "/api/company/projects",
-            headers=headers,
-            json={
-                "name": "Nagpur Water Pipeline & WTP Phase-I",
-                "client": "Maharashtra Jeevan Pradhikaran",
-                "value_inr": 42_00_00_000.0,
-                "completion_year": 2024,
-                "category": "Water Infrastructure",
-            },
-        )
-
-        # 3. Authenticated feed fetch
-        feed_res = await client.get("/api/discovery/feed", headers=headers)
-        assert feed_res.status_code == 200
-        feed_data = feed_res.json()
-        assert "feed" in feed_data
-        assert feed_data["total_count"] >= 5
-        assert feed_data["qualified_count"] >= 1
-
-        # Check pre-qualification details for MJP water tender
-        mjp_item = next(t for t in feed_data["feed"] if t["external_id"] == "gem-water-mjp-042")
-        assert mjp_item["qualification"]["is_eligible"] is True
-        assert mjp_item["qualification"]["verdict"] == "QUALIFIED"
-        assert mjp_item["qualification"]["match_score"] >= 80
-        assert mjp_item["qualification"]["turnover_check"]["is_qualified"] is True
-        assert mjp_item["qualification"]["emd_check"]["is_exempted"] is True
-
-        # 4. Filter by Portal
-        gem_res = await client.get("/api/discovery/feed?portal=GeM", headers=headers)
-        assert gem_res.status_code == 200
-        gem_items = gem_res.json()["feed"]
-        assert all(t["portal"] == "GeM" for t in gem_items)
-
-        # 5. Filter by Qualified Only
-        qual_res = await client.get("/api/discovery/feed?qualified_only=true", headers=headers)
-        assert qual_res.status_code == 200
-        qual_items = qual_res.json()["feed"]
-        assert all(t["qualification"]["is_eligible"] is True for t in qual_items)
+    token = create_access_token(user_id, tenant_id, "owner")
+    return token, tenant_id
 
 
 @pytest.mark.asyncio
-async def test_1click_import_discovery_tender():
-    """Verify 1-Click import pulls public tender into tenant's database workspace."""
-    tenant_id = uuid.uuid4()
-    user_id = uuid.uuid4()
-    email = f"import_{uuid.uuid4().hex[:6]}@apexinfra.in"
+async def test_client_maps_errors_and_caches():
+    calls: list[str] = []
+    client = _mock_itr(calls)
+    await client.search(q="road")
+    await client.search(q="road")
+    assert calls.count("GET /api/v1/tenders/search") == 1  # second call served from cache
+    with pytest.raises(TenderFeedError) as e404:
+        await client.tender("TMISSING00000")
+    assert e404.value.status_code == 404
+    with pytest.raises(TenderFeedError) as e402:
+        await client.download(99)
+    assert e402.value.status_code == 503  # wallet problems are ops issues, not client errors
+    with pytest.raises(ValueError):
+        await client.search(bogus="x")
 
+
+@pytest.mark.asyncio
+async def test_feed_unconfigured_returns_503(monkeypatch):
+    monkeypatch.setattr(discovery, "get_tender_feed", lambda: None)
+    token, _ = await _make_user(with_vault=False)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        res = await c.get("/api/discovery/feed", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_feed_prequalifies_against_real_vault(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(discovery, "get_tender_feed", lambda: _mock_itr(calls))
+
+    token, _ = await _make_user(with_vault=False)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        res = await c.get("/api/discovery/feed?q=road", headers={"Authorization": f"Bearer {token}"})
+    body = res.json()
+    assert res.status_code == 200 and body["profile_complete"] is False
+    assert {i["qualification"]["verdict"] for i in body["feed"]} == {"NEEDS_PROFILE"}
+
+    token, _ = await _make_user(with_vault=True)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        res = await c.get("/api/discovery/feed?q=road", headers={"Authorization": f"Bearer {token}"})
+        only = await c.get("/api/discovery/feed?q=road&qualified_only=true", headers={"Authorization": f"Bearer {token}"})
+    verdicts = {i["external_id"]: i["qualification"]["verdict"] for i in res.json()["feed"]}
+    # avg turnover 90L >= 30% of 2Cr (60L); 1.8Cr project >= 80% of 2Cr (1.6Cr)
+    assert verdicts["TFBC02998D0BE"] == "QUALIFIED"
+    assert verdicts["TBAC752AED2FA"] == "DISQUALIFIED"
+    assert [i["external_id"] for i in only.json()["feed"]] == ["TFBC02998D0BE"]
+
+
+@pytest.mark.asyncio
+async def test_import_creates_tender_once(monkeypatch):
+    from app.models import Job
+
+    calls: list[str] = []
+    monkeypatch.setattr(discovery, "get_tender_feed", lambda: _mock_itr(calls))
+    token, tenant_id = await _make_user(with_vault=False)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        first = await c.post("/api/discovery/TFBC02998D0BE/import", headers={"Authorization": f"Bearer {token}"})
+        again = await c.post("/api/discovery/TFBC02998D0BE/import", headers={"Authorization": f"Bearer {token}"})
+        missing = await c.post("/api/discovery/TMISSING00000/import", headers={"Authorization": f"Bearer {token}"})
+    assert first.status_code == 202 and first.json()["documents_queued"] == 1  # drawing skipped
+    assert again.json()["tender_id"] == first.json()["tender_id"]
+    assert missing.status_code == 404
     async with db_session() as db:
-        tenant = Tenant(
-            id=tenant_id,
-            name="Apex Infratech Ltd",
-            plan_tier="growth_pack",
-            credit_balance=20,
-        )
-        user = User(
-            id=user_id,
-            tenant_id=tenant_id,
-            email=email,
-            password_hash=hash_password("Password123!"),
-            role="owner",
-            is_anonymous=False,
-        )
-        db.add_all([tenant, user])
+        tenders = (await db.execute(select(Tender).where(Tender.tenant_id == tenant_id))).scalars().all()
+        jobs = (await db.execute(select(Job).where(Job.dedupe_key == first.json()["tender_id"]))).scalars().all()
+    assert len(tenders) == 1 and tenders[0].reference_no == "NER-IZN-2026-125"
+    # The import is a durable job committed with the tender and its charge.
+    assert len(jobs) == 1 and jobs[0].kind == "discovery_import" and jobs[0].status == "queued"
+    assert [d["kind"] for d in jobs[0].payload["docs"]] == ["nit"]
+    async with db_session() as db:  # do not leave a runnable job in the shared dev database
+        await db.delete(await db.get(Job, jobs[0].id))
         await db.commit()
-
-    token = create_access_token(user_id=user_id, tenant_id=tenant_id, role="owner")
-    headers = {"Authorization": f"Bearer {token}"}
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-        # 1. 1-Click Import MJP Water Tender
-        import_res = await client.post(
-            "/api/discovery/gem-water-mjp-042/import",
-            headers=headers,
-        )
-        assert import_res.status_code == 200
-        res_data = import_res.json()
-        assert "tender_id" in res_data
-        assert res_data["redirect_url"] == f"/workspace/{res_data['tender_id']}"
-        tender_id = uuid.UUID(res_data["tender_id"])
-
-        # 2. Verify Database records created
-        async with db_session() as db:
-            tender_row = await db.get(Tender, tender_id)
-            assert tender_row is not None
-            assert tender_row.tenant_id == tenant_id
-            assert "MJP" in tender_row.title
-
-            # Verify requirements were seeded
-            req_res = await db.execute(
-                select(TenderRequirement).where(TenderRequirement.tender_id == tender_id)
-            )
-            reqs = req_res.scalars().all()
-            assert len(reqs) >= 3
-            categories = {r.category for r in reqs}
-            assert "financial" in categories
-            assert "experience" in categories
-            assert "submission" in categories
-
-        # 3. Idempotent re-import returns existing tender without duplicate error
-        reimport_res = await client.post(
-            "/api/discovery/gem-water-mjp-042/import",
-            headers=headers,
-        )
-        assert reimport_res.status_code == 200
-        assert reimport_res.json()["tender_id"] == str(tender_id)
-        assert "already" in reimport_res.json()["message"].lower()

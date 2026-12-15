@@ -1,142 +1,175 @@
-import React, { Component } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { Component, Suspense, lazy } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from './context/ThemeContext';
-import { AuthProvider } from './context/AuthContext';
-import { BidKaroStoreProvider } from './context/BidKaroStoreContext';
-import { ProtectedRoute } from './components/auth/ProtectedRoute';
-import { AppShell } from './components/layout/AppShell';
-import { LandingPage } from './pages/LandingPage';
-import {
-  BlogPage,
-  ContactPage,
-  PrivacyPolicyPage,
-  SolutionsPage,
-  TermsPage,
-} from './pages/PublicPages';
-import { Auth } from './pages/Auth';
-import { Workspace } from './pages/Workspace';
-import { Dashboard } from './pages/Dashboard';
-import { CompanyVault } from './pages/CompanyVault';
-import { Settings } from './pages/Settings';
-import { GuestTrial } from './pages/GuestTrial';
-import { Admin } from './pages/Admin';
-import './index.css';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { ToastProvider, Button } from './ui';
+import { AppShell } from './app/AppShell';
+import { SITE } from './lib/site';
 
-class ErrorBoundary extends Component {
-  constructor(props) {
-    super(props);
-    this.state = { hasError: false, error: null };
-  }
+const Landing = lazy(() => import('./screens/public/Landing'));
+const Pricing = lazy(() => import('./screens/public/Pricing'));
+const Try = lazy(() => import('./screens/public/Try'));
+const SignIn = lazy(() => import('./screens/public/SignIn'));
+const Legal = lazy(() => import('./screens/public/Legal'));
+const NotFound = lazy(() => import('./screens/public/NotFound'));
+
+const Today = lazy(() => import('./screens/Today'));
+const Find = lazy(() => import('./screens/Find'));
+const Tenders = lazy(() => import('./screens/Tenders'));
+const TenderPage = lazy(() => import('./screens/tender/TenderPage'));
+const Company = lazy(() => import('./screens/Company'));
+const Billing = lazy(() => import('./screens/Billing'));
+const Instruments = lazy(() => import('./screens/Instruments'));
+const Settings = lazy(() => import('./screens/Settings'));
+const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: (count, err) => (err?.status && err.status < 500 ? false : count < 2),
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+class RouteBoundary extends Component {
+  state = { error: null };
 
   static getDerivedStateFromError(error) {
-    return { hasError: true, error };
+    return { error };
   }
 
-  componentDidCatch(error, errorInfo) {
-    console.error('BidKaro UI ErrorBoundary caught error:', error, errorInfo);
+  componentDidCatch(error, info) {
+    console.error('Page error:', error, info);
   }
 
   render() {
-    if (this.state.hasError) {
-      return (
-        <div
-          style={{
-            minHeight: '100vh',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            background: 'var(--bg-canvas)',
-            padding: 24,
-          }}
-        >
-          <div className="surface-card" style={{ maxWidth: 460, width: '100%', textAlign: 'center', padding: '36px 28px' }}>
-            <h2 style={{ fontSize: 20, fontWeight: 800, marginBottom: 8 }}>Unexpected View Error</h2>
-            <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 20 }}>
-              {this.state.error?.message || 'A client-side error occurred.'}
-            </p>
-            <button
-              className="btn btn-primary"
-              onClick={() => {
-                this.setState({ hasError: false, error: null });
-                window.location.reload();
-              }}
-            >
-              Reload Application
-            </button>
-          </div>
+    if (!this.state.error) return this.props.children;
+    const chunkFailed = /dynamically imported module|Loading chunk/i.test(this.state.error.message || '');
+    return (
+      <div className="page page-narrow">
+        <div className="empty" role="alert">
+          <h3>{chunkFailed ? 'A new version of BidBharo is available.' : 'Something went wrong on this page.'}</h3>
+          <p>{chunkFailed ? 'Reload to get it.' : `Reload the page. If it happens again, tell us at ${SITE.supportEmail}.`}</p>
+          <Button variant="primary" onClick={() => window.location.reload()}>Reload page</Button>
         </div>
-      );
-    }
-    return this.props.children;
+      </div>
+    );
   }
+}
+
+function PageLoading() {
+  return (
+    <div className="page" aria-busy="true">
+      <div className="skeleton" style={{ height: 32, width: 240, marginBottom: 24 }} />
+      <div className="skeleton" style={{ height: 160 }} />
+    </div>
+  );
+}
+
+function Boundary({ children }) {
+  const { pathname } = useLocation();
+  return (
+    <RouteBoundary key={pathname}>
+      <Suspense fallback={<PageLoading />}>{children}</Suspense>
+    </RouteBoundary>
+  );
+}
+
+function RequireAuth({ children }) {
+  const { isAuthenticated, isLoading } = useAuth();
+  const location = useLocation();
+  if (isLoading) return <PageLoading />;
+  if (!isAuthenticated) {
+    const next = encodeURIComponent(location.pathname + location.search);
+    let expired = '';
+    try {
+      if (sessionStorage.getItem('bidbharo_session_expired')) {
+        sessionStorage.removeItem('bidbharo_session_expired');
+        expired = '&expired=1';
+      }
+    } catch { /* storage blocked */ }
+    return <Navigate to={`/login?next=${next}${expired}`} replace />;
+  }
+  return children;
+}
+
+function RequireGuest({ children }) {
+  const { isAuthenticated, isLoading } = useAuth();
+  const { search } = useLocation();
+  if (isLoading) return <PageLoading />;
+  if (!isAuthenticated) return children;
+  const next = new URLSearchParams(search).get('next');
+  const safe = next && next.startsWith('/') && !next.startsWith('//') ? next : '/today';
+  return <Navigate to={safe} replace />;
+}
+
+function LegacyWorkspace() {
+  const { tenderId } = useParams();
+  return <Navigate to={tenderId ? `/tenders/${tenderId}/overview` : '/tenders'} replace />;
 }
 
 export default function App() {
   return (
-    <ErrorBoundary>
+    <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <AuthProvider>
-          <BidKaroStoreProvider>
+          <ToastProvider>
             <BrowserRouter>
-              <Routes>
-                {/* Public Landing & Marketing Routes */}
-                <Route path="/" element={<LandingPage />} />
-                <Route path="/solutions" element={<SolutionsPage />} />
-                <Route path="/blog" element={<BlogPage />} />
-                <Route path="/contact" element={<ContactPage />} />
-                <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
-                <Route path="/terms-and-conditions" element={<TermsPage />} />
-                <Route path="/terms" element={<Navigate to="/terms-and-conditions" replace />} />
-                <Route path="/faq" element={<Navigate to="/#faqs" replace />} />
+              <RouteBoundary>
+                <Suspense fallback={<PageLoading />}>
+                <Routes>
+                  {/* Public */}
+                  <Route path="/" element={<Landing />} />
+                  <Route path="/pricing" element={<Pricing />} />
+                  <Route path="/try" element={<Try />} />
+                  <Route path="/login" element={<RequireGuest><SignIn mode="login" /></RequireGuest>} />
+                  <Route path="/signup" element={<RequireGuest><SignIn mode="signup" /></RequireGuest>} />
+                  <Route path="/register" element={<Navigate to="/signup" replace />} />
+                  <Route path="/privacy" element={<Legal page="privacy" />} />
+                  <Route path="/terms" element={<Legal page="terms" />} />
+                  <Route path="/refunds" element={<Legal page="refunds" />} />
+                  <Route path="/contact" element={<Legal page="contact" />} />
+                  <Route path="/privacy-policy" element={<Navigate to="/privacy" replace />} />
+                  <Route path="/terms-and-conditions" element={<Navigate to="/terms" replace />} />
+                  <Route path="/solutions" element={<Navigate to="/#how-it-works" replace />} />
+                  <Route path="/blog" element={<Navigate to="/" replace />} />
+                  <Route path="/faq" element={<Navigate to="/#faq" replace />} />
 
-                {/* Guest Free Trial — no auth required */}
-                <Route path="/try" element={<GuestTrial />} />
+                  {/* App */}
+                  <Route element={<RequireAuth><AppShell /></RequireAuth>}>
+                    <Route path="/today" element={<Boundary><Today /></Boundary>} />
+                    <Route path="/find" element={<Boundary><Find /></Boundary>} />
+                    <Route path="/tenders" element={<Boundary><Tenders /></Boundary>} />
+                    <Route path="/tenders/:id" element={<Navigate to="overview" replace />} />
+                    <Route path="/tenders/:id/:tab" element={<Boundary><TenderPage /></Boundary>} />
+                    <Route path="/company" element={<Navigate to="/company/details" replace />} />
+                    <Route path="/company/:section" element={<Boundary><Company /></Boundary>} />
+                    <Route path="/instruments" element={<Boundary><Instruments /></Boundary>} />
+                    <Route path="/billing" element={<Boundary><Billing /></Boundary>} />
+                    <Route path="/settings" element={<Boundary><Settings /></Boundary>} />
+                    <Route path="/admin/*" element={<Boundary><Admin /></Boundary>} />
 
-                {/* Public Auth Routes */}
-                <Route path="/login" element={<Auth defaultMode="login" />} />
-                <Route path="/signup" element={<Auth defaultMode="register" />} />
-                <Route path="/register" element={<Navigate to="/signup" replace />} />
+                    {/* Legacy paths */}
+                    <Route path="/app" element={<Navigate to="/today" replace />} />
+                    <Route path="/workspace" element={<LegacyWorkspace />} />
+                    <Route path="/workspace/:tenderId" element={<LegacyWorkspace />} />
+                    <Route path="/dashboard" element={<Navigate to="/tenders" replace />} />
+                    <Route path="/discovery" element={<Navigate to="/find" replace />} />
+                    <Route path="/vault" element={<Navigate to="/company/details" replace />} />
+                    <Route path="/profile" element={<Navigate to="/company/details" replace />} />
+                    <Route path="/plans" element={<Navigate to="/billing" replace />} />
+                  </Route>
 
-                {/* Protected Workspace Frame */}
-                <Route
-                  path="/*"
-                  element={
-                    <ProtectedRoute>
-                      <AppShell>
-                        <Routes>
-                          {/* 1. Tender Copilot Workspace */}
-                          <Route path="/workspace" element={<Workspace />} />
-                          <Route path="/workspace/:tenderId" element={<Workspace />} />
-                          <Route path="/app" element={<Navigate to="/workspace" replace />} />
-
-                          {/* 2. My Tenders Dashboard */}
-                          <Route path="/dashboard" element={<Dashboard />} />
-                          <Route path="/tenders" element={<Navigate to="/dashboard" replace />} />
-
-                          {/* 3. Company Qualification Vault */}
-                          <Route path="/vault" element={<CompanyVault />} />
-                          <Route path="/profile" element={<Navigate to="/vault" replace />} />
-
-                          {/* 4. Plans & Credits Settings */}
-                          <Route path="/settings" element={<Settings />} />
-                          <Route path="/plans" element={<Navigate to="/settings" replace />} />
-
-                          {/* 5. Enterprise Admin Operations */}
-                          <Route path="/admin" element={<Admin />} />
-
-                          {/* Fallback */}
-                          <Route path="*" element={<Navigate to="/workspace" replace />} />
-                        </Routes>
-                      </AppShell>
-                    </ProtectedRoute>
-                  }
-                />
-              </Routes>
+                  <Route path="*" element={<NotFound />} />
+                </Routes>
+                </Suspense>
+              </RouteBoundary>
             </BrowserRouter>
-
-          </BidKaroStoreProvider>
+          </ToastProvider>
         </AuthProvider>
       </ThemeProvider>
-    </ErrorBoundary>
+    </QueryClientProvider>
   );
 }

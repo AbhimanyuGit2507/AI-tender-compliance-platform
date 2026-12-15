@@ -1,0 +1,69 @@
+# BidBharo roadmap status
+
+Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-15.
+
+## Business rules (decided)
+
+| Rule | Why |
+|---|---|
+| Pay per tender stage: read 15, eligibility 25, bid file 60, question 1 credit | Contractors bid tender by tender. Price follows the decision they are making, not a monthly seat. |
+| Each stage is paid once per tender. Re-running a paid stage is free | No penalty for updating company papers and checking again. |
+| First tender read each IST day is free | Lets a contractor test on a real NIT before paying. |
+| Company setup is free, including document reading (capped at 30 documents a day) | A complete profile is what makes the eligibility verdict useful, so setup must not cost anything. The cap bounds AI cost. |
+| Paid results are never shown before payment (enforced on the server) | The verdict is the product. Leaking it free removes the reason to pay. |
+| A failed stage is never charged. Credits come back automatically | Trust is the main barrier for first-time buyers. |
+| Discovery pre-qualification stays free, labelled as an estimate | It is the hook that turns browsing into a paid read. |
+| Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |
+
+## Week 0: emergency (ops, owner: you)
+
+| Item | Status |
+|---|---|
+| Move prod Postgres before **2026-12-19** (`pg_dump`, new managed DB, repoint `DATABASE_URL`) | Open |
+| Brevo: allow the Render IP or turn off IP allow-listing; send a test OTP | Open |
+| Set `RAZORPAY_WEBHOOK_SECRET`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `GEMINI_API_KEY`, `STORAGE_BACKEND=r2` on Render | Open |
+| Buy ITR key (₹500 top-up), set `ITR_API_KEY`; email ITR for a written licence | Open |
+| Expect one forced re-login: the `APP_SECRET_KEY` rename rotates the JWT key | Note |
+
+## Phase 1: trustworthy core
+
+| Item | Status |
+|---|---|
+| Server-side metering, refunds, 402 shapes | Done |
+| Security P0s (migrate theft, admin by email, Google `aud`, webhook, query-string tokens, `/storage`) | Done |
+| Ingestion P0s (`.xls`, scanned PDF error and refund, model id, stale jobs) | Done |
+| Paywall enforced on the server (no free eligibility after ingestion, locked endpoints return 402 `stage_locked`) | Done, verified live |
+| Final check gated by the bid file stage; theater AI services disabled (410 `feature_unavailable`) | Done |
+| Company document reads: free, capped at 30 a day (429 `daily_limit`) | Done |
+| Server-side sign-out (`token_version`), suspended-account block; "Sign out of all devices" in Settings | Done, verified live |
+| Durable Postgres job queue with restart recovery | Done |
+| Alembic baseline and migrations as the only schema path (prod is stamped on first deploy; take a `pg_dump` first) | Done |
+| Structured extraction with page and snippet verification; populate `clause_ref` | Next |
+| Sentry (frontend and backend), per-tenant AI cost table | Next |
+| Eval set: 50 real NIT/BOQ/corrigendum sets with gold labels | Next |
+
+## Frontend rework
+
+| Item | Status |
+|---|---|
+| UX spec, design system, app shell, all pages rebuilt | Done |
+| Old pages moved to `legacy/frontend/` (not built) | Done |
+| Contact and legal details in `src/lib/site.js` (domain bidbharo.com); legal entity, address, phone, grievance officer, jurisdiction pending from you | Waiting on details |
+| `robots.txt`, `sitemap.xml`, PWA manifest and icons, per-page canonical URL | Done |
+| Frontend unit tests (Vitest: money and date helpers, tender state logic; `npm test`, 22 passing). Found and fixed a rounding bug: “4.85 L” was saved as ₹4,84,999.99 | Done |
+| Browser smoke test of the main flow in CI | Next |
+
+## Phase 2: win the works contractor
+
+| Item | Status |
+|---|---|
+| Saved searches on Find tenders, with a daily email digest of new matches and their estimated verdict | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
+| EMD and bank guarantee ledger (page, tender link, refund due when a tender is lost or dropped) | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
+| Reminders: document expiry, guarantee expiry, refunds pending, tenders closing; bell in the top bar and a morning email | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
+| Win/loss record: moving a tender to Won or Lost asks for your price, L1 and rank; the tender header shows the gap to L1, and Today shows win rate and average gap to L1 | Done |
+| Hindi UI and Hindi tender summaries | Later |
+| WhatsApp alerts | Later (needs a WhatsApp Business provider account) |
+
+## Phase 3: data moat
+
+Licensed tender mirror, award and L1 price intelligence, consultant mode (several company profiles), content library, programmatic SEO pages, pricing relaunch. Starts after the ITR written licence.

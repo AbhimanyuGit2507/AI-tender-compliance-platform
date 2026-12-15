@@ -1,28 +1,32 @@
 """
 BidKaro — FastAPI Application Entry Point
 """
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
 import structlog
-from fastapi import FastAPI, HTTPException, Query, Request, Response, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
 from app.api import (
     admin,
     advanced_ai,
+    alerts,
     auth,
     boq,
     company,
     compliance,
     corrigendum,
+    discovery,
     generation,
+    instruments,
     newsletter,
+    notifications,
     plans,
     rag,
     tenders,
@@ -53,18 +57,36 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("embedding_warmup_failed", error=str(e))
 
-    # Ensure database tables exist (automatic schema migration / creation on VPS startup)
-    try:
-        from app.core.database import Base, get_engine
-        import app.models  # noqa
-        engine = get_engine()
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        logger.info("db_schema_ready")
-    except Exception as e:
-        logger.warning("db_schema_init_warning", error=str(e))
+    # Schema: production runs `alembic upgrade head` (a pre-Alembic DB is stamped once, see
+    # app/core/migrations.py) and refuses to start if that fails. Dev keeps create_all + schema patches.
+    from app.core.database import Base, get_engine
+    from app.core.schema_patches import apply_schema_patches, ensure_extensions
+    import app.models  # noqa
+    engine = get_engine()
+    await ensure_extensions(engine)
+    if settings.is_production:
+        from app.core.migrations import migrate_database
+        await migrate_database(engine)
+    else:
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                await apply_schema_patches(conn)
+            logger.info("db_schema_ready")
+        except Exception as e:
+            logger.warning("db_schema_init_warning", error=str(e))
+
+    # Durable job queue workers (ingestion, discovery imports). Not used when Celery handles ingestion.
+    job_worker = None
+    if settings.job_worker_concurrency > 0:
+        from app.services.jobs import JobWorker
+        job_worker = JobWorker(settings.job_worker_concurrency, settings.job_poll_interval_seconds)
+        await job_worker.start()
 
     yield
+
+    if job_worker is not None:
+        await job_worker.stop()
 
     # Shutdown: close LLM HTTP clients
     from app.services.llm_router import get_llm_router
@@ -90,8 +112,9 @@ def create_app() -> FastAPI:
     async def request_context_and_security_middleware(request: Request, call_next):
         start_time = time.perf_counter()
 
-        # Extract or generate unique correlation Request ID
-        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+        # Extract or generate unique correlation Request ID (client value only if it is a safe token)
+        client_rid = request.headers.get("x-request-id") or ""
+        request_id = client_rid if re.fullmatch(r"[A-Za-z0-9._-]{8,64}", client_rid) else uuid.uuid4().hex
         request.state.request_id = request_id
 
         # Bind request_id to structlog context
@@ -115,12 +138,7 @@ def create_app() -> FastAPI:
             )
             return JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                content={
-                    "error": "InternalServerError",
-                    "message": "An unexpected error occurred. Please contact support with this Request ID.",
-                    "detail": str(exc),
-                    "request_id": request_id,
-                },
+                content={"detail": "Internal server error", "request_id": request_id},
                 headers={
                     "X-Request-ID": request_id,
                     "X-Process-Time-Ms": f"{duration_ms:.2f}",
@@ -150,10 +168,8 @@ def create_app() -> FastAPI:
                 "/api/auth/google",
             ]
         ):
-            client_ip = request.headers.get("x-forwarded-for") or (
-                request.client.host if request.client else "unknown"
-            )
-            client_ip = client_ip.split(",")[0].strip()
+            from app.core.rate_limiter import get_client_ip
+            client_ip = get_client_ip(request)
 
             rate_limit_key = f"ratelimit:{client_ip}:{path.replace('/', '_')}"
             max_requests = 20  # 20 attempts per minute
@@ -231,38 +247,18 @@ def create_app() -> FastAPI:
     app.include_router(plans.router)
     app.include_router(admin.router)
     app.include_router(newsletter.router)
+    app.include_router(discovery.router)
+    app.include_router(alerts.router)
+    app.include_router(instruments.router)
+    app.include_router(notifications.router)
 
-    # ── Static file serving for local storage ───────────────────────
-    if settings.storage_backend == "local":
-        import os
-        os.makedirs(settings.storage_local_path, exist_ok=True)
-        app.mount(
-            "/storage",
-            StaticFiles(directory=settings.storage_local_path),
-            name="storage",
-        )
+    # No public /storage mount: uploads and generated bids are tenant data. Generated DOCX files are
+    # served by the authenticated GET /api/generation/{tender_id}/download/{doc_id}.
 
     # ── Health check ────────────────────────────────────────────────
     @app.get("/api/health", tags=["health"])
     async def health():
         return {"status": "ok", "service": "BidKaro API", "version": "1.0.0"}
-
-    # ── Database Migration Trigger (Secure Admin Provisioning) ──────
-    @app.post("/api/admin/setup-db", tags=["admin"])
-    async def setup_db_tables(key: str = Query(...)):
-        if key != settings.app_secret_key:
-            raise HTTPException(status_code=403, detail="Invalid admin key")
-        from sqlalchemy import text
-        from app.core.database import Base, get_engine
-        import app.models  # noqa
-        engine = get_engine()
-        async with engine.begin() as conn:
-            # Enable essential PostgreSQL extensions for vector & trigram search
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm;"))
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";"))
-            await conn.run_sync(Base.metadata.create_all)
-        return {"status": "tables_created", "tables": list(Base.metadata.tables.keys())}
 
     return app
 

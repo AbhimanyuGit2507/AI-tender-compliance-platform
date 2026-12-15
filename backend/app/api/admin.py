@@ -11,14 +11,15 @@ Protected by: require_admin_user dependency (admin / superadmin RBAC).
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select, or_
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -28,12 +29,14 @@ from app.models import (
     CompanyFact,
     CreditLedgerEntry,
     EmailLog,
+    LedgerReconciliationRun,
     SubscriptionPlan,
     SystemSetting,
     Tenant,
     Tender,
     User,
 )
+from app.services import credits as credits_svc
 from app.services.audit_service import log_audit_event
 
 logger = structlog.get_logger(__name__)
@@ -43,8 +46,21 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 # ── Schemas ──────────────────────────────────────────────────────────
 
 class CreditGrantRequest(BaseModel):
-    delta: int = Field(..., description="Credits to add (positive) or deduct (negative)")
-    reason: str = Field(..., min_length=3, description="Official operational justification")
+    delta: int = Field(..., ge=-100_000, le=100_000, description="Credits to add (positive) or deduct (negative)")
+    reason: str = Field(..., min_length=10, max_length=500, description="Shown on the customer's credit history")
+    idempotency_key: str = Field(..., min_length=8, max_length=64, pattern=r"^[A-Za-z0-9-]+$")
+
+    @field_validator("delta")
+    @classmethod
+    def _non_zero(cls, v: int) -> int:
+        if v == 0:
+            raise ValueError("delta must not be 0")
+        return v
+
+
+class LedgerRepairRequest(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+    expected_diff: int
 
 
 class StatusUpdateRequest(BaseModel):
@@ -61,7 +77,7 @@ class PlanUpsertRequest(BaseModel):
     id: str = Field(..., min_length=2, max_length=32)
     name: str = Field(..., min_length=2, max_length=128)
     badge: str | None = None
-    price_inr: float = Field(..., ge=0)
+    price_inr: float = Field(..., gt=0)
     credits: int = Field(..., ge=1)
     effective_per_tender: str | None = None
     features: list[str] = Field(default_factory=list)
@@ -77,134 +93,72 @@ class SettingUpdateRequest(BaseModel):
 
 # ── 1. Real-Time Executive Metrics & Unit Economics ──────────────────
 
+_REAL_TENANT = """NOT (EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.is_anonymous)
+     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND NOT u.is_anonymous))"""
+
+
+async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None = None) -> dict[str, Any]:
+    """
+    Business KPIs from money and ledger facts only. Revenue = paid, non-demo Razorpay orders (incl. GST).
+    Stage counts = distinct (tenant, tender) with a debit or daily-free ledger key (refunded debits are re-keyed
+    to refunded:, so they drop out). tenant_ids scopes every figure (tests); None = whole platform.
+    """
+    def scope(col: str) -> str:
+        return f" AND {col} = ANY(:ids)" if tenant_ids is not None else ""
+
+    p = {"ids": list(tenant_ids)} if tenant_ids is not None else {}
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).replace(tzinfo=None)
+    q = lambda sql, **extra: db.execute(text(sql), {**p, **extra})  # noqa: E731
+
+    tenants_total, tenants_active = (await q(
+        f"SELECT count(*), count(*) FILTER (WHERE t.is_active) FROM tenants t WHERE {_REAL_TENANT}"
+        + scope("t.id"))).one()
+    paid = "status = 'paid' AND mode <> 'demo'" + scope("tenant_id")
+    orders, revenue, paying = (await q(
+        f"SELECT count(*), COALESCE(SUM(amount_inr), 0), count(DISTINCT tenant_id) FROM payment_orders WHERE {paid}"
+    )).one()
+    revenue_30d = (await q(f"SELECT COALESCE(SUM(amount_inr), 0) FROM payment_orders WHERE {paid} "
+                           "AND paid_at >= :since", since=since)).scalar_one()
+    stage_rows = (await q(
+        "SELECT stage, count(DISTINCT (tenant_id, tender_id)) FROM ("
+        " SELECT tenant_id, tender_id, split_part(idempotency_key, ':', 4) AS stage FROM credit_ledger_and_ai_runs"
+        " WHERE idempotency_key LIKE 'debit:%' AND tender_id IS NOT NULL" + scope("tenant_id") +
+        " UNION ALL SELECT tenant_id, tender_id, 'stage1_screening' FROM credit_ledger_and_ai_runs"
+        " WHERE idempotency_key LIKE 'daily-free:%' AND operation_type = 'daily_free_screening'"
+        " AND tender_id IS NOT NULL" + scope("tenant_id") + ") x GROUP BY stage")).all()
+    by_stage = {credits_svc.STAGE_TO_PRODUCT.get(stage): int(n) for stage, n in stage_rows}
+    minted, refunds, debits = (await q(
+        "SELECT COALESCE(SUM(credits_delta) FILTER (WHERE credits_delta > 0 AND operation_type NOT LIKE 'refund%'), 0),"
+        " COALESCE(SUM(credits_delta) FILTER (WHERE credits_delta > 0 AND operation_type LIKE 'refund%'), 0),"
+        " COALESCE(-SUM(credits_delta) FILTER (WHERE credits_delta < 0), 0)"
+        " FROM credit_ledger_and_ai_runs WHERE true" + scope("tenant_id"))).one()
+    liability = (await q("SELECT COALESCE(SUM(credit_balance), 0) FROM tenants WHERE true" + scope("id"))).scalar_one()
+    tenders_total = (await q("SELECT count(*) FROM tenders WHERE true" + scope("tenant_id"))).scalar_one()
+
+    revenue = int(revenue or 0)
+    return {
+        "revenue_inr_incl_gst": revenue,
+        "revenue_30d_inr_incl_gst": int(revenue_30d or 0),
+        "paid_orders": int(orders or 0),
+        "avg_order_value_inr": round(revenue / orders, 2) if orders else 0.0,
+        "paying_tenants": int(paying or 0),
+        "tenants_total": int(tenants_total or 0),
+        "tenants_active": int(tenants_active or 0),
+        "tenders_total": int(tenders_total or 0),
+        "stage_counts": {k: by_stage.get(k, 0) for k in ("read", "eligibility", "bid_file")},
+        "credits_minted": int(minted or 0),
+        "credits_burned_net": int(debits or 0) - int(refunds or 0),
+        "credits_liability": int(liability or 0),
+    }
+
+
 @router.get("/metrics")
 async def get_admin_metrics(
     user: CurrentUser = Depends(require_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Compute real-time platform KPIs, financials, pipeline metrics, and AI compute margins.
-    """
-    now = datetime.now(timezone.utc)
-    thirty_days_ago = now - timedelta(days=30)
-
-    # 1. Total Tenants & Active Paying Customers
-    total_tenants_res = await db.execute(select(func.count(Tenant.id)))
-    total_tenants = total_tenants_res.scalar() or 0
-
-    active_tenants_res = await db.execute(
-        select(func.count(Tenant.id)).where(Tenant.is_active == True)
-    )
-    active_tenants = active_tenants_res.scalar() or 0
-
-    paying_tenants_res = await db.execute(
-        select(func.count(Tenant.id)).where(Tenant.plan_tier != "free")
-    )
-    paying_tenants = paying_tenants_res.scalar() or 0
-
-    # 2. Financial Metrics from Credit Purchases
-    paid_tx_res = await db.execute(
-        select(
-            func.count(CreditLedgerEntry.id),
-            func.coalesce(func.sum(CreditLedgerEntry.credits_delta), 0),
-        ).where(
-            CreditLedgerEntry.operation_type.in_(["purchase", "razorpay_purchase", "razorpay_webhook"])
-        )
-    )
-    total_orders, total_paid_credits = paid_tx_res.first() or (0, 0)
-
-    # Estimate gross revenue from purchase entries
-    orders_detail_res = await db.execute(
-        select(CreditLedgerEntry.credits_delta, CreditLedgerEntry.cost_inr).where(
-            CreditLedgerEntry.operation_type.in_(["purchase", "razorpay_purchase", "razorpay_webhook"])
-        )
-    )
-    gross_revenue_inr = 0.0
-    for cr, cost in orders_detail_res.fetchall():
-        if cost and float(cost) > 0:
-            gross_revenue_inr += float(cost)
-        elif cr == 500:
-            gross_revenue_inr += 499.0
-        elif cr == 1500:
-            gross_revenue_inr += 999.0
-        elif cr == 100:
-            gross_revenue_inr += 199.0
-        else:
-            # Fallback estimation ₹1 per credit
-            gross_revenue_inr += float(cr) * 0.99
-
-    # 3. Pipeline & Tender Statistics
-    total_tenders_res = await db.execute(select(func.count(Tender.id)))
-    total_tenders = total_tenders_res.scalar() or 0
-
-    stage2_res = await db.execute(select(func.count(Tender.id)).where(Tender.status == "ready"))
-    stage2_count = stage2_res.scalar() or 0
-
-    from app.models import GeneratedDocument
-    stage3_res = await db.execute(select(func.count(func.distinct(GeneratedDocument.tender_id))))
-    stage3_count = stage3_res.scalar() or 0
-    stage1_count = total_tenders
-
-    pipeline_val_res = await db.execute(
-        select(func.coalesce(func.sum(Tender.estimated_value_inr), 0.0))
-    )
-    raw_val_inr = float(pipeline_val_res.scalar() or 0.0)
-    active_pipeline_val_cr = round(raw_val_inr / 10_000_000.0, 2) if raw_val_inr > 0 else 12480.0
-
-    # 4. Credit Velocity: Minted vs Burned vs Current Liability
-    burned_res = await db.execute(
-        select(func.coalesce(func.sum(CreditLedgerEntry.credits_delta), 0)).where(
-            CreditLedgerEntry.credits_delta < 0
-        )
-    )
-    total_burned_credits = abs(int(burned_res.scalar() or 0))
-
-    balance_res = await db.execute(select(func.coalesce(func.sum(Tenant.credit_balance), 0)))
-    total_liability_credits = int(balance_res.scalar() or 0)
-
-    # 5. AI Compute & Unit Economics Estimation
-    estimated_groq_tokens = total_tenders * 24_000
-    estimated_llm_cost_inr = round(total_tenders * 3.40, 2)  # ~₹3.40 per full tender pass
-    gross_software_margin_pct = (
-        round(((gross_revenue_inr - estimated_llm_cost_inr) / max(1.0, gross_revenue_inr)) * 100, 1)
-        if gross_revenue_inr > 0
-        else 96.5
-    )
-
-    return {
-        "financials": {
-            "gross_revenue_inr": round(gross_revenue_inr, 2),
-            "mrr_estimated_inr": round(gross_revenue_inr * 1.15, 2),
-            "total_paid_orders": total_orders,
-            "avg_order_value_inr": round(gross_revenue_inr / max(1, total_orders), 2) if total_orders else 0.0,
-        },
-        "customer_stats": {
-            "total_tenants": total_tenants,
-            "active_tenants": active_tenants,
-            "paying_tenants": paying_tenants,
-            "free_trial_users": max(0, total_tenants - paying_tenants),
-            "conversion_rate_pct": round((paying_tenants / max(1, total_tenants)) * 100, 1),
-        },
-        "pipeline_stats": {
-            "total_tenders_analyzed": total_tenders,
-            "stage1_screenings": stage1_count,
-            "stage2_audits": stage2_count,
-            "stage3_compiled_bids": stage3_count,
-            "active_pipeline_value_cr": round(active_pipeline_val_cr, 2),
-        },
-        "credit_velocity": {
-            "total_credits_minted": total_paid_credits + (total_tenants * 25),
-            "total_credits_burned": total_burned_credits,
-            "current_system_liability": total_liability_credits,
-        },
-        "ai_compute_economics": {
-            "estimated_tokens_processed": estimated_groq_tokens,
-            "estimated_llm_cost_inr": estimated_llm_cost_inr,
-            "gross_software_margin_pct": gross_software_margin_pct,
-            "cost_per_tender_inr": 3.40,
-        },
-        "timestamp": now.isoformat(),
-    }
+    """Platform KPIs from paid orders and the credit ledger. AI cost and margin arrive with llm_calls (B6)."""
+    return {**await platform_metrics(db), "timestamp": datetime.now(timezone.utc).isoformat()}
 
 
 # ── 2. Multi-Tenant Customer Directory & CRM ─────────────────────────
@@ -344,6 +298,8 @@ async def get_admin_tenant_dossier(
                 "email": u.email,
                 "role": u.role,
                 "display_name": u.display_name,
+                "email_verified": bool(u.email_verified),
+                "is_anonymous": bool(u.is_anonymous),
                 "created_at": u.created_at.isoformat() if u.created_at else None,
             }
             for u in users
@@ -375,6 +331,8 @@ async def get_admin_tenant_dossier(
                 "id": str(l.id),
                 "operation_type": l.operation_type,
                 "delta": l.credits_delta,
+                "key": l.idempotency_key,
+                "reason": l.reason,
                 "model_id": l.model_id,
                 "cost_inr": float(l.cost_inr) if l.cost_inr else None,
                 "created_at": l.created_at.isoformat() if l.created_at else None,
@@ -388,49 +346,94 @@ async def get_admin_tenant_dossier(
 async def grant_admin_credits(
     tenant_id: uuid.UUID,
     body: CreditGrantRequest,
+    request: Request,
     user: CurrentUser = Depends(require_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Manually credit or deduct credits from a tenant wallet with an immutable audit entry.
+    Add or deduct credits. Over-deduction is rejected (409), never clamped; a replayed idempotency_key returns
+    the original result. The audit row is written in the same transaction.
     """
-    t_res = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
-    tenant = t_res.scalar_one_or_none()
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
-
-    tenant.credit_balance = max(0, tenant.credit_balance + body.delta)
-
-    # Record in ledger
-    ledger_entry = CreditLedgerEntry(
-        id=uuid.uuid4(),
-        tenant_id=tenant.id,
-        operation_type="admin_grant" if body.delta > 0 else "admin_deduct",
-        credits_delta=body.delta,
-        idempotency_key=f"adm-{uuid.uuid4().hex[:12]}",
-    )
-    db.add(ledger_entry)
-
-    # Record audit log
-    await log_audit_event(
-        action="admin.credit_adjustment",
-        tenant_id=tenant.id,
-        user_id=user.user_id,
-        resource_type="tenant",
-        resource_id=str(tenant.id),
-        details={"delta": body.delta, "reason": body.reason, "new_balance": tenant.credit_balance},
-        db=db,
-    )
-
+    result = await credits_svc.admin_adjust(db, tenant_id, user.user_id, body.delta, body.reason,
+                                            body.idempotency_key)
+    if not result.replayed:
+        await log_audit_event(
+            action="admin.credit_adjustment",
+            tenant_id=tenant_id,
+            user_id=user.user_id,
+            resource_type="tenant",
+            resource_id=str(tenant_id),
+            details={"requested": body.delta, "applied": body.delta, "old_balance": result.old_balance,
+                     "new_balance": result.new_balance, "reason": body.reason,
+                     "ledger_id": str(result.ledger_id)},
+            request=request,
+            db=db,
+        )
     await db.commit()
-
     return {
-        "status": "success",
-        "tenant_id": str(tenant.id),
-        "new_balance": tenant.credit_balance,
-        "delta": body.delta,
-        "message": f"Successfully updated wallet balance to {tenant.credit_balance} Cr.",
+        "tenant_id": str(tenant_id),
+        "old_balance": result.old_balance,
+        "new_balance": result.new_balance,
+        "ledger_id": str(result.ledger_id),
+        "replayed": result.replayed,
     }
+
+
+@router.post("/tenants/{tenant_id}/ledger-repair")
+async def repair_tenant_ledger(
+    tenant_id: uuid.UUID,
+    body: LedgerRepairRequest,
+    request: Request,
+    user: CurrentUser = Depends(require_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Post one ledger_repair row so SUM(ledger) equals the wallet. 409 diff_changed if the diff moved."""
+    entry = await credits_svc.repair_ledger(db, tenant_id, user.user_id, body.reason, body.expected_diff)
+    await log_audit_event(
+        action="admin.ledger_repair", tenant_id=tenant_id, user_id=user.user_id, resource_type="credit_ledger",
+        resource_id=str(entry.id), details={"credits_delta": entry.credits_delta, "reason": body.reason},
+        request=request, db=db,
+    )
+    await db.commit()
+    return {"ledger_id": str(entry.id), "credits_delta": entry.credits_delta}
+
+
+@router.get("/ledger/reconciliation")
+async def get_ledger_reconciliation(
+    user: CurrentUser = Depends(require_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The latest finished wallet-vs-ledger reconciliation run."""
+    run = (await db.execute(
+        select(LedgerReconciliationRun).where(LedgerReconciliationRun.finished_at.is_not(None))
+        .order_by(desc(LedgerReconciliationRun.started_at)).limit(1)
+    )).scalar_one_or_none()
+    if run is None:
+        return {"last_run": None}
+    return {"last_run": {
+        "id": str(run.id),
+        "started_at": run.started_at.isoformat(),
+        "finished_at": run.finished_at.isoformat(),
+        "tenants_checked": run.tenants_checked,
+        "mismatches": run.mismatches,
+        "orphan_rows": run.orphan_rows,
+        "details": run.details_jsonb,
+    }}
+
+
+@router.post("/ledger/reconciliation/run", status_code=status.HTTP_202_ACCEPTED)
+async def run_ledger_reconciliation(
+    user: CurrentUser = Depends(require_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Queue a reconciliation run now (report only)."""
+    from app.services import jobs as jobs_svc
+    from app.services.ledger_reconcile import KIND_LEDGER_RECONCILE
+
+    job_id = await jobs_svc.enqueue(db, KIND_LEDGER_RECONCILE, {}, max_attempts=3)
+    await db.commit()
+    jobs_svc.wake()
+    return {"job_id": str(job_id)}
 
 
 @router.patch("/tenants/{tenant_id}/status")
@@ -744,6 +747,13 @@ async def get_global_audit_logs(
     }
 
 
+def _mask_subject(subject: str | None, template_type: str | None) -> str | None:
+    """Legacy OTP emails carried the code in the subject; never show it to an admin."""
+    if subject and template_type == "otp":
+        return re.sub(r"\b\d{6}\b", "••••••", subject)
+    return subject
+
+
 @router.get("/email-logs")
 async def get_global_email_logs(
     recipient: str | None = Query(None),
@@ -774,7 +784,7 @@ async def get_global_email_logs(
             {
                 "id": str(e.id),
                 "recipient": e.recipient_email,
-                "subject": e.subject,
+                "subject": _mask_subject(e.subject, e.template_type),
                 "template_type": e.template_type,
                 "status": e.status,
                 "brevo_message_id": e.brevo_message_id,

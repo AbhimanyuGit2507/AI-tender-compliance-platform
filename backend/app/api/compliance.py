@@ -7,8 +7,10 @@ GET  /api/compliance/{tender_id}/pre-bid-queries — Export pre-bid clarificatio
 from __future__ import annotations
 
 import json
+import re
 import uuid
-from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from typing import Any
 
 import structlog
@@ -20,12 +22,21 @@ from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
 from app.models import CompanyDocument, CompanyFact, ComplianceResult, Tender, TenderRequirement
 from app.schemas.schemas import ComplianceMatrixResponse, ComplianceResultRead, PreBidQueryDraft
+from app.services import credits as credits_svc
+from app.services.compliance_rules import (
+    WorkRecord,
+    company_msme_category,
+    emd_exemption_outcome,
+    evaluate_similar_work,
+    route_requirement,
+    similar_work_spec_from_requirement,
+    tender_procurement_kind,
+)
 from app.services.ingestion import normalize_tender_value_to_inr
 from app.services.procurement_math import (
     Project,
     calculate_bid_capacity,
     check_all_certificates,
-    check_msme_exemption,
     check_similar_work,
 )
 
@@ -33,12 +44,11 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/compliance", tags=["compliance"])
 
 
-def _compute_company_eligibility_profile(
-    facts: list[CompanyFact],
-    company_docs: list[CompanyDocument],
-    tender: Tender,
-) -> dict[str, Any]:
-    """Compute quantitative company metrics, uploaded doc inventory, and baseline eligibility."""
+_UNCONFIRMED_STATUSES = ("unverified", "rejected")
+
+
+def _fact_metrics(facts: list[CompanyFact]) -> dict[str, Any]:
+    """Company numbers from facts. A project without a completion year stays undated (never assumed)."""
     projects: list[Project] = []
     certs: list[dict] = []
     turnovers: dict[int, float] = {}
@@ -67,8 +77,9 @@ def _compute_company_eligibility_profile(
         elif key == "solvency_inr" and f.numeric_value:
             solvency_inr = float(f.numeric_value)
         elif (cat in ("experience", "project") or "project" in cat) and f.numeric_value:
-            year = f.json_payload.get("completion_year", 2024) if f.json_payload else 2024
-            projects.append(Project(name=f.fact_key, value_inr=float(f.numeric_value), completion_year=year))
+            year = (f.json_payload or {}).get("completion_year")
+            projects.append(Project(name=f.fact_key, value_inr=float(f.numeric_value),
+                                    completion_year=int(year) if year else None))
         elif cat == "certification" and f.valid_until:
             certs.append({"name": f.fact_key, "expiry_date": f.valid_until})
         elif (cat in ("financial", "turnover") or "turnover" in cat or "turnover" in key) and f.numeric_value:
@@ -82,6 +93,53 @@ def _compute_company_eligibility_profile(
     if not max_turnover_a and turnovers:
         max_turnover_a = max(turnovers.values())
     avg_turnover = sum(turnovers.values()) / len(turnovers) if turnovers else max_turnover_a
+    return {"projects": projects, "certs": certs, "turnovers": turnovers, "is_msme": is_msme,
+            "is_startup": is_startup, "gstin": gstin, "pan": pan, "max_turnover_a": max_turnover_a,
+            "ongoing_b": ongoing_b, "net_worth": net_worth, "solvency_inr": solvency_inr,
+            "avg_turnover": avg_turnover}
+
+
+def _unconfirmed_routes(m: dict[str, Any]) -> set[str]:
+    """Requirement routes for which only unconfirmed (auto-filled) facts carry a value."""
+    routes = set()
+    if m["avg_turnover"] > 0:
+        routes.add("turnover")
+    if m["max_turnover_a"] > 0:
+        routes.add("bid_capacity")
+    if m["net_worth"] > 0:
+        routes.add("net_worth")
+    if m["solvency_inr"] > 0:
+        routes.add("solvency")
+    if m["projects"]:
+        routes.add("similar_work")
+    if m["gstin"] or m["pan"]:
+        routes.add("registration")
+    if m["certs"]:
+        routes.update(("certificate", "registration"))
+    if m["is_msme"]:
+        routes.add("emd")
+    return routes
+
+
+def _compute_company_eligibility_profile(
+    facts: list[CompanyFact],
+    company_docs: list[CompanyDocument],
+    tender: Tender,
+) -> dict[str, Any]:
+    """Compute quantitative company metrics, uploaded doc inventory, and baseline eligibility.
+    Unconfirmed (unverified / rejected) facts are not used as proof; they are listed under "unconfirmed"."""
+    def _is_unconfirmed(f) -> bool:
+        return (getattr(f, "verification_status", None) or "verified") in _UNCONFIRMED_STATUSES
+
+    confirmed = [f for f in facts if not _is_unconfirmed(f)]
+    unconfirmed = [f for f in facts if _is_unconfirmed(f)]
+    m = _fact_metrics(confirmed)
+    projects, certs, turnovers = m["projects"], m["certs"], m["turnovers"]
+    gstin, pan, is_startup = m["gstin"], m["pan"], m["is_startup"]
+    max_turnover_a, ongoing_b, avg_turnover = m["max_turnover_a"], m["ongoing_b"], m["avg_turnover"]
+    net_worth, solvency_inr = m["net_worth"], m["solvency_inr"]
+    msme_category = company_msme_category(facts)
+    is_msme = msme_category in ("micro", "small")
 
     # Uploaded documents check
     doc_types_present = {d.doc_type for d in company_docs}
@@ -133,7 +191,10 @@ def _compute_company_eligibility_profile(
         evaluation_year=eval_year,
     ) if max_turnover_a > 0 else None
 
-    sw_res = check_similar_work(projects, est_val_inr, evaluation_year=eval_year) if (est_val_inr > 0 and projects) else None
+    # Authority-default baseline (assumed): shown in math_checks only, never a disqualifier by itself.
+    sw_res = check_similar_work(projects, est_val_inr, evaluation_year=eval_year, authority=tender.authority,
+                                bid_opening=tender.closing_at.date() if tender.closing_at else None
+                                ) if (est_val_inr > 0 and projects) else None
 
     math_checks = {
         "estimated_value_inr": est_val_inr,
@@ -147,6 +208,8 @@ def _compute_company_eligibility_profile(
         "similar_work_passes": sw_res.passes if sw_res else None,
         "similar_work_best_inr": sw_res.company_value_inr if sw_res else 0.0,
         "is_msme": is_msme,
+        "msme_category": msme_category,
+        "procurement_kind": tender_procurement_kind(tender),
         "has_gstin": bool(gstin or "gst_cert" in doc_types_present),
         "has_pan": bool(pan or "pan_card" in doc_types_present),
     }
@@ -161,6 +224,7 @@ def _compute_company_eligibility_profile(
         "net_worth": net_worth,
         "solvency_inr": solvency_inr,
         "is_msme": is_msme,
+        "msme_category": msme_category,
         "is_startup": is_startup,
         "gstin": gstin,
         "pan": pan,
@@ -171,6 +235,9 @@ def _compute_company_eligibility_profile(
         "bid_cap_res": bid_cap_res,
         "sw_res": sw_res,
         "est_val_inr": est_val_inr,
+        "facts": facts,
+        "company_docs": company_docs,
+        "unconfirmed": _unconfirmed_routes(_fact_metrics(unconfirmed)),
     }
 
 
@@ -203,6 +270,8 @@ async def get_compliance_matrix(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Fetch the full 10-state compliance matrix plus profile-backed eligibility verdict."""
+    # Paywall: 402 stage_locked until "eligibility" is paid for this tender (404 if not the tenant's).
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "eligibility")
     tender_res = await db.execute(
         select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
     )
@@ -252,6 +321,7 @@ async def get_compliance_matrix(
             rationale=comp.rationale,
             pre_bid_query_draft=draft,
             requirement=req,
+            evidence=comp.matched_fact_ids_jsonb,
         )
         items.append(item)
 
@@ -271,10 +341,6 @@ async def get_compliance_matrix(
         if mc.get("bid_capacity_passes") is False:
             disq_reasons.append(
                 f"Bid Capacity Shortfall: Assessed ₹{mc['available_bid_capacity_inr'] / 1e7:.2f} Cr < Tender Value ₹{mc['estimated_value_inr'] / 1e7:.2f} Cr"
-            )
-        if mc.get("similar_work_passes") is False and prof["projects"]:
-            disq_reasons.append(
-                f"Similar Work Experience Shortfall: Best project ₹{mc['similar_work_best_inr'] / 1e7:.2f} Cr does not satisfy CPWD 1x80/2x50/3x40 criteria"
             )
 
     has_turnover_and_exp = bool(prof["avg_turnover"] > 0 or prof["max_turnover_a"] > 0) and bool(prof["projects"] or "work_experience" in {d.category for d in company_docs})
@@ -305,19 +371,218 @@ async def get_compliance_matrix(
     )
 
 
+_NON_MONEY_UNITS = ("percent", "%", "count", "nos", "number", "year", "month", "day")
+
+
 def _req_threshold_inr(req: TenderRequirement) -> float:
-    """Convert TenderRequirement numeric_value + unit cleanly to Rupees (INR)."""
+    """A requirement's monetary threshold. numeric_value is already in rupees: `unit` never rescales it."""
     val = float(req.numeric_value or 0.0)
     unit = (req.unit or "").lower()
-    if val <= 0:
+    if val <= 0 or any(u in unit for u in _NON_MONEY_UNITS):
         return 0.0
-    if "cr" in unit:
-        return val * 1_00_00_000.0
-    if "lac" in unit or "lakh" in unit:
-        return val * 1_00_000.0
-    if val < 50_000 and ("financial" in (req.category or "").lower() or "experience" in (req.category or "").lower()):
-        return val * 1_00_00_000.0
     return val
+
+
+@dataclass
+class RowResult:
+    status: str = "UNVERIFIED"
+    display: str | None = None
+    passed: bool | None = None
+    rationale: str = ""
+    draft: dict | None = None
+    # What in the company profile satisfied this requirement ([{kind, label}]); kept only when it is met.
+    evidence: list[dict] = field(default_factory=list)
+    # Disqualification reason (only for a mandatory, failed requirement)
+    disqualifier: str | None = None
+
+
+_CERT_STOPWORDS = {"certificate", "certificates", "certification", "valid", "registration", "registered", "copy",
+                   "the", "and", "with", "from", "issued", "for", "bidder", "must", "should", "have", "any", "all",
+                   "company", "firm", "license", "licence", "self", "attested", "submit", "submitted"}
+_TAX_ID_RE = re.compile(r"\bgst(?:in)?\b|\bpan\b", re.I)
+
+
+def _cr(v: float) -> str:
+    return f"₹{v / 1e7:.2f} Cr"
+
+
+def _matching_cert(certs: list[dict], title: str) -> dict | None:
+    tokens = {t for t in re.findall(r"[a-z0-9]+", title.lower()) if len(t) > 2 and t not in _CERT_STOPWORDS}
+    for c in certs:
+        name_tokens = set(re.findall(r"[a-z0-9]+", c["name"].lower()))
+        if tokens & name_tokens:
+            return c
+    return None
+
+
+def _threshold_row(have: float, need: float, label: str, missing_text: str, evidence_label: str) -> RowResult:
+    """Company value vs the NIT's rupee threshold. No threshold in the NIT -> NEEDS_REVIEW (never invented)."""
+    if have <= 0:
+        return RowResult("MISSING", f"{label} Not Set", False, missing_text)
+    row = RowResult(display=_cr(have), evidence=[{"kind": "finance", "label": evidence_label}])
+    if need <= 0:
+        row.status, row.rationale = "NEEDS_REVIEW", (
+            f"The NIT's {label.lower()} threshold was not found in the extracted clause; check it against "
+            f"your {_cr(have)}.")
+        return row
+    row.passed = have >= need
+    row.status = "COMPLIANT" if row.passed else "NON_COMPLIANT"
+    row.rationale = f"{label} {_cr(have)} vs required {_cr(need)}."
+    if not row.passed:
+        row.disqualifier = f"{label} Shortfall: {_cr(have)} < Required {_cr(need)}"
+    return row
+
+
+def evaluate_requirement(req: Any, prof: dict[str, Any], tender: Any, *, requirements: list[Any]) -> RowResult:
+    """One requirement's deterministic verdict. Routed by category (compliance_rules.route_requirement)."""
+    route = route_requirement(req)
+    title = req.title or ""
+    est_val_inr = prof["est_val_inr"]
+    row = RowResult()
+
+    if route == "similar_work":
+        projects = prof["projects"]
+        spec = similar_work_spec_from_requirement(req, estimated_inr=est_val_inr, authority=tender.authority)
+        if not projects:
+            row = RowResult("MISSING", "No Completed Works Uploaded", False,
+                            "Upload Work Orders & Completion Certificates in Company Profile to check similar work.")
+        elif spec is None:
+            row = RowResult("NEEDS_REVIEW", rationale="The similar-work threshold was not found in the NIT and the "
+                                                      "estimated cost is unknown; check the clause.")
+        else:
+            works = [WorkRecord(value_inr=int(p.value_inr), name=p.name,
+                                completed_on=date(int(p.completion_year), 3, 31) if p.completion_year else None)
+                     for p in projects]
+            opening = tender.closing_at.date() if tender.closing_at else date.today()
+            out = evaluate_similar_work(works, spec, opening)
+            rule = " / ".join(o.label for o in spec.options)
+            basis = (f"Assumed {'CPWD' if any(o.pct == 60 for o in spec.options) else 'DoE Works Manual 2025'} "
+                     "default (the NIT states no threshold). " if spec.assumed else "Threshold from the NIT. ")
+            esc = f"{spec.escalation_pct:g}% {spec.escalation_kind} escalation per year, {spec.window_years}-year window."
+            row.display = f"Best: {_cr(out.best_escalated_inr)}" if out.escalated else "No dated work in window"
+            row.rationale = f"{basis}Rule {rule}; {esc} {out.reason}"
+            if out.outcome == "meets":
+                row.status, row.passed = "COMPLIANT", True
+                row.evidence = [{"kind": "work", "label": f"Completed work: {w.name} ({_cr(w.value_inr)}, "
+                                                          f"{w.completed_on:%Y})"} for w in out.matched]
+            elif out.outcome == "needs_review":
+                row.status = "NEEDS_REVIEW"
+            else:
+                row.status, row.passed = "NON_COMPLIANT", False
+                row.disqualifier = (f"Similar Work Experience: best {_cr(out.best_escalated_inr)} does not meet "
+                                    f"{rule}{' (assumed default)' if spec.assumed else ''}")
+                row.draft = {
+                    "clause_ref": req.clause_ref or "Similar Work Clause",
+                    "existing_provision": req.exact_snippet or title,
+                    "requested_relaxation": "Request relaxation of single work value or allow JV/consortium experience aggregation.",
+                    "justification": "Company has executed substantial works and meets overall financial solvency.",
+                }
+
+    elif route == "turnover":
+        avg = prof["avg_turnover"]
+        row = _threshold_row(avg, _req_threshold_inr(req), "Average Turnover",
+                             "Upload CA Turnover Certificate / Audited Balance Sheets in Company Profile.",
+                             f"Turnover in Company › Finances (average {_cr(avg)})")
+    elif route == "net_worth":
+        row = _threshold_row(prof["net_worth"], _req_threshold_inr(req), "Net Worth",
+                             "Upload CA Net Worth Certificate in Company Profile.",
+                             f"Net worth in Company › Finances ({_cr(prof['net_worth'])})")
+    elif route == "solvency":
+        row = _threshold_row(prof["solvency_inr"], _req_threshold_inr(req), "Bank Solvency",
+                             "Upload Bank Solvency Certificate in Company Profile.",
+                             f"Bank solvency in Company › Finances ({_cr(prof['solvency_inr'])})")
+
+    elif route == "bid_capacity":
+        bid_cap = prof["bid_cap_res"]
+        if not bid_cap:
+            row = RowResult("MISSING", "Max Turnover (A) Not Set", None,
+                            "Set Max Annual Turnover A & Commitments B in Company Profile.")
+        elif est_val_inr <= 0:
+            row = RowResult("NEEDS_REVIEW", _cr(bid_cap.bid_capacity_inr), None,
+                            "The estimated cost was not found, so bid capacity cannot be compared.")
+        else:
+            row = RowResult(display=_cr(bid_cap.bid_capacity_inr), passed=bid_cap.passes,
+                            evidence=[{"kind": "finance", "label": "Highest yearly turnover (A) and current commitments (B) in Company › Finances"}])
+            row.status = "COMPLIANT" if bid_cap.passes else "NON_COMPLIANT"
+            row.rationale = f"Assessed Capacity (2AN - B) = {_cr(bid_cap.bid_capacity_inr)} vs Est. Cost {_cr(est_val_inr)}."
+            if not bid_cap.passes:
+                row.disqualifier = f"Bid Capacity Shortfall: {_cr(bid_cap.bid_capacity_inr)} < {_cr(est_val_inr)}"
+
+    elif route == "emd":
+        outcome = emd_exemption_outcome(tender, prof["facts"], requirements)
+        kind = tender_procurement_kind(tender)
+        startup_exempt = prof["is_startup"] and kind in ("goods", "services")
+        emd_amt = float(req.numeric_value or tender.emd_inr or 0)
+        if outcome == "exempt" or startup_exempt:
+            row = RowResult("EXEMPTION_AVAILABLE", "MSE Exemption Eligible" if outcome == "exempt" else
+                            "Startup Exemption Eligible", True,
+                            "EMD exemption for micro / small enterprises (Udyam registration required)."
+                            if outcome == "exempt" else "EMD waived for DPIIT-recognised Startups (Goods/Services).",
+                            evidence=[{"kind": "registration", "label": "MSME / Udyam registration in your profile"
+                                       if outcome == "exempt" else "Startup (DPIIT) recognition in your profile"}])
+        elif outcome == "not_stated":
+            row = RowResult("NEEDS_REVIEW", "Deposit EMD unless the NIT exempts MSEs", None,
+                            "This is a works tender and the NIT does not say micro / small enterprises are exempt from "
+                            "EMD. Plan to deposit the EMD, or ask in the pre-bid meeting.",
+                            draft={"clause_ref": req.clause_ref or "EMD Clause",
+                                   "existing_provision": req.exact_snippet or title,
+                                   "requested_relaxation": "Please confirm whether Micro and Small Enterprises "
+                                                           "registered under Udyam are exempt from EMD.",
+                                   "justification": "Public Procurement Policy for MSEs Order, 2012."})
+        elif outcome == "unknown":
+            row = RowResult("NEEDS_REVIEW", "Confirm Udyam category", None,
+                            "Your Udyam registration does not show whether you are micro, small or medium. Only "
+                            "micro and small enterprises get the EMD exemption; add the category in Company Profile.")
+        else:
+            row = RowResult("COMPLIANT", f"EMD: ₹{emd_amt / 1e5:.2f} L" if emd_amt else "EMD via BG/FDR", True,
+                            "EMD to be deposited via BG/FDR per tender provisions.")
+
+    elif route == "registration" and _TAX_ID_RE.search(title):
+        has_both = prof["math_checks"]["has_gstin"] and prof["math_checks"]["has_pan"]
+        row = RowResult("COMPLIANT" if has_both else "MISSING",
+                        f"GSTIN: {prof['gstin'] or 'Missing'} | PAN: {prof['pan'] or 'Missing'}", has_both,
+                        "Verified statutory tax registrations." if has_both
+                        else "Upload PAN & GST Registration Certificate in Company Profile.")
+        if has_both:
+            row.evidence = [{"kind": "registration", "label": f"GSTIN {prof['gstin']}"},
+                            {"kind": "registration", "label": f"PAN {prof['pan']}"}]
+
+    elif route in ("registration", "certificate"):
+        closing_dt = tender.closing_at or datetime.now()
+        matching_cert = _matching_cert(prof["certs"], title)
+        cert_docs = [d for d in prof["company_docs"] if d.category in ("certifications", "certifications_licenses")]
+        if matching_cert:
+            cert_res = check_all_certificates([matching_cert], closing_dt)
+            if cert_res and cert_res[0].is_valid:
+                row = RowResult("COMPLIANT", f"Valid (expires {cert_res[0].expiry_date.strftime('%d-%b-%Y')})", True,
+                                f"Certificate valid past tender closing date ({closing_dt.strftime('%d-%b-%Y')}).",
+                                evidence=[{"kind": "certificate", "label": f"{matching_cert['name']}, valid till "
+                                                                           f"{cert_res[0].expiry_date.strftime('%d-%b-%Y')}"}])
+            else:
+                row = RowResult("NON_COMPLIANT", "Expired before closing", False,
+                                f"Certificate expires before closing date ({closing_dt.strftime('%d-%b-%Y')}).",
+                                disqualifier=f"Expired Mandatory Certificate: {title}")
+        elif cert_docs:
+            row = RowResult("NEEDS_REVIEW", "Document uploaded, not matched", None,
+                            f"Check that one of your uploaded certificates covers: {title}.")
+        else:
+            row = RowResult("MISSING", "Certificate Not Uploaded", None,
+                            "Upload matching certificate, registration or license in Company Profile.")
+
+    # Unconfirmed (AI-filled, unverified) company values are never proof: ask the user to confirm them.
+    if row.status == "MISSING" and route in prof["unconfirmed"]:
+        row = RowResult("NEEDS_REVIEW", "Confirm profile value", None,
+                        "Your Company Profile has an unconfirmed (auto-filled) value for this. Confirm it in "
+                        "Company Profile to use it.")
+    # A requirement whose NIT quote was not found on its page is not a basis for a verdict.
+    if getattr(req, "citation_status", None) == "unverified" and row.status in (
+            "COMPLIANT", "NON_COMPLIANT", "EXEMPTION_AVAILABLE"):
+        row.status, row.passed, row.disqualifier = "NEEDS_REVIEW", None, None
+        row.rationale = ("The quoted NIT text for this requirement could not be found on its page; check the clause "
+                         "before relying on this. " + row.rationale)
+    if row.disqualifier and not req.is_mandatory:
+        row.disqualifier = None
+    return row
 
 
 async def evaluate_compliance_for_tenant(
@@ -328,7 +593,8 @@ async def evaluate_compliance_for_tenant(
     """
     Core deterministic eligibility evaluator comparing all tender requirements and
     statutory criteria against the tenant's completed Company Profile & analyzed documents.
-    Used both by POST /api/compliance/{tender_id}/check and automatically after ingestion.
+    Runs only after the "eligibility" stage is paid: POST /api/compliance/{tender_id}/check, and the free
+    re-run after a new document is ingested for a tender whose eligibility is already unlocked.
     """
     tender_res = await db.execute(
         select(Tender).where(Tender.id == tender_id, Tender.tenant_id == tenant_id)
@@ -353,13 +619,8 @@ async def evaluate_compliance_for_tenant(
 
     prof = _compute_company_eligibility_profile(facts, company_docs, tender)
     projects = prof["projects"]
-    certs = prof["certs"]
     avg_turnover = prof["avg_turnover"]
     max_turnover_a = prof["max_turnover_a"]
-    net_worth = prof["net_worth"]
-    solvency_inr = prof["solvency_inr"]
-    is_msme = prof["is_msme"]
-    is_startup = prof["is_startup"]
     est_val_inr = prof["est_val_inr"]
 
     evaluated_count = 0
@@ -367,150 +628,11 @@ async def evaluate_compliance_for_tenant(
     disq_reasons: list[str] = []
 
     for req in requirements:
-        cat = (req.category or "").lower()
-        title_lower = (req.title or "").lower()
-        status_val = "UNVERIFIED"
-        comp_display = None
-        pass_det = None
-        rationale = ""
-        draft_query = None
-
-        if "similar" in title_lower or "experience" in title_lower or cat == "experience":
-            eval_base = est_val_inr or _req_threshold_inr(req) or 10_00_00_000.0
-            if not projects:
-                status_val = "MISSING"
-                pass_det = False
-                comp_display = "No Completed Works Uploaded"
-                rationale = "Upload Work Orders & Completion Certificates in Company Profile to verify CPWD 3/2/1 experience."
-            else:
-                sw_res = check_similar_work(projects, eval_base, evaluation_year=tender.closing_at.year if tender.closing_at else 2026)
-                pass_det = sw_res.passes
-                status_val = "COMPLIANT" if sw_res.passes else "NON_COMPLIANT"
-                comp_display = f"Best: ₹{sw_res.company_value_inr / 1e7:.2f} Cr"
-                rationale = f"Evaluated under rule {sw_res.rule_triggered}. Required ₹{sw_res.threshold_inr / 1e7:.2f} Cr."
-                if not sw_res.passes:
-                    disq_reasons.append(f"Similar Work Experience: Best project ₹{sw_res.company_value_inr / 1e7:.2f} Cr < Required ₹{sw_res.threshold_inr / 1e7:.2f} Cr")
-                    draft_query = {
-                        "clause_ref": req.clause_ref or "Similar Work Clause",
-                        "existing_provision": req.exact_snippet or req.title,
-                        "requested_relaxation": "Request relaxation of single work value or allow JV/consortium experience aggregation.",
-                        "justification": "Company has executed substantial works and meets overall financial solvency.",
-                    }
-
-        elif "turnover" in title_lower:
-            req_val = _req_threshold_inr(req) or (est_val_inr * 0.40 if est_val_inr else 0.0)
-            if avg_turnover <= 0:
-                status_val = "MISSING"
-                pass_det = False
-                comp_display = "Turnover Not Set"
-                rationale = "Upload CA Turnover Certificate / Audited Balance Sheets in Company Profile."
-            else:
-                comp_display = f"Avg: ₹{avg_turnover / 1e7:.2f} Cr"
-                if req_val > 0:
-                    pass_det = avg_turnover >= req_val
-                    status_val = "COMPLIANT" if pass_det else "NON_COMPLIANT"
-                    rationale = f"Average turnover ₹{avg_turnover / 1e7:.2f} Cr vs required ₹{req_val / 1e7:.2f} Cr."
-                    if not pass_det:
-                        disq_reasons.append(f"Turnover Shortfall: Company Avg ₹{avg_turnover / 1e7:.2f} Cr < Required ₹{req_val / 1e7:.2f} Cr")
-                else:
-                    status_val = "COMPLIANT"
-                    pass_det = True
-                    rationale = f"Verified company turnover: ₹{avg_turnover / 1e7:.2f} Cr."
-
-        elif "net worth" in title_lower or "networth" in title_lower:
-            req_nw = _req_threshold_inr(req)
-            if net_worth <= 0:
-                status_val = "MISSING"
-                comp_display = "Net Worth Not Configured"
-                rationale = "Upload CA Net Worth Certificate in Company Profile."
-            else:
-                comp_display = f"₹{net_worth / 1e7:.2f} Cr"
-                pass_det = (net_worth >= req_nw) if req_nw > 0 else True
-                status_val = "COMPLIANT" if pass_det else "NON_COMPLIANT"
-                rationale = f"Company Net Worth ₹{net_worth / 1e7:.2f} Cr vs required ₹{req_nw / 1e7:.2f} Cr." if req_nw > 0 else "Positive Net Worth verified."
-                if not pass_det:
-                    disq_reasons.append(f"Net Worth Shortfall: ₹{net_worth / 1e7:.2f} Cr < Required ₹{req_nw / 1e7:.2f} Cr")
-
-        elif "solvency" in title_lower:
-            req_sol = _req_threshold_inr(req)
-            if solvency_inr <= 0:
-                status_val = "MISSING"
-                comp_display = "Solvency Not Uploaded"
-                rationale = "Upload Bank Solvency Certificate in Company Profile."
-            else:
-                comp_display = f"₹{solvency_inr / 1e7:.2f} Cr"
-                pass_det = (solvency_inr >= req_sol) if req_sol > 0 else True
-                status_val = "COMPLIANT" if pass_det else "NON_COMPLIANT"
-                rationale = f"Bank Solvency ₹{solvency_inr / 1e7:.2f} Cr vs required ₹{req_sol / 1e7:.2f} Cr." if req_sol > 0 else "Bank Solvency verified."
-                if not pass_det:
-                    disq_reasons.append(f"Bank Solvency Shortfall: ₹{solvency_inr / 1e7:.2f} Cr < Required ₹{req_sol / 1e7:.2f} Cr")
-
-        elif "bid capacity" in title_lower or "2an" in title_lower:
-            bid_cap = prof["bid_cap_res"]
-            if not bid_cap:
-                status_val = "MISSING"
-                comp_display = "Max Turnover (A) Not Set"
-                rationale = "Set Max Annual Turnover A & Commitments B in Company Profile."
-            else:
-                comp_display = f"₹{bid_cap.bid_capacity_inr / 1e7:.2f} Cr"
-                pass_det = bid_cap.passes
-                status_val = "COMPLIANT" if pass_det else "NON_COMPLIANT"
-                rationale = f"Assessed Capacity (2AN - B) = ₹{bid_cap.bid_capacity_inr / 1e7:.2f} Cr vs Est. Cost ₹{est_val_inr / 1e7:.2f} Cr."
-                if not pass_det:
-                    disq_reasons.append(f"Bid Capacity Shortfall: ₹{bid_cap.bid_capacity_inr / 1e7:.2f} Cr < ₹{est_val_inr / 1e7:.2f} Cr")
-
-        elif "emd" in title_lower or "earnest money" in title_lower:
-            tender_cat = ((tender.summary_jsonb or {}).get("tender_category") or "works").lower()
-            ex_res = check_msme_exemption(tender_cat, is_msme, is_startup, float(req.numeric_value or tender.emd_inr or 0))
-            if ex_res["emd_exempt"]:
-                status_val = "EXEMPTION_AVAILABLE"
-                comp_display = "MSME Exemption Eligible"
-                rationale = "; ".join(ex_res["relaxations"])
-                pass_det = True
-            else:
-                status_val = "COMPLIANT"
-                emd_amt = float(req.numeric_value or tender.emd_inr or 0)
-                comp_display = f"EMD: ₹{emd_amt / 1e5:.2f} L" if emd_amt else "EMD via BG/FDR"
-                rationale = "EMD to be deposited via BG/FDR per tender provisions."
-                pass_det = True
-
-        elif "gst" in title_lower or "pan" in title_lower:
-            has_both = prof["math_checks"]["has_gstin"] and prof["math_checks"]["has_pan"]
-            status_val = "COMPLIANT" if has_both else "MISSING"
-            comp_display = f"GSTIN: {prof['gstin'] or 'Missing'} | PAN: {prof['pan'] or 'Missing'}"
-            pass_det = has_both
-            rationale = "Verified statutory tax registrations." if has_both else "Upload PAN & GST Registration Certificate in Company Profile."
-
-        elif "certificate" in cat or any(k in title_lower for k in ("iso", "license", "registration", "epf", "esic")):
-            closing_dt = tender.closing_at or datetime.now()
-            matching_cert = next(
-                (c for c in certs if any(tok in c["name"].lower() or c["name"].lower() in title_lower for tok in title_lower.split() if len(tok) > 2)),
-                None,
-            )
-            doc_match = any(d.category in ("certifications", "certifications_licenses") for d in company_docs)
-            if matching_cert:
-                cert_res = check_all_certificates([matching_cert], closing_dt)
-                if cert_res and cert_res[0].is_valid:
-                    status_val = "COMPLIANT"
-                    comp_display = f"Valid (expires {cert_res[0].expiry_date.strftime('%d-%b-%Y')})"
-                    pass_det = True
-                    rationale = f"Certificate valid past tender closing date ({closing_dt.strftime('%d-%b-%Y')})."
-                else:
-                    status_val = "NON_COMPLIANT"
-                    comp_display = "Expired before closing"
-                    pass_det = False
-                    rationale = f"Certificate expires before closing date ({closing_dt.strftime('%d-%b-%Y')})."
-                    if req.is_mandatory:
-                        disq_reasons.append(f"Expired Mandatory Certificate: {req.title}")
-            elif doc_match:
-                status_val = "COMPLIANT"
-                comp_display = "Uploaded in Profile"
-                pass_det = True
-                rationale = "Supporting certification document present in Company Profile."
-            else:
-                status_val = "MISSING"
-                comp_display = "Certificate Not Uploaded"
-                rationale = "Upload matching certificate or license in Company Profile."
+        row = evaluate_requirement(req, prof, tender, requirements=requirements)
+        status_val, comp_display, pass_det = row.status, row.display, row.passed
+        rationale, draft_query, evidence = row.rationale, row.draft, row.evidence
+        if row.disqualifier:
+            disq_reasons.append(row.disqualifier)
 
         # Upsert compliance result
         existing_res = await db.execute(
@@ -521,12 +643,15 @@ async def evaluate_compliance_for_tenant(
         )
         comp_record = existing_res.scalar_one_or_none()
         draft_str = json.dumps(draft_query) if isinstance(draft_query, dict) else draft_query
+        if status_val not in ("COMPLIANT", "EXEMPTION_AVAILABLE", "PREFERENCE_AVAILABLE"):
+            evidence = []
         if comp_record:
             comp_record.status = status_val
             comp_record.company_value_display = comp_display
             comp_record.deterministic_pass = pass_det
             comp_record.rationale = rationale
             comp_record.pre_bid_query_draft = draft_str
+            comp_record.matched_fact_ids_jsonb = evidence
         else:
             db.add(ComplianceResult(
                 id=uuid.uuid4(),
@@ -538,6 +663,7 @@ async def evaluate_compliance_for_tenant(
                 deterministic_pass=pass_det,
                 rationale=rationale,
                 pre_bid_query_draft=draft_str,
+                matched_fact_ids_jsonb=evidence,
             ))
 
         evaluated_count += 1
@@ -549,8 +675,6 @@ async def evaluate_compliance_for_tenant(
     if est_val_inr > 0:
         if mc.get("bid_capacity_passes") is False and not any("Bid Capacity" in d for d in disq_reasons):
             disq_reasons.append(f"Bid Capacity Shortfall: Assessed ₹{mc['available_bid_capacity_inr'] / 1e7:.2f} Cr < Est. Value ₹{est_val_inr / 1e7:.2f} Cr")
-        if mc.get("similar_work_passes") is False and projects and not any("Similar Work" in d for d in disq_reasons):
-            disq_reasons.append(f"Similar Work Experience Shortfall: Best ₹{mc['similar_work_best_inr'] / 1e7:.2f} Cr does not satisfy CPWD 1x80/2x50/3x40 rule")
 
     # Compute readiness score cleanly from requirements + profile match
     if evaluated_count > 0:
@@ -619,8 +743,24 @@ async def run_compliance_check(
     Deterministically evaluate ALL tender requirements and statutory criteria against
     the tenant's completed Company Profile & AI-analyzed Company Documents.
     Returns exact eligibility verdict + credit-guard status to prevent wasting credits on ineligible bids.
+    Charges the "eligibility" stage once per tender (402 when short; refunded if evaluation fails).
     """
-    return await evaluate_compliance_for_tenant(db=db, tender_id=tender_id, tenant_id=user.tenant_id)
+    owned = await db.execute(
+        select(Tender.id).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
+    )
+    if owned.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Tender not found")
+
+    charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "eligibility", tender_id)
+    await db.commit()
+    try:
+        return await evaluate_compliance_for_tenant(db=db, tender_id=tender_id, tenant_id=user.tenant_id)
+    except BaseException as exc:
+        if not charge.idempotent:
+            await db.rollback()
+            await credits_svc.refund(db, user.tenant_id, tender_id, "eligibility", f"eligibility_failed:{type(exc).__name__}")
+            await db.commit()
+        raise
 
 
 @router.get("/{tender_id}/pre-bid-queries")
@@ -634,6 +774,7 @@ async def get_pre_bid_queries(
     (Clause | Existing Provision | Requested Relaxation | Justification)
     for all NON_COMPLIANT or restrictive clauses.
     """
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "eligibility")
     res = await db.execute(
         select(ComplianceResult, TenderRequirement)
         .join(TenderRequirement, ComplianceResult.requirement_id == TenderRequirement.id)

@@ -7,6 +7,37 @@
 const TOKEN_KEY = 'bidkaro_access_token';
 const TENANT_KEY = 'bidkaro_tenant_id';
 
+export class ApiError extends Error {
+  constructor(status, code, message, detail) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+
+  static from(status, body) {
+    const detail = body?.detail;
+    let message = '';
+    let code = null;
+    if (typeof detail === 'string') message = detail;
+    else if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+      message = detail.message || detail.msg || '';
+      code = detail.code || null;
+    } else if (Array.isArray(detail)) {
+      message = detail.map((d) => d.msg).filter(Boolean).join('. ');
+      code = 'validation_error';
+    }
+    if (!code) {
+      code = { 400: 'bad_request', 401: 'unauthorized', 402: 'insufficient_credits', 403: 'forbidden', 404: 'not_found', 409: 'conflict', 413: 'too_large', 422: 'validation_error', 429: 'rate_limited', 503: 'unavailable' }[status] || 'server_error';
+    }
+    if (!message) {
+      message = status >= 500 ? 'BidBharo had a problem handling this. Try again in a minute.' : `Request failed (${status}).`;
+    }
+    return new ApiError(status, code, message, detail ?? body);
+  }
+}
+
 class ApiService {
   constructor() {
     this.token = localStorage.getItem(TOKEN_KEY) || null;
@@ -51,6 +82,15 @@ class ApiService {
     return !!this.getToken();
   }
 
+  /** Revoke every session of this user on the server (all devices), then sign out here. */
+  async logoutEverywhere() {
+    try {
+      await this.request('/api/auth/logout', { method: 'POST' });
+    } finally {
+      this.logout();
+    }
+  }
+
   logout() {
     this.clearAuth();
     if (typeof window !== 'undefined') {
@@ -88,18 +128,28 @@ class ApiService {
       });
 
       if (!response.ok) {
-        if (response.status === 401) {
+        let body = null;
+        try {
+          body = await response.json();
+        } catch (_) {}
+        const err = ApiError.from(response.status, body);
+        if (response.status === 401 && !endpoint.startsWith('/api/auth/')) {
           this.clearAuth();
           if (typeof window !== 'undefined') {
+            if (err.code === 'session_expired') sessionStorage.setItem('bidbharo_session_expired', '1');
             window.dispatchEvent(new CustomEvent('bidkaro:unauthorized'));
           }
         }
-        let errMessage = `HTTP ${response.status}`;
-        try {
-          const errData = await response.json();
-          errMessage = errData.detail || errMessage;
-        } catch (_) {}
-        throw new Error(errMessage);
+        if (typeof window !== 'undefined') {
+          // stage_locked is also 402, but it means "not unlocked yet", not "out of credits".
+          if (response.status === 402 && err.code === 'insufficient_credits') {
+            window.dispatchEvent(new CustomEvent('bidbharo:insufficient-credits', { detail: err.detail }));
+          }
+          if (response.status === 403 && err.code === 'account_suspended') {
+            window.dispatchEvent(new CustomEvent('bidbharo:suspended', { detail: err.detail }));
+          }
+        }
+        throw err;
       }
 
       const contentType = response.headers.get('content-type');
@@ -108,8 +158,8 @@ class ApiService {
       }
       return response;
     } catch (err) {
-      console.warn(`API call failed for ${endpoint}:`, err.message);
-      throw err;
+      if (err instanceof ApiError) throw err;
+      throw new ApiError(0, 'network_error', 'Could not reach BidBharo. Check your internet connection and try again.', null);
     }
   }
 
@@ -157,7 +207,7 @@ class ApiService {
     return data;
   }
 
-  async register(companyName, name, email, password, gstin = null, marketingOptIn = true) {
+  async register(companyName, name, email, password, gstin = null, marketingOptIn = false, tenderAlertsOptIn = true) {
     const res = await fetch(this._resolveUrl('/api/auth/register'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -167,7 +217,8 @@ class ApiService {
         email,
         password,
         gstin,
-        marketing_opt_in: marketingOptIn,
+        marketing_opt_in: Boolean(marketingOptIn),
+        tender_alerts_opt_in: Boolean(tenderAlertsOptIn),
       }),
     });
     if (!res.ok) {
@@ -194,7 +245,7 @@ class ApiService {
     return await res.json();
   }
 
-  async verifyOtp(email, otp, companyName = null, marketingOptIn = true) {
+  async verifyOtp(email, otp, companyName = null, marketingOptIn = false, tenderAlertsOptIn = true) {
     const res = await fetch(this._resolveUrl('/api/auth/otp/verify'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -202,7 +253,8 @@ class ApiService {
         email,
         otp,
         company_name: companyName || undefined,
-        marketing_opt_in: marketingOptIn,
+        marketing_opt_in: Boolean(marketingOptIn),
+        tender_alerts_opt_in: Boolean(tenderAlertsOptIn),
       }),
     });
     if (!res.ok) {
@@ -215,14 +267,15 @@ class ApiService {
     return data;
   }
 
-  async loginWithGoogle(credential, companyName = null, marketingOptIn = true) {
+  async loginWithGoogle(credential, companyName = null, marketingOptIn = false, tenderAlertsOptIn = true) {
     const res = await fetch(this._resolveUrl('/api/auth/google'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         credential,
         company_name: companyName || undefined,
-        marketing_opt_in: marketingOptIn,
+        marketing_opt_in: Boolean(marketingOptIn),
+        tender_alerts_opt_in: Boolean(tenderAlertsOptIn),
       }),
     });
     if (!res.ok) {
@@ -290,11 +343,12 @@ class ApiService {
     return await res.json();
   }
 
-  async unsubscribeNewsletter(email) {
-    const res = await fetch('/api/newsletter/unsubscribe', {
+  // `token` comes from the unsubscribe link in a newsletter email; an email address alone is refused.
+  async unsubscribeNewsletter(token) {
+    const res = await fetch(this._resolveUrl('/api/newsletter/unsubscribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ token }),
     });
     if (!res.ok) {
       let msg = 'Failed to unsubscribe';
@@ -323,14 +377,6 @@ class ApiService {
     let url = `/api/auth/audit-logs?limit=${limit}&offset=${offset}`;
     if (action) url += `&action=${encodeURIComponent(action)}`;
     return await this.request(url);
-  }
-
-  async triggerCreditExpiryCheck() {
-    return await this.request('/api/plans/trigger-expiry-check', { method: 'POST' });
-  }
-
-  async checkLowBalance(threshold = 10) {
-    return await this.request(`/api/plans/check-low-balance?threshold=${threshold}`, { method: 'POST' });
   }
 
   async getMe() {
@@ -394,21 +440,7 @@ class ApiService {
     formData.append('category', category);
     formData.append('doc_type', docType);
 
-    const headers = {};
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
-    }
-
-    const res = await fetch(`${API_BASE_URL}/api/company/documents`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Document upload failed');
-    }
-    return await res.json();
+    return this.request('/api/company/documents', { method: 'POST', body: formData });
   }
 
   async deleteCompanyDocument(docId) {
@@ -433,21 +465,7 @@ class ApiService {
     formData.append('file', file);
     formData.append('position', position);
 
-    const headers = {};
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
-    }
-
-    const res = await fetch(`${API_BASE_URL}/api/company/letterhead/upload`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Letterhead upload failed');
-    }
-    return await res.json();
+    return this.request('/api/company/letterhead/upload', { method: 'POST', body: formData });
   }
 
   async getCompanyCredits() {
@@ -479,6 +497,43 @@ class ApiService {
     return await this.getTender(tenderId);
   }
 
+  async addTenderDocuments(tenderId, files, category = null) {
+    const formData = new FormData();
+    [...files].forEach((f) => formData.append('files', f));
+    if (category) formData.append('category', category);
+    return await this.request(`/api/tenders/${tenderId}/documents`, { method: 'POST', body: formData });
+  }
+
+  async updateTender(tenderId, patch) {
+    return await this.request(`/api/tenders/${tenderId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  /** Page image needs the auth header, so fetch it as a blob and return an object URL (caller revokes). */
+  async fetchPageImage(tenderId, pageNumber = 1, { highlightText } = {}) {
+    const params = new URLSearchParams();
+    if (highlightText) params.set('highlight_text', highlightText.slice(0, 200));
+    const qs = params.toString();
+    const res = await this.request(`/api/tenders/${tenderId}/pages/${pageNumber}/image${qs ? `?${qs}` : ''}`);
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  }
+
+  async _downloadBlob(endpoint, filename) {
+    const res = await this.request(endpoint);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   async transferTenderToVault(tenderId) {
     return await this.request(`/api/tenders/${tenderId}/transfer-to-vault`, {
       method: 'POST',
@@ -501,46 +556,47 @@ class ApiService {
     return qs ? `${url}?${qs}` : url;
   }
 
+  /**
+   * Live progress over SSE using fetch, so the token goes in the Authorization header (never the URL).
+   * The screens poll GET /api/tenders/{id} instead; this is for callers that want push updates.
+   * Returns an unsubscribe function.
+   */
   subscribeTenderStatus(tenderId, onProgress, onComplete, onError) {
-    const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
-    const url = `${apiBase}/api/tenders/${tenderId}/status`;
-    const eventSource = new EventSource(url);
-
-    const handleEventData = (rawData) => {
+    const ctrl = new AbortController();
+    (async () => {
       try {
-        const data = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
-        if (data.error) {
-          eventSource.close();
-          if (onError) onError(new Error(data.error));
-          return;
-        }
-
-        if (onProgress) {
-          onProgress({
-            step: data.step || 'Processing tender...',
-            percent: data.percent !== undefined ? data.percent : 50,
-            ...data,
-          });
-        }
-
-        if (data.done || data.percent >= 100 || data.all_complete) {
-          eventSource.close();
-          if (onComplete) onComplete(data);
+        const res = await fetch(this._resolveUrl(`/api/tenders/${tenderId}/status`), {
+          headers: { Authorization: `Bearer ${this.getToken()}`, Accept: 'text/event-stream' },
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) throw ApiError.from(res.status, await res.json().catch(() => null));
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buf = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += value;
+          let i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, i);
+            buf = buf.slice(i + 2);
+            const data = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('\n');
+            if (!data) continue;
+            let evt;
+            try { evt = JSON.parse(data); } catch { continue; }
+            onProgress?.(evt);
+            if (evt.done) {
+              ctrl.abort();
+              if (evt.error) onError?.(new Error(evt.error)); else onComplete?.(evt);
+              return;
+            }
+          }
         }
       } catch (err) {
-        console.error('SSE parse error:', err);
+        if (err?.name !== 'AbortError') onError?.(err);
       }
-    };
-
-    eventSource.addEventListener('progress', (e) => handleEventData(e.data));
-    eventSource.onmessage = (e) => handleEventData(e.data);
-
-    eventSource.onerror = (err) => {
-      eventSource.close();
-      if (onError) onError(new Error('SSE connection interrupted or closed'));
-    };
-
-    return () => eventSource.close();
+    })();
+    return () => ctrl.abort();
   }
 
   connectTenderStatusSSE(tenderId, onMessage, onComplete, onError) {
@@ -639,37 +695,11 @@ class ApiService {
   }
 
   async downloadDocxFile(tenderId, docId, filename = 'bid_document.docx') {
-    const token = this.getToken();
-    const res = await fetch(`/api/generation/${tenderId}/download/${docId}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!res.ok) throw new Error('Failed to download compiled document');
-    const blob = await res.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(a);
+    return this._downloadBlob(`/api/generation/${tenderId}/download/${docId}`, filename);
   }
 
-  async downloadBOQFile(tenderId, filename = 'Schedule_of_Rates_BOQ.xlsx') {
-    const token = this.getToken();
-    const res = await fetch(`/api/boq/${tenderId}/export`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!res.ok) throw new Error('Failed to export BOQ spreadsheet');
-    const blob = await res.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(a);
+  async downloadBOQFile(tenderId, filename = 'BOQ.xlsx') {
+    return this._downloadBlob(`/api/boq/${tenderId}/export`, filename);
   }
 
   // ── Plans & Credits ───────────────────────────────────────────────
@@ -681,28 +711,8 @@ class ApiService {
     return await this.request('/api/plans/credits');
   }
 
-  async consumeCredits({ stage, tenderId = null, useDailyPass = false }) {
-    return await this.request('/api/plans/consume', {
-      method: 'POST',
-      body: JSON.stringify({
-        stage,
-        tender_id: tenderId ? String(tenderId) : null,
-        use_daily_pass: Boolean(useDailyPass),
-      }),
-    });
-  }
-
-  async topUpCredits(credits, planTier = 'growth_pack', amountInr = 0, description = 'Credit Top-Up', targetTenantId = null) {
-    return await this.request('/api/plans/top-up', {
-      method: 'POST',
-      body: JSON.stringify({
-        credits,
-        plan_tier: planTier,
-        amount_inr: amountInr,
-        description,
-        target_tenant_id: targetTenantId || undefined,
-      }),
-    });
+  async getLedger(page = 1, pageSize = 25) {
+    return await this.request(`/api/plans/credits/ledger?page=${page}&page_size=${pageSize}`);
   }
 
   // ── Razorpay Payment Gateway ───────────────────────────────────────
@@ -734,17 +744,26 @@ class ApiService {
   }
 
   // ── Live Tender Discovery & Instant Import ────────────────────────
-  async getDiscoveryFeed({ q = '', portal = '', category = '', qualifiedOnly = false, minValue = null, maxValue = null } = {}) {
+  // filters: { q, state, category, source, closingWithinDays, minValue, maxValue, mse, sort, page, qualifiedOnly }
+  async getDiscoveryFeed({ q, state, category, source, closingWithinDays, minValue, maxValue, mse, sort, page = 1, qualifiedOnly = false } = {}) {
     const params = new URLSearchParams();
-    if (q) params.set('q', q);
-    if (portal && portal !== 'all') params.set('portal', portal);
-    if (category && category !== 'all') params.set('category', category);
+    const set = (k, v) => { if (v !== undefined && v !== null && v !== '' && v !== 'all') params.set(k, String(v)); };
+    set('q', q);
+    set('state', state);
+    set('category', category);
+    set('source', source);
+    set('closing_within_days', closingWithinDays);
+    set('min_value', minValue);
+    set('max_value', maxValue);
+    if (mse) params.set('mse', 'true');
+    set('sort', sort);
+    set('page', page);
     if (qualifiedOnly) params.set('qualified_only', 'true');
-    if (minValue != null) params.set('min_value', String(minValue));
-    if (maxValue != null) params.set('max_value', String(maxValue));
+    return await this.request(`/api/discovery/feed?${params.toString()}`);
+  }
 
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    return await this.request(`/api/discovery/feed${qs}`);
+  async getDiscoveryTender(irn) {
+    return await this.request(`/api/discovery/tender/${encodeURIComponent(irn)}`);
   }
 
   async importDiscoveryTender(externalId) {
@@ -752,6 +771,24 @@ class ApiService {
       method: 'POST',
     });
   }
+
+  // ── Saved searches, EMD/BG ledger, notifications (Phase 2) ─────────
+  listSavedSearches() { return this.request('/api/alerts/searches'); }
+  createSavedSearch(data) { return this.request('/api/alerts/searches', { method: 'POST', body: JSON.stringify(data) }); }
+  updateSavedSearch(id, patch) { return this.request(`/api/alerts/searches/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }); }
+  deleteSavedSearch(id) { return this.request(`/api/alerts/searches/${id}`, { method: 'DELETE' }); }
+
+  listInstruments(params = {}) {
+    const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
+    return this.request(`/api/instruments${qs ? `?${qs}` : ''}`);
+  }
+  getInstrumentSummary() { return this.request('/api/instruments/summary'); }
+  createInstrument(data) { return this.request('/api/instruments', { method: 'POST', body: JSON.stringify(data) }); }
+  updateInstrument(id, patch) { return this.request(`/api/instruments/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }); }
+  deleteInstrument(id) { return this.request(`/api/instruments/${id}`, { method: 'DELETE' }); }
+
+  listNotifications({ unread = false } = {}) { return this.request(`/api/notifications${unread ? '?unread=1' : ''}`); }
+  markNotificationsRead(ids) { return this.request('/api/notifications/read', { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) }); }
 
   // ── Onboarding ────────────────────────────────────────────────────
   async completeOnboarding() {
@@ -813,10 +850,10 @@ class ApiService {
     return await this.request(`/api/admin/tenants/${tenantId}`);
   }
 
-  async grantAdminCredits(tenantId, delta, reason) {
+  async grantAdminCredits(tenantId, delta, reason, idempotencyKey) {
     return await this.request(`/api/admin/tenants/${tenantId}/credits`, {
       method: 'POST',
-      body: JSON.stringify({ delta: Number(delta), reason }),
+      body: JSON.stringify({ delta: Number(delta), reason, idempotency_key: idempotencyKey }),
     });
   }
 

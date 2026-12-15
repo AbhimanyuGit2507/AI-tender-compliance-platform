@@ -3,6 +3,7 @@ BidKaro — Unit Tests for Google OAuth Token Verification & Security
 Asserts that all legacy mock shortcuts ('dev-google:') are purged,
 and only authentic Google ID/access tokens are accepted.
 """
+from app.core.config import get_settings
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from fastapi import HTTPException
@@ -60,6 +61,7 @@ async def test_valid_google_access_token():
         "name": "Ananya Verma",
         "picture": "https://lh3.googleusercontent.com/avatar.jpg",
         "email_verified": True,
+        "aud": get_settings().google_client_id,  # token must be issued for this app
     }
     
     mock_response = MagicMock()

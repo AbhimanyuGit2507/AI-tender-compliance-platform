@@ -1,0 +1,287 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Search, Building2, MapPin, ExternalLink, ChevronDown, Check, X, FileSearch, BellPlus } from 'lucide-react';
+import { SavedSearches, SaveSearchDialog } from './find/SavedSearches';
+import { Badge, Button, CostNote, Countdown, EmptyState, ErrorState, Money, Notice, SkeletonList, VerdictStamp, useToast } from '../ui';
+import { useCredits, useDiscoveryFeed, useImportTender } from '../data/hooks';
+import { formatINRShort, titleCaseSlug } from '../lib/format';
+import { costState } from '../lib/costState';
+import { useTitle } from '../lib/useTitle';
+import './screens.css';
+
+const STATES = [
+  'andhra-pradesh', 'assam', 'bihar', 'chhattisgarh', 'delhi', 'goa', 'gujarat', 'haryana',
+  'himachal-pradesh', 'jammu-and-kashmir', 'jharkhand', 'karnataka', 'kerala', 'madhya-pradesh',
+  'maharashtra', 'odisha', 'punjab', 'rajasthan', 'tamil-nadu', 'telangana', 'uttar-pradesh',
+  'uttarakhand', 'west-bengal',
+];
+const CATEGORIES = [
+  ['', 'All types'],
+  ['works', 'Works'],
+  ['goods', 'Goods'],
+  ['services', 'Services'],
+  ['consultancy', 'Consultancy'],
+];
+const CLOSING = [
+  ['', 'Any closing date'],
+  ['3', 'Closes in 3 days'],
+  ['7', 'Closes in 7 days'],
+  ['30', 'Closes in 30 days'],
+];
+const VALUES = [
+  ['', 'Any value'],
+  ['0-5000000', 'Up to ₹50 L'],
+  ['5000000-20000000', '₹50 L – ₹2 Cr'],
+  ['20000000-100000000', '₹2 Cr – ₹10 Cr'],
+  ['100000000-', 'Above ₹10 Cr'],
+];
+const SORTS = [
+  ['', 'Best match'],
+  ['closing', 'Closing soonest'],
+  ['newest', 'Newest'],
+  ['value', 'Highest value'],
+];
+
+const DEFAULTS = { q: '', state: '', category: 'works', closing: '', value: '', sort: '', fit: '' };
+
+function useFilters() {
+  const [params, setParams] = useSearchParams();
+  const filters = useMemo(() => {
+    const f = { ...DEFAULTS };
+    for (const k of Object.keys(DEFAULTS)) if (params.has(k)) f[k] = params.get(k);
+    return f;
+  }, [params]);
+  const setFilter = (k, v) => {
+    const next = new URLSearchParams(params);
+    if (v === DEFAULTS[k]) next.delete(k);
+    else next.set(k, v);
+    setParams(next, { replace: true });
+  };
+  const reset = () => setParams(new URLSearchParams(), { replace: true });
+  const apply = (saved) => {
+    const next = new URLSearchParams();
+    for (const k of Object.keys(DEFAULTS)) {
+      if (k === 'sort') continue;
+      const v = String(saved?.[k] ?? DEFAULTS[k]);
+      if (v !== DEFAULTS[k]) next.set(k, v); // '' is kept for category: it means "all types"
+    }
+    setParams(next, { replace: true });
+  };
+  return { filters, setFilter, reset, apply };
+}
+
+export default function Find() {
+  useTitle('Find tenders');
+  const { filters, setFilter, reset, apply } = useFilters();
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [q, setQ] = useState(filters.q);
+
+  useEffect(() => setQ(filters.q), [filters.q]);
+  useEffect(() => {
+    const id = setTimeout(() => q !== filters.q && setFilter('q', q.trim()), 400);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q]);
+
+  const [minValue, maxValue] = filters.value ? filters.value.split('-') : ['', ''];
+  const apiFilters = {
+    q: filters.q,
+    state: filters.state,
+    category: filters.category,
+    closingWithinDays: filters.closing,
+    minValue,
+    maxValue,
+    sort: filters.sort,
+    qualifiedOnly: filters.fit === '1',
+  };
+  const feed = useDiscoveryFeed(apiFilters);
+  const first = feed.data?.pages?.[0];
+  const items = (feed.data?.pages || []).flatMap((p) => p.feed || []);
+  const changed = Object.keys(DEFAULTS).some((k) => filters[k] !== DEFAULTS[k]);
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <p>Open government tenders from CPPP, GeM and state portals. Browsing is free.</p>
+        </div>
+        <Button icon={BellPlus} onClick={() => setSaveOpen(true)}>Save search</Button>
+      </div>
+
+      <div className="stack">
+        <form className="input-affix" role="search" onSubmit={(e) => { e.preventDefault(); setFilter('q', q.trim()); }}>
+          <Search aria-hidden="true" />
+          <input
+            className="input"
+            type="search"
+            placeholder="Search by work, department or tender ID"
+            aria-label="Search tenders"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        </form>
+
+        <div className="filters" aria-label="Filters">
+          <FilterSelect label="State" value={filters.state} onChange={(v) => setFilter('state', v)}
+            options={[['', 'All states'], ...STATES.map((s) => [s, titleCaseSlug(s)])]} />
+          <FilterSelect label="Type" value={filters.category} onChange={(v) => setFilter('category', v)} options={CATEGORIES} />
+          <FilterSelect label="Closing" value={filters.closing} onChange={(v) => setFilter('closing', v)} options={CLOSING} />
+          <FilterSelect label="Value" value={filters.value} onChange={(v) => setFilter('value', v)} options={VALUES} />
+          <button
+            type="button"
+            className="chip-toggle"
+            aria-pressed={filters.fit === '1'}
+            onClick={() => setFilter('fit', filters.fit === '1' ? '' : '1')}
+          >
+            {filters.fit === '1' && <Check aria-hidden="true" />}Only ones I likely qualify for
+          </button>
+          <div className="grow" />
+          <FilterSelect label="Sort" value={filters.sort} onChange={(v) => setFilter('sort', v)} options={SORTS} />
+          {changed && <button type="button" className="link-btn" onClick={reset}>Clear filters</button>}
+        </div>
+
+        <SavedSearches current={filters} onApply={apply} />
+        {saveOpen && <SaveSearchDialog filters={filters} onClose={() => setSaveOpen(false)} />}
+
+        {first && first.profile_complete === false && (
+          <Notice tone="info" action={<Button as={Link} to="/company/finances" size="sm">Add turnover and works</Button>}>
+            Add your turnover and completed works to see which tenders you likely qualify for.
+          </Notice>
+        )}
+
+        {feed.isLoading ? (
+          <SkeletonList rows={6} h={96} />
+        ) : feed.isError ? (
+          feed.error?.status === 503 ? (
+            <ErrorState title="Open tenders aren’t available right now." error={{ message: 'The tender feed is not responding. You can still upload a tender PDF.' }} onRetry={feed.refetch} />
+          ) : (
+            <ErrorState error={feed.error} onRetry={feed.refetch} />
+          )
+        ) : items.length === 0 ? (
+          <EmptyState icon={FileSearch} title="No open tenders match these filters" actions={changed && <Button onClick={reset}>Clear filters</Button>}>
+            Try another state, a wider closing date, or fewer words in the search.
+          </EmptyState>
+        ) : (
+          <>
+            <p className="small muted" aria-live="polite">
+              {first.total_count?.toLocaleString('en-IN')} open tenders
+              {typeof first.qualified_count === 'number' && first.profile_complete !== false && ` · ${first.qualified_count} on this page look like a fit`}
+            </p>
+            <div className="panel ledger">
+              {items.map((t) => <FeedRow key={t.external_id} t={t} />)}
+            </div>
+            {feed.hasNextPage && (
+              <div className="row row-center">
+                <Button onClick={() => feed.fetchNextPage()} loading={feed.isFetchingNextPage}>Show more tenders</Button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function FilterSelect({ label, value, onChange, options }) {
+  return (
+    <select className="select" aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
+      {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+    </select>
+  );
+}
+
+function FeedRow({ t }) {
+  const [open, setOpen] = useState(false);
+  const navigate = useNavigate();
+  const credits = useCredits();
+  const imp = useImportTender();
+  const { toast } = useToast();
+  const q = t.qualification || {};
+  const cost = costState('read', { costs: credits.data?.costs, dailyFree: credits.data?.dailyFreeAvailable });
+
+  const read = () =>
+    imp.mutate(t.external_id, {
+      onSuccess: (res) => {
+        toast(res.status === 'processing' ? 'Added. Reading the tender documents now.' : 'Already in your tenders.');
+        navigate(`/tenders/${res.tender_id}/overview`);
+      },
+      onError: (err) => err.status !== 402 && toast(err.message, 'error'),
+    });
+
+  return (
+    <article className="t-row">
+      <div>
+        <h3 className="t-title">{t.title}</h3>
+        <div className="t-meta">
+          <Countdown at={t.closing_at} />
+          {t.authority && <span><Building2 aria-hidden="true" />{t.authority}</span>}
+          {(t.district || t.state) && <span><MapPin aria-hidden="true" />{[t.district, titleCaseSlug(t.state)].filter(Boolean).join(', ')}</span>}
+          {t.emd_inr ? <span>EMD {formatINRShort(t.emd_inr)}</span> : null}
+          {t.portal && <span className="faint">{t.portal}{t.portal_tender_id ? ` ${t.portal_tender_id}` : ''}</span>}
+        </div>
+        {q.verdict && q.verdict !== 'NEEDS_PROFILE' && (
+          <button type="button" className="link-btn small" aria-expanded={open} onClick={() => setOpen(!open)}>
+            Why this verdict <ChevronDown aria-hidden="true" className={open ? 'rot-180' : ''} />
+          </button>
+        )}
+      </div>
+      <div className="t-side">
+        <span className="t-money"><Money value={t.estimated_value_inr} fallback="Value not published" /></span>
+        {q.verdict && q.verdict !== 'NEEDS_PROFILE' && (
+          <span className="estimate" title="Free estimate from the tender summary only. Read the tender and check eligibility for the verified result.">
+            <span className="estimate-tag">Estimate</span>
+            <VerdictStamp verdict={q.verdict} size="sm" />
+          </span>
+        )}
+        <div className="row">
+          {t.source_url && (
+            <a className="icon-btn" href={t.source_url} target="_blank" rel="noreferrer" aria-label="Open on the tender portal">
+              <ExternalLink aria-hidden="true" />
+            </a>
+          )}
+          <span className="cta-stack">
+            <Button size="sm" variant="primary" cost={cost} costNote={false} loading={imp.isPending} onClick={read}>Read tender</Button>
+            <CostNote cost={cost} />
+          </span>
+        </div>
+      </div>
+      {open && <WhyPanel q={q} />}
+    </article>
+  );
+}
+
+function Check2({ ok }) {
+  return ok ? <Badge tone="pass" icon={Check}>Meets</Badge> : <Badge tone="fail" icon={X}>Short</Badge>;
+}
+
+function WhyPanel({ q }) {
+  const tc = q.turnover_check;
+  const sw = q.similar_work_check;
+  const emd = q.emd_check;
+  return (
+    <div className="why why-inline">
+      {tc && (
+        <div className="why-item stack-sm">
+          <div className="row-between">Turnover <Check2 ok={tc.passes} /></div>
+          <p className="muted">Your average {formatINRShort(tc.company_avg_inr) || '₹0'}. Usually needed: {formatINRShort(tc.required_min_inr)} (30% of value).</p>
+        </div>
+      )}
+      {sw && (
+        <div className="why-item stack-sm">
+          <div className="row-between">Similar work <Check2 ok={sw.passes} /></div>
+          <p className="muted">Your largest work {formatINRShort(sw.best_work_inr) || 'not added'}. Needed: {formatINRShort(sw.threshold_inr)}{sw.rule_triggered ? ` (${sw.rule_triggered})` : ''}.</p>
+        </div>
+      )}
+      {emd && (
+        <div className="why-item stack-sm">
+          <div className="row-between">EMD {formatINRShort(emd.emd_inr)}</div>
+          <p className="muted">{emd.exempt === true ? 'You are likely exempt as an MSE.' : emd.exempt === false ? 'You will need to pay this.' : 'Check the tender for MSE exemption.'}</p>
+        </div>
+      )}
+      <p className="small faint span-all">
+        <span className="estimate-tag">Free estimate</span> {q.basis} This uses the portal summary, not the full NIT or your papers.
+        The verified check reads every clause of the full tender against your company papers.
+      </p>
+    </div>
+  );
+}

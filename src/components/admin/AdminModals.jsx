@@ -56,7 +56,7 @@ export function AdminModals({
             <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 16 }}>
               Organization: <strong>{creditModalTenant.name}</strong>
               <br />
-              Current Balance: <strong>{creditModalTenant.credit_balance} Credits</strong>
+              Current balance: <strong>{creditModalTenant.credit_balance} credits</strong>
             </p>
 
             <form onSubmit={handleGrantCredits} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -85,12 +85,13 @@ export function AdminModals({
 
               <div>
                 <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
-                  Operational Reason (Audited) *
+                  Reason (at least 10 characters; shown on the customer's credit history) *
                 </label>
                 <textarea
                   value={creditReason}
                   onChange={(e) => setCreditReason(e.target.value)}
                   required
+                  minLength={10}
                   rows={2}
                   style={{
                     width: '100%',
@@ -115,11 +116,11 @@ export function AdminModals({
                 </button>
                 <button
                   type="submit"
-                  disabled={creditSubmitting || creditDelta === 0}
+                  disabled={creditSubmitting || creditDelta === 0 || (creditReason || '').trim().length < 10}
                   className="btn btn-primary"
                   style={{ minWidth: 120 }}
                 >
-                  {creditSubmitting ? 'Applying...' : 'Apply Delta'}
+                  {creditSubmitting ? 'Applying...' : 'Apply'}
                 </button>
               </div>
             </form>
@@ -188,7 +189,7 @@ export function AdminModals({
                 <div>
                   <div style={{ color: 'var(--text-tertiary)', marginBottom: 2 }}>Credit Balance</div>
                   <div style={{ fontWeight: 700, color: '#10b981', fontFamily: 'var(--font-mono)' }}>
-                    {selectedTenantDossier.tenant?.credit_balance} Cr
+                    {selectedTenantDossier.tenant?.credit_balance} credits
                   </div>
                 </div>
                 <div>
@@ -203,6 +204,24 @@ export function AdminModals({
                 </div>
               </div>
 
+              {/* Users */}
+              <div>
+                <h4 style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>
+                  Users ({selectedTenantDossier.users?.length || 0})
+                </h4>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                  {(selectedTenantDossier.users || []).map((u) => (
+                    <div key={u.id} style={{ padding: '6px 10px', background: 'var(--bg-elevated)', borderRadius: 6 }}>
+                      <span style={{ fontWeight: 600 }}>{u.is_anonymous ? 'Guest' : u.email || u.display_name || u.id}</span>
+                      <span style={{ color: 'var(--text-tertiary)' }}>
+                        {' '}· {u.role}
+                        {!u.is_anonymous && (u.email_verified ? ' · verified' : ' · not verified')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               {/* Company Vault Facts */}
               <div>
                 <h4 style={{ fontSize: 13, fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -212,8 +231,8 @@ export function AdminModals({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 11.5 }}>
                   {(selectedTenantDossier.vault_facts || []).map((fact) => (
                     <div key={fact.id} style={{ padding: '6px 10px', background: 'var(--bg-elevated)', borderRadius: 6 }}>
-                      <span style={{ color: 'var(--text-tertiary)' }}>{fact.fact_key}: </span>
-                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{fact.raw_value}</span>
+                      <span style={{ color: 'var(--text-tertiary)' }}>{fact.key}: </span>
+                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{fact.value}</span>
                     </div>
                   ))}
                 </div>
@@ -241,7 +260,7 @@ export function AdminModals({
                     >
                       <div>
                         <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{tender.title}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{tender.authority || 'Tender Authority'}</div>
+                        {tender.ref_no && <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{tender.ref_no}</div>}
                       </div>
                       <span style={{ padding: '2px 8px', borderRadius: 999, background: 'var(--bg-surface)', fontSize: 11, fontWeight: 600 }}>
                         {tender.status}
@@ -255,10 +274,10 @@ export function AdminModals({
               <div>
                 <h4 style={{ fontSize: 13, fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Activity size={14} color="#10b981" />
-                  <span>Recent Credit Runs & Purchases ({selectedTenantDossier.credit_ledger?.length || 0})</span>
+                  <span>Recent credit history ({selectedTenantDossier.ledger?.length || 0})</span>
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 180, overflowY: 'auto' }}>
-                  {(selectedTenantDossier.credit_ledger || []).map((entry) => (
+                  {(selectedTenantDossier.ledger || []).map((entry) => (
                     <div
                       key={entry.id}
                       style={{
@@ -272,9 +291,12 @@ export function AdminModals({
                         fontFamily: 'var(--font-mono)',
                       }}
                     >
-                      <span>{entry.operation_type}</span>
-                      <span style={{ color: entry.credits_delta >= 0 ? '#10b981' : '#ef4444', fontWeight: 700 }}>
-                        {entry.credits_delta >= 0 ? `+${entry.credits_delta}` : entry.credits_delta} Cr
+                      <span title={entry.key || ''}>
+                        {entry.operation_type}
+                        {entry.reason && <span style={{ color: 'var(--text-tertiary)' }}> · {entry.reason}</span>}
+                      </span>
+                      <span style={{ color: entry.delta >= 0 ? '#10b981' : '#ef4444', fontWeight: 700 }}>
+                        {entry.delta >= 0 ? `+${entry.delta}` : entry.delta} credits
                       </span>
                     </div>
                   ))}

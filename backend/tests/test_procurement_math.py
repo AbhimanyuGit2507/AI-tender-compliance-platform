@@ -59,12 +59,16 @@ class TestSimilarWork:
         assert result.passes is False
 
     def test_inflation_adjustment(self):
-        """Old project gets inflated by 10%/year compound"""
-        # ₹7 Cr project from 2020, evaluated in 2024 (4 years): 7 * 1.1^4 = ~10.24 Cr
-        # Threshold for 1x80 of ₹12 Cr = ₹9.6 Cr — should pass after inflation
+        """Old project escalated at 7% SIMPLE per year (not 10% compound)."""
+        # ₹7 Cr completed FY 2019-20 (31-Mar-2020), evaluated end-2024 (4.75 years): 7 * (1 + 0.07 * 4.75) = ~9.33 Cr
         projects = [Project("Old Road", 7_00_00_000, 2020)]
-        result = check_similar_work(projects, 12_00_00_000, evaluation_year=2024)
-        assert result.passes is True
+        assert check_similar_work(projects, 11_00_00_000, evaluation_year=2024).passes is True   # 1x80 = 8.8 Cr
+        # 1x80 of ₹12 Cr = ₹9.6 Cr: passed under the old 10% compound (~10.2 Cr), fails under 7% simple
+        assert check_similar_work(projects, 12_00_00_000, evaluation_year=2024).passes is False
+
+    def test_work_outside_seven_year_window_excluded(self):
+        projects = [Project("Ancient Road", 50_00_00_000, 2010)]
+        assert check_similar_work(projects, 10_00_00_000, evaluation_year=2024).passes is False
 
 
 # ── Bid Capacity Tests ────────────────────────────────────────────────
@@ -145,10 +149,26 @@ class TestTurnoverAverage:
 # ── MSME Exemption Tests ──────────────────────────────────────────────
 
 class TestMSMEExemption:
-    def test_msme_exemption_works(self):
-        result = check_msme_exemption("works", is_msme=True, is_startup=False, emd_amount_inr=100_000)
+    def test_msme_exemption_goods_small(self):
+        result = check_msme_exemption("goods", is_msme=True, is_startup=False, emd_amount_inr=100_000,
+                                      msme_category="small")
         assert result["emd_exempt"] is True
         assert result["emd_amount_inr"] == 0
+        assert not any("Performance Security" in r for r in result["relaxations"])
+
+    def test_medium_enterprise_never_exempt(self):
+        result = check_msme_exemption("goods", is_msme=True, is_startup=False, emd_amount_inr=100_000,
+                                      msme_category="medium")
+        assert result["emd_exempt"] is False
+
+    def test_msme_works_exempt_only_when_nit_grants(self):
+        from app.services.compliance_rules import Relaxation
+        silent = check_msme_exemption("works", is_msme=True, is_startup=False, emd_amount_inr=100_000,
+                                      msme_category="micro")
+        granted = check_msme_exemption("works", is_msme=True, is_startup=False, emd_amount_inr=100_000,
+                                       msme_category="micro", nit_relaxation=Relaxation("mse_emd", "yes"))
+        assert silent["emd_exempt"] is False and silent["mse_outcome"] == "not_stated"
+        assert granted["emd_exempt"] is True
 
     def test_startup_exempt_for_goods(self):
         result = check_msme_exemption("goods", is_msme=False, is_startup=True, emd_amount_inr=50_000)
@@ -246,6 +266,20 @@ class TestBankGuaranteeCompliance:
         assert res.is_civil_works_trap is True
         assert res.passes is False
         assert "MSME_WORKS_EXEMPTION_TRAP" in res.verdict
+
+    def test_works_msme_no_trap_when_nit_grants_exemption(self):
+        from app.services.compliance_rules import Relaxation
+        from app.services.procurement_math import check_bank_guarantee_and_emd
+        res = check_bank_guarantee_and_emd(tender_category="works", emd_amount_inr=1_000_000, bid_validity_days=120,
+                                           bg_validity_days=180, is_msme=True, msme_category="small",
+                                           nit_relaxation=Relaxation("mse_emd", "yes"))
+        assert res.is_civil_works_trap is False and res.msme_exemption_valid is True
+
+    def test_goods_medium_enterprise_not_valid_waiver(self):
+        from app.services.procurement_math import check_bank_guarantee_and_emd
+        res = check_bank_guarantee_and_emd(tender_category="goods", emd_amount_inr=100_000, bid_validity_days=120,
+                                           bg_validity_days=180, is_msme=True, msme_category="medium")
+        assert res.msme_exemption_valid is False
 
 
 # ── Commercial Leak Audit Tests ────────────────────────────────────────

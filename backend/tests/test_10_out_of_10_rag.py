@@ -48,17 +48,22 @@ async def test_cross_encoder_reranker_precision():
 
 
 @pytest.mark.asyncio
-async def test_circuit_breaker_stub_fallback():
-    """Verify that if all keys are unconfigured, LLMRouter returns a clean stub without throwing unhandled exceptions."""
-    router = get_llm_router()
-    resp = await router.complete(
-        tier=LLMTier.FAST_TEXT,
-        messages=[{"role": "user", "content": "Test prompt"}],
-        operation_type="test",
-    )
-    assert resp is not None
-    assert resp.tier == LLMTier.FAST_TEXT
-    assert "BidKaro AI Stub" in resp.content or "LLM STUB" in resp.content or resp.input_tokens >= 0
+async def test_no_providers_fails_loudly_without_network(monkeypatch):
+    """With no provider configured the router raises LLMUnavailableError (never a fabricated stub)
+    and never reaches a real API."""
+    from app.core.config import Settings
+    from app.services import llm_router as lr
+
+    offline = Settings(_env_file=None, groq_api_key="", gemini_api_key="", openrouter_api_key="",
+                       ollama_base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(lr, "get_settings", lambda: offline)
+    router = lr.LLMRouter()
+    with pytest.raises(lr.LLMUnavailableError):
+        await router.complete(
+            tier=LLMTier.FAST_TEXT,
+            messages=[{"role": "user", "content": "Test prompt"}],
+            operation_type="test",
+        )
 
 
 def test_procurement_query_rewriting():

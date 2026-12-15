@@ -23,9 +23,11 @@ export function AuthProvider({ children }) {
         setUser(null);
       }
     } catch (err) {
-      console.warn('Session verification note:', err.message);
-      api.clearAuth();
-      setUser(null);
+      // Only a rejected session signs the user out; network errors and 5xx keep the session.
+      if (err?.status === 401) {
+        api.clearAuth();
+        setUser(null);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -52,8 +54,8 @@ export function AuthProvider({ children }) {
     return { tokenData: data, user: me };
   };
 
-  const register = async ({ companyName, name, email, password, gstin, marketingOptIn = true }) => {
-    const data = await api.register(companyName, name, email, password, gstin, marketingOptIn);
+  const register = async ({ companyName, name, email, password, gstin, marketingOptIn = false, tenderAlertsOptIn = true }) => {
+    const data = await api.register(companyName, name, email, password, gstin, marketingOptIn, tenderAlertsOptIn);
     const me = await api.getMe();
     setUser(me);
     return { tokenData: data, user: me };
@@ -63,15 +65,15 @@ export function AuthProvider({ children }) {
     return await api.sendOtp(email);
   };
 
-  const verifyOtp = async (email, otp, companyName, marketingOptIn = true) => {
-    const data = await api.verifyOtp(email, otp, companyName, marketingOptIn);
+  const verifyOtp = async (email, otp, companyName, marketingOptIn = false, tenderAlertsOptIn = true) => {
+    const data = await api.verifyOtp(email, otp, companyName, marketingOptIn, tenderAlertsOptIn);
     const me = await api.getMe();
     setUser(me);
     return { tokenData: data, user: me };
   };
 
-  const loginWithGoogle = async (credential, companyName, marketingOptIn = true) => {
-    const data = await api.loginWithGoogle(credential, companyName, marketingOptIn);
+  const loginWithGoogle = async (credential, companyName, marketingOptIn = false, tenderAlertsOptIn = true) => {
+    const data = await api.loginWithGoogle(credential, companyName, marketingOptIn, tenderAlertsOptIn);
     const me = await api.getMe();
     setUser(me);
     return { tokenData: data, user: me };
@@ -80,6 +82,12 @@ export function AuthProvider({ children }) {
   const logout = () => {
     api.logout();
     setUser(null);
+    try {
+      Object.keys(localStorage)
+        .filter((k) => k.startsWith('bidkaro_') && k !== 'bidkaro_theme')
+        .forEach((k) => localStorage.removeItem(k));
+      sessionStorage.clear();
+    } catch (_) {}
   };
 
   const forgotPassword = async (email) => {

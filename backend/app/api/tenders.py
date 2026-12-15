@@ -3,32 +3,208 @@ BidKaro — Upload & Tender Management Router
 POST /api/tenders/upload     — Upload tender document(s)
 GET  /api/tenders            — List tenant's tenders
 GET  /api/tenders/{id}       — Get single tender with summary
+PATCH /api/tenders/{id}      — Update bid pipeline stage / notes / title / outcome
 DELETE /api/tenders/{id}     — Delete tender
 GET  /api/tenders/{id}/status — Poll ingestion status via SSE
 """
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
-from typing import Annotated
+from datetime import datetime, timedelta
+from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
+from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user, get_optional_user
+from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tender, TenderDocument, TenderRequirement
+from app.schemas.schemas import coerce_evidence
+from app.services import credits as credits_svc
+from app.services import jobs as jobs_svc
 from app.services.storage import get_storage_backend, make_storage_key
-from app.workers.tasks_ingestion import ingest_document_task
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/tenders", tags=["tenders"])
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".zip"}
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls"}
 MAX_UPLOAD_SIZE_MB = 50
+BID_STAGES = ("new", "reviewing", "preparing", "submitted", "won", "lost", "dropped")
+STALE_PROCESSING_MINUTES = 15
+STALE_PROCESSING_MSG = "Processing was interrupted. Re-upload the document."
+
+# Summary keys written by the eligibility evaluation; hidden until "eligibility" is paid.
+ELIGIBILITY_SUMMARY_KEYS = ("eligibility_verdict", "disqualification_reasons", "credit_guard_active",
+                            "profile_completeness_pct")
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt else None
+
+
+def _tender_item(t: Tender, requirements_count: int, unlocked: list[str]) -> dict[str, Any]:
+    """
+    Shape shared by GET /api/tenders items, GET /api/tenders/{id} and PATCH /api/tenders/{id}.
+    Until "eligibility" is paid, verdict fields are removed from the summary and readiness_score is null.
+    """
+    from app.services.ingestion import normalize_tender_value_to_inr
+    eligibility_paid = "eligibility" in unlocked
+    summary = t.summary_jsonb
+    if summary and not eligibility_paid:
+        summary = {k: v for k, v in summary.items() if k not in ELIGIBILITY_SUMMARY_KEYS}
+    return {
+        "id": str(t.id),
+        "title": t.title,
+        "authority": t.authority,
+        "reference_no": t.reference_no,
+        "closing_at": _iso(t.closing_at),
+        "estimated_value_inr": normalize_tender_value_to_inr(t.estimated_value_inr),  # stored in rupees; never rescaled
+        "emd_inr": float(t.emd_inr) if t.emd_inr is not None else None,
+        "pbg_percent": float(t.pbg_percent) if t.pbg_percent else None,
+        "contract_period_years": float(t.contract_period_years) if t.contract_period_years else None,
+        "evaluation_type": t.evaluation_type,
+        "readiness_score": t.readiness_score if eligibility_paid else None,
+        "status": t.status,
+        "summary": summary,
+        "requirements_count": requirements_count,
+        "created_at": _iso(t.created_at),
+        "bid_stage": t.bid_stage or "new",
+        "bid_stage_updated_at": _iso(t.bid_stage_updated_at),
+        "submitted_at": _iso(t.submitted_at),
+        "notes": t.notes,
+        "outcome": t.outcome_jsonb,
+        "unlocked_stages": unlocked,
+    }
+
+
+async def _owned_tender(db: AsyncSession, tender_id: uuid.UUID, user: CurrentUser) -> Tender:
+    res = await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))
+    tender = res.scalar_one_or_none()
+    if not tender:
+        raise HTTPException(status_code=404, detail="Tender not found")
+    return tender
+
+
+async def _read_and_validate(files: list[UploadFile]) -> list[tuple[UploadFile, bytes, str]]:
+    """Read every file and validate extension + size before anything is charged or stored."""
+    from pathlib import Path
+
+    if not files:
+        raise HTTPException(status_code=400, detail="No files uploaded")
+    payloads: list[tuple[UploadFile, bytes, str]] = []
+    for file in files:
+        ext = Path(file.filename or "").suffix.lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File type '{ext}' not supported. Allowed: {sorted(ALLOWED_EXTENSIONS)}",
+            )
+        content = await file.read()
+        if len(content) > MAX_UPLOAD_SIZE_MB * 1024 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File '{file.filename}' exceeds {MAX_UPLOAD_SIZE_MB}MB limit.",
+            )
+        payloads.append((file, content, ext))
+    return payloads
+
+
+def _categorise(filename: str, ext: str) -> str:
+    """Document category from filename heuristics."""
+    fname_lower = (filename or "").lower()
+    if "corrigendum" in fname_lower or "addendum" in fname_lower:
+        return "corrigendum"
+    if "boq" in fname_lower or "bill" in fname_lower:
+        return "boq"
+    if "nit" in fname_lower:
+        return "nit"
+    if ext in (".xlsx", ".xls"):
+        return "boq"
+    return "tender"
+
+
+async def _store_documents(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    tender_id: uuid.UUID,
+    payloads: list[tuple[UploadFile, bytes, str]],
+    forced_category: str | None = None,
+) -> list[dict[str, Any]]:
+    """Store files and add TenderDocument rows (caller commits)."""
+    storage = get_storage_backend()
+    out = []
+    for file, content, ext in payloads:
+        category = forced_category or _categorise(file.filename or "", ext)
+        storage_key = make_storage_key(tenant_id, tender_id, file.filename or "document")
+        await storage.put(storage_key, content, file.content_type or "application/octet-stream")
+        doc = TenderDocument(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            tender_id=tender_id,
+            filename=file.filename or "document",
+            doc_category=category,
+            storage_key=storage_key,
+            is_corrigendum=category == "corrigendum",
+            processing_status="queued",
+        )
+        db.add(doc)
+        out.append({
+            "doc_id": str(doc.id),
+            "filename": file.filename,
+            "category": category,
+            "storage_key": storage_key,
+            "is_corrigendum": category == "corrigendum",
+            "size_mb": round(len(content) / (1024 * 1024), 2),
+        })
+    return out
+
+
+async def _dispatch_ingestion(
+    db: AsyncSession, tenant_id: uuid.UUID, tender_id: uuid.UUID, docs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """
+    Queue ingestion for each stored document in the caller's transaction: a durable `ingest_document` job
+    (deduped per document), or a Celery task when USE_CELERY_WORKER=true and Redis answers.
+    The caller commits, then calls jobs_svc.wake().
+    """
+    from app.core.config import get_settings
+    from app.services.redis_events import is_redis_available
+
+    use_celery = get_settings().use_celery_worker and is_redis_available()
+    results = []
+    for item in docs:
+        kwargs = {
+            "tenant_id": str(tenant_id),
+            "tender_id": str(tender_id),
+            "doc_id": item["doc_id"],
+            "storage_key": item["storage_key"],
+            "filename": item["filename"] or "document",
+            "doc_category": item["category"],
+            "is_corrigendum": item["is_corrigendum"],
+        }
+        task_id = None
+        if use_celery:
+            try:
+                from app.workers.tasks_ingestion import ingest_document_task
+                task_id = ingest_document_task.apply_async(kwargs=kwargs).id
+            except Exception as celery_err:
+                logger.warning("celery_dispatch_failed_using_job_queue", error=str(celery_err))
+        if task_id is None:
+            task_id = str(await jobs_svc.enqueue(db, jobs_svc.KIND_INGEST_DOCUMENT, kwargs, dedupe_key=item["doc_id"]))
+        results.append({
+            "doc_id": item["doc_id"],
+            "filename": item["filename"],
+            "category": item["category"],
+            "task_id": task_id,
+            "size_mb": item.get("size_mb"),
+        })
+    return results
 
 
 @router.post("/upload", status_code=status.HTTP_202_ACCEPTED)
@@ -37,162 +213,71 @@ async def upload_tender(
     files: list[UploadFile] = File(...),
     tender_title: str = Form(default="Untitled Tender"),
     db: AsyncSession = Depends(get_db),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(get_registered_user),
 ):
     """
-    Upload one or more tender files (PDF, DOCX, XLSX, ZIP).
-    Works for anonymous users (Stage 0) and authenticated users.
-    Returns immediately with task IDs; use SSE endpoint to poll progress.
+    Upload one or more files of ONE tender (PDF, DOCX, XLSX, XLS). Requires a registered user
+    (guests use /api/trial/*). Charges the "read" stage once for the whole upload before
+    ingestion starts (402 when short; refunded automatically if ingestion fails).
+    Returns immediately; poll GET /api/tenders/{id} or the SSE status endpoint for progress.
     """
-    from pathlib import Path
+    tenant_id = user.tenant_id
+    payloads = await _read_and_validate(files)
 
-    # ── Resolve tenant (anonymous or authenticated) ──────────────────
-    if user:
-        tenant_id = user.tenant_id
-        tenant_id_str = str(tenant_id)
-    else:
-        # Anonymous: use a session-scoped ephemeral tenant ID
-        # Real implementation: create anon tenant on demand
-        tenant_id = uuid.uuid4()
-        tenant_id_str = str(tenant_id)
-
-    # ── Create Tender record ─────────────────────────────────────────
     tender = Tender(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        title=tender_title,
+        title=(tender_title or "Untitled Tender")[:512],
         status="pending",
     )
     db.add(tender)
     await db.flush()
 
-    uploaded_docs = []
-    storage = get_storage_backend()
+    # Server-side metering: one "read" charge per uploaded tender (raises 402 and rolls back).
+    charge = await credits_svc.charge(db, tenant_id, user.user_id, "read", tender.id)
 
-    for file in files:
-        # Validate extension
-        ext = Path(file.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXTENSIONS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File type '{ext}' not supported. Allowed: {ALLOWED_EXTENSIONS}",
-            )
-
-        content = await file.read()
-        size_mb = len(content) / (1024 * 1024)
-        if size_mb > MAX_UPLOAD_SIZE_MB:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File '{file.filename}' exceeds {MAX_UPLOAD_SIZE_MB}MB limit.",
-            )
-
-        # Determine document category from filename heuristics
-        fname_lower = (file.filename or "").lower()
-        if "corrigendum" in fname_lower or "addendum" in fname_lower:
-            category = "corrigendum"
-            is_corrigendum = True
-        elif "boq" in fname_lower or "bill" in fname_lower:
-            category = "boq"
-            is_corrigendum = False
-        elif "nit" in fname_lower:
-            category = "nit"
-            is_corrigendum = False
-        elif ext in (".xlsx", ".xls"):
-            category = "boq"
-            is_corrigendum = False
-        else:
-            category = "tender"
-            is_corrigendum = False
-
-        # Store file
-        storage_key = make_storage_key(tenant_id, tender.id, file.filename or "document")
-        await storage.put(storage_key, content, file.content_type or "application/octet-stream")
-
-        # Create TenderDocument record
-        doc = TenderDocument(
-            id=uuid.uuid4(),
-            tenant_id=tenant_id,
-            tender_id=tender.id,
-            filename=file.filename or "document",
-            doc_category=category,
-            storage_key=storage_key,
-            is_corrigendum=is_corrigendum,
-            processing_status="queued",
-        )
-        db.add(doc)
-        uploaded_docs.append({
-            "doc": doc,
-            "doc_id": str(doc.id),
-            "filename": file.filename,
-            "category": category,
-            "storage_key": storage_key,
-            "is_corrigendum": is_corrigendum,
-            "size_mb": round(size_mb, 2),
-        })
-
-    # Commit Tender and TenderDocument records to database first
-    # This guarantees child ingestion sessions can immediately read and update the rows
+    stored = await _store_documents(db, tenant_id, tender.id, payloads)
+    # Documents, charge and jobs commit together: a crash after this point cannot lose the work.
+    results_docs = await _dispatch_ingestion(db, tenant_id, tender.id, stored)
     await db.commit()
-
-    from app.services.redis_events import is_redis_available
-    from app.services.ingestion import run_direct_ingestion
-
-    redis_up = is_redis_available()
-    results_docs = []
-
-    for item in uploaded_docs:
-        doc = item["doc"]
-        task_id = f"bg-{uuid.uuid4().hex[:12]}"
-        task_dispatched = False
-
-        if redis_up:
-            try:
-                task = ingest_document_task.apply_async(
-                    kwargs={
-                        "tenant_id": str(tenant_id),
-                        "tender_id": str(tender.id),
-                        "doc_id": item["doc_id"],
-                        "storage_key": item["storage_key"],
-                        "filename": item["filename"],
-                        "doc_category": item["category"],
-                        "is_corrigendum": item["is_corrigendum"],
-                    }
-                )
-                task_id = task.id
-                task_dispatched = True
-            except Exception as celery_err:
-                logger.warning("celery_dispatch_failed_using_background_tasks", error=str(celery_err))
-
-        if not task_dispatched:
-            logger.info("dispatching_direct_ingestion_task", tender_id=str(tender.id), doc_id=item["doc_id"])
-            asyncio.create_task(
-                run_direct_ingestion(
-                    tenant_id=str(tenant_id),
-                    tender_id=str(tender.id),
-                    doc_id=item["doc_id"],
-                    storage_key=item["storage_key"],
-                    filename=item["filename"] or "document",
-                    doc_category=item["category"],
-                    is_corrigendum=item["is_corrigendum"],
-                )
-            )
-
-        results_docs.append({
-            "doc_id": item["doc_id"],
-            "filename": item["filename"],
-            "category": item["category"],
-            "task_id": task_id,
-            "size_mb": item["size_mb"],
-        })
-
+    jobs_svc.wake()
     logger.info("upload_complete", tender_id=str(tender.id), docs=len(results_docs))
 
     return {
         "tender_id": str(tender.id),
-        "tenant_id": tenant_id_str,
+        "tenant_id": str(tenant_id),
         "documents": results_docs,
         "status": "processing",
+        "credits_charged": charge.cost,
+        "daily_pass_used": charge.daily_pass_used,
+        "available_credits": charge.balance,
         "message": f"Uploaded {len(results_docs)} document(s). Processing in background.",
+    }
+
+
+@router.post("/{tender_id}/documents", status_code=status.HTTP_202_ACCEPTED)
+async def attach_tender_documents(
+    tender_id: uuid.UUID,
+    files: list[UploadFile] = File(...),
+    category: Literal["boq", "corrigendum"] | None = Form(default=None),
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_registered_user),
+):
+    """
+    Attach more files (BOQ, corrigendum, ...) to an EXISTING tender and ingest only those.
+    No credits are charged: the tender's "read" stage is already paid. Corrigendum files also
+    run change detection, so GET /api/corrigendum/{tender_id} lists the changes once processed.
+    """
+    await _owned_tender(db, tender_id, user)
+    payloads = await _read_and_validate(files)
+    stored = await _store_documents(db, user.tenant_id, tender_id, payloads, forced_category=category)
+    results = await _dispatch_ingestion(db, user.tenant_id, tender_id, stored)
+    await db.commit()
+    jobs_svc.wake()
+    return {
+        "tender_id": str(tender_id),
+        "documents": [{"doc_id": d["doc_id"], "filename": d["filename"], "category": d["category"]} for d in results],
+        "status": "processing",
     }
 
 
@@ -201,9 +286,8 @@ async def list_tenders(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """List all tenders for the authenticated tenant with requirement counts and stale-job recovery."""
-    from datetime import datetime, timedelta
-    from app.services.ingestion import normalize_tender_value_to_inr, run_direct_ingestion
+    """List the tenant's tenders (latest 50) with requirement counts, bid stage and unlocked stages."""
+    from app.services.ingestion import fail_tender_and_refund
 
     result = await db.execute(
         select(Tender)
@@ -213,48 +297,21 @@ async def list_tenders(
     )
     tenders = result.scalars().all()
 
-    # Auto-recover or cleanly close stale "processing" tenders older than 3 minutes
-    stale_cutoff = datetime.utcnow() - timedelta(minutes=3)
-    storage = get_storage_backend()
-    dirty_recovery = False
-    for t in tenders:
-        if t.status in ("processing", "pending") and t.updated_at and t.updated_at < stale_cutoff:
-            docs_q = await db.execute(select(TenderDocument).where(TenderDocument.tender_id == t.id))
-            t_docs = docs_q.scalars().all()
-            requeued = False
-            for d in t_docs:
-                if d.storage_key:
-                    try:
-                        # Check if local file still exists (ephemeral Render disk may wipe on restart)
-                        raw = await storage.get(d.storage_key)
-                        if raw:
-                            asyncio.create_task(
-                                run_direct_ingestion(
-                                    tenant_id=str(user.tenant_id),
-                                    tender_id=str(t.id),
-                                    doc_id=str(d.id),
-                                    storage_key=d.storage_key,
-                                    filename=d.filename,
-                                    doc_category=d.doc_category,
-                                    is_corrigendum=d.is_corrigendum,
-                                )
-                            )
-                            requeued = True
-                    except Exception:
-                        pass
-            if not requeued:
-                t.status = "error"
-                t.summary_jsonb = {
-                    **(t.summary_jsonb or {}),
-                    "error": "Processing interrupted by server restart. Please re-upload the PDF document.",
-                }
-                for d in t_docs:
-                    if d.processing_status in ("queued", "processing"):
-                        d.processing_status = "error"
-                        d.processing_error = "Interrupted during server restart; please re-upload."
-                dirty_recovery = True
-    if dirty_recovery:
-        await db.commit()
+    # Stale recovery: never re-dispatch (that duplicated live jobs). Tenders stuck in pending/processing
+    # for > 15 min with no queued/running job left are marked errored and their "read" charge refunded.
+    # A tender whose job is waiting for a retry (or is still running) is not stale.
+    stale_cutoff = datetime.utcnow() - timedelta(minutes=STALE_PROCESSING_MINUTES)
+    stale = [t for t in tenders
+             if t.status in ("processing", "pending") and t.updated_at and t.updated_at < stale_cutoff]
+    if stale:
+        busy = await jobs_svc.has_pending_jobs(db, [t.id for t in stale])
+        stale = [t for t in stale if t.id not in busy]
+    for t in stale:
+        try:
+            await fail_tender_and_refund(user.tenant_id, t.id, STALE_PROCESSING_MSG, "stale_processing")
+            await db.refresh(t)
+        except Exception as exc:
+            logger.warning("stale_recovery_failed", tender_id=str(t.id), error=str(exc))
 
     # Get requirement counts per tender
     counts_res = await db.execute(
@@ -266,43 +323,69 @@ async def list_tenders(
         .group_by(TenderRequirement.tender_id)
     )
     req_counts = dict(counts_res.all())
+    unlocked = await credits_svc.unlocked_stages(db, user.tenant_id, [t.id for t in tenders])
 
-    return [
-        {
-            "id": str(t.id),
-            "title": t.title,
-            "authority": t.authority,
-            "reference_no": t.reference_no,
-            "closing_at": t.closing_at.isoformat() if t.closing_at else None,
-            "estimated_value_inr": normalize_tender_value_to_inr(float(t.estimated_value_inr)) if t.estimated_value_inr else None,
-            "emd_inr": float(t.emd_inr) if t.emd_inr is not None else None,
-            "pbg_percent": float(t.pbg_percent) if t.pbg_percent else None,
-            "contract_period_years": float(t.contract_period_years) if t.contract_period_years else None,
-            "evaluation_type": t.evaluation_type,
-            "readiness_score": t.readiness_score,
-            "status": t.status,
-            "summary": t.summary_jsonb,
-            "requirements_count": req_counts.get(t.id, 0),
-            "created_at": t.created_at.isoformat(),
-        }
-        for t in tenders
-    ]
+    return [_tender_item(t, req_counts.get(t.id, 0), unlocked.get(t.id, [])) for t in tenders]
+
+
+class TenderOutcome(BaseModel):
+    rank: str | None = Field(default=None, max_length=16)  # e.g. "L1", "L2", "T1"
+    our_quote_inr: float | None = Field(default=None, ge=0)
+    winning_quote_inr: float | None = Field(default=None, ge=0)
+    remarks: str | None = Field(default=None, max_length=2000)
+
+
+class TenderPatchRequest(BaseModel):
+    bid_stage: Literal["new", "reviewing", "preparing", "submitted", "won", "lost", "dropped"] | None = None
+    notes: str | None = Field(default=None, max_length=20000)
+    title: str | None = Field(default=None, min_length=1, max_length=512)
+    outcome: TenderOutcome | None = None
+
+
+@router.patch("/{tender_id}")
+async def update_tender(
+    tender_id: uuid.UUID,
+    body: TenderPatchRequest,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_registered_user),
+):
+    """Update the bid pipeline fields of a tender. Only fields present in the body are changed."""
+    tender = await _owned_tender(db, tender_id, user)
+    fields = body.model_fields_set
+    now = datetime.utcnow()
+
+    if "bid_stage" in fields and body.bid_stage is not None and body.bid_stage != tender.bid_stage:
+        tender.bid_stage = body.bid_stage
+        tender.bid_stage_updated_at = now
+        if body.bid_stage == "submitted" and tender.submitted_at is None:
+            tender.submitted_at = now
+        if body.bid_stage in ("lost", "dropped"):
+            from app.api.instruments import mark_emds_refund_due
+            await mark_emds_refund_due(db, user.tenant_id, tender.id)
+    if "notes" in fields:
+        tender.notes = body.notes
+    if "title" in fields and body.title:
+        tender.title = body.title.strip()[:512]
+    if "outcome" in fields:
+        tender.outcome_jsonb = body.outcome.model_dump(exclude_none=True) if body.outcome else None
+
+    await db.commit()
+    await db.refresh(tender)
+    req_count = (await db.execute(
+        select(func.count(TenderRequirement.id)).where(TenderRequirement.tender_id == tender.id)
+    )).scalar() or 0
+    unlocked = await credits_svc.unlocked_stages(db, user.tenant_id, [tender.id])
+    return _tender_item(tender, req_count, unlocked.get(tender.id, []))
 
 
 @router.get("/{tender_id}")
 async def get_tender(
     tender_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(get_current_user),
 ):
     """Get full tender details including requirements, generated documents, and compliance results."""
-    query = select(Tender).where(Tender.id == tender_id)
-    if user:
-        query = query.where(Tender.tenant_id == user.tenant_id)
-    result = await db.execute(query)
-    tender = result.scalar_one_or_none()
-    if not tender:
-        raise HTTPException(status_code=404, detail="Tender not found")
+    tender = await _owned_tender(db, tender_id, user)
 
     # Fetch documents with page count from parsed_artifacts
     docs_result = await db.execute(
@@ -322,42 +405,36 @@ async def get_tender(
     )
     reqs = reqs_result.scalars().all()
 
-    # Fetch generated documents
-    gendocs_result = await db.execute(
-        select(GeneratedDocument)
-        .where(GeneratedDocument.tender_id == tender_id)
-        .order_by(GeneratedDocument.created_at.desc())
-    )
-    gendocs = gendocs_result.scalars().all()
+    unlocked = await credits_svc.unlocked_stages(db, user.tenant_id, [tender.id])
+    paid = unlocked.get(tender.id, [])
 
-    # Fetch latest compliance results
-    comp_result = await db.execute(
-        select(ComplianceResult).where(ComplianceResult.tender_id == tender_id)
-    )
-    comp_records = comp_result.scalars().all()
+    # Paid-stage results are returned only when that stage is paid (empty lists otherwise).
+    gendocs = []
+    if "bid_file" in paid:
+        gendocs_result = await db.execute(
+            select(GeneratedDocument)
+            .where(GeneratedDocument.tender_id == tender_id)
+            .order_by(GeneratedDocument.created_at.desc())
+        )
+        gendocs = gendocs_result.scalars().all()
 
-    from app.services.ingestion import normalize_tender_value_to_inr
+    comp_records = []
+    if "eligibility" in paid:
+        comp_result = await db.execute(
+            select(ComplianceResult).where(ComplianceResult.tender_id == tender_id)
+        )
+        comp_records = comp_result.scalars().all()
     return {
-        "id": str(tender.id),
-        "title": tender.title,
-        "authority": tender.authority,
-        "reference_no": tender.reference_no,
-        "closing_at": tender.closing_at.isoformat() if tender.closing_at else None,
-        "estimated_value_inr": normalize_tender_value_to_inr(float(tender.estimated_value_inr)) if tender.estimated_value_inr else None,
-        "emd_inr": float(tender.emd_inr) if tender.emd_inr is not None else None,
-        "pbg_percent": float(tender.pbg_percent) if tender.pbg_percent else None,
-        "contract_period_years": float(tender.contract_period_years) if tender.contract_period_years else None,
-        "evaluation_type": tender.evaluation_type,
-        "readiness_score": tender.readiness_score,
+        **_tender_item(tender, len(reqs), unlocked.get(tender.id, [])),
+        "stage_billing": await credits_svc.stage_billing(db, user.tenant_id, tender.id),
         "page_count": total_pages,
-        "status": tender.status,
-        "summary": tender.summary_jsonb,
         "documents": [
             {
                 "id": str(d.id),
                 "filename": d.filename,
                 "category": d.doc_category,
                 "status": d.processing_status,
+                "processing_error": d.processing_error,
                 "is_corrigendum": d.is_corrigendum,
                 "page_count": page_count or 1,
                 "created_at": d.created_at.isoformat(),
@@ -373,6 +450,7 @@ async def get_tender(
                 "mandatory": r.is_mandatory,
                 "is_mandatory": r.is_mandatory,
                 "page_number": r.page_number,
+                "citation_status": r.citation_status,
                 "exact_snippet": r.exact_snippet,
                 "numeric_value": float(r.numeric_value) if r.numeric_value else None,
                 "unit": r.unit,
@@ -386,7 +464,7 @@ async def get_tender(
                 "doc_type": gd.doc_type,
                 "version_num": gd.version_num,
                 "sections": list(gd.sections_jsonb.keys()) if gd.sections_jsonb else [],
-                "docx_storage_key": gd.docx_storage_key,
+                "download_url": f"/api/generation/{tender_id}/download/{gd.id}",
                 "audit_findings": gd.audit_findings_jsonb or [],
                 "status": gd.status,
                 "created_at": gd.created_at.isoformat(),
@@ -401,6 +479,7 @@ async def get_tender(
                 "deterministic_pass": c.deterministic_pass,
                 "rationale": c.rationale,
                 "pre_bid_query_draft": c.pre_bid_query_draft,
+                "evidence": coerce_evidence(c.matched_fact_ids_jsonb),
             }
             for c in comp_records
         ],
@@ -414,9 +493,10 @@ async def get_tender_page_image(
     highlight_clause: str | None = None,
     highlight_text: str | None = None,
     db: AsyncSession = Depends(get_db),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(get_current_user),
 ):
     """
+    Requires the Authorization: Bearer header (no query-string tokens) and tenant ownership.
     Renders page_number (1-indexed) of the tender PDF at 150 DPI to PNG bytes.
     Optionally highlights cited clause text/numbers using PyMuPDF annotations.
     Returns 404 if the document or page is not available.
@@ -424,18 +504,23 @@ async def get_tender_page_image(
     if page_number < 1:
         raise HTTPException(status_code=400, detail="Page number must be >= 1")
 
-    # Find primary tender document
+    await _owned_tender(db, tender_id, user)
+
+    # Find primary tender document (PDF pages only)
     query = select(TenderDocument).where(
         TenderDocument.tender_id == tender_id,
+        TenderDocument.tenant_id == user.tenant_id,
         TenderDocument.doc_category.in_(["nit", "tender"]),
     ).order_by(TenderDocument.created_at.asc())
     res = await db.execute(query)
-    doc = res.scalar_one_or_none()
+    doc = res.scalars().first()
     if not doc:
         res2 = await db.execute(
-            select(TenderDocument).where(TenderDocument.tender_id == tender_id)
+            select(TenderDocument)
+            .where(TenderDocument.tender_id == tender_id, TenderDocument.tenant_id == user.tenant_id)
+            .order_by(TenderDocument.created_at.asc())
         )
-        doc = res2.scalar_one_or_none()
+        doc = res2.scalars().first()
         if not doc:
             raise HTTPException(status_code=404, detail="No tender document found")
 
@@ -486,7 +571,7 @@ async def get_tender_page_image(
             content=png_bytes,
             media_type="image/png",
             headers={
-                "Cache-Control": "private, max-age=300" if (highlight_clause or highlight_text) else "public, max-age=86400",
+                "Cache-Control": "private, no-store",
                 "Content-Disposition": f"inline; filename=page_{page_number}.png",
             },
         )
@@ -501,14 +586,20 @@ async def get_tender_page_image(
 async def tender_status_sse(
     tender_id: uuid.UUID,
     request: Request,
-    user: CurrentUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
 ):
     """
     Server-Sent Events stream for real-time ingestion progress.
+    Auth: Authorization: Bearer header only (tokens in URLs leak into logs/Referer); tenant ownership is verified.
+    Browsers should poll GET /api/tenders/{id} instead of using EventSource.
     Subscribes to Redis Pub/Sub channel tender_events:{tender_id}.
     Includes a 15-second keep-alive comment ping.
     """
     from app.services.redis_events import stream_tender_events
+
+    await _owned_tender(db, tender_id, user)
+    await db.close()  # do not hold a pooled connection for the life of the stream
 
     headers = {
         "Cache-Control": "no-cache",
@@ -526,11 +617,10 @@ async def tender_status_sse(
 async def process_tender(
     tender_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(get_registered_user),
 ):
     """
-    Trigger or retry background analysis for queued tender documents.
-    Runs direct ingestion in-process if Celery is not active.
+    Trigger or retry background analysis for the tender's documents (durable job queue).
     """
     res = await db.execute(
         select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
@@ -545,25 +635,30 @@ async def process_tender(
     docs = docs_res.scalars().all()
     triggered = []
 
-    from app.services.ingestion import run_direct_ingestion
+    # Re-analysis is a "read": free if this tender's read is still paid, charged again if it was refunded.
+    charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "read", tender_id)
+    tender.status = "pending"
+
+    # One job per document; a document whose job is still queued/running is not queued twice.
     for d in docs:
-        asyncio.create_task(
-            run_direct_ingestion(
-                tenant_id=str(user.tenant_id),
-                tender_id=str(tender_id),
-                doc_id=str(d.id),
-                storage_key=d.storage_key,
-                filename=d.filename,
-                doc_category=d.doc_category,
-                is_corrigendum=d.is_corrigendum,
-            )
-        )
+        await jobs_svc.enqueue(db, jobs_svc.KIND_INGEST_DOCUMENT, {
+            "tenant_id": str(user.tenant_id),
+            "tender_id": str(tender_id),
+            "doc_id": str(d.id),
+            "storage_key": d.storage_key,
+            "filename": d.filename,
+            "doc_category": d.doc_category,
+            "is_corrigendum": d.is_corrigendum,
+        }, dedupe_key=str(d.id))
         triggered.append(str(d.id))
+    await db.commit()
+    jobs_svc.wake()
 
     return {
         "ok": True,
         "tender_id": str(tender_id),
         "triggered_documents": triggered,
+        "credits_charged": charge.cost,
         "message": f"Triggered analysis for {len(triggered)} document(s).",
     }
 

@@ -1,0 +1,99 @@
+/* Billing screen (UX_SPEC §3.10). Builds on src/ui/ui.css. */
+
+.bl-balance {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s-4);
+  flex-wrap: wrap;
+}
+
+.bl-balance-num {
+  font-family: var(--font-display);
+  font-size: var(--t-3xl);
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--ink);
+}
+
+.bl-balance-side { align-items: flex-end; }
+
+.bl-packs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--s-4);
+}
+
+.bl-pack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  padding: var(--s-5);
+}
+
+.bl-pack-popular { border-color: var(--navy); border-top-width: 3px; }
+
+.bl-pack-name { font-size: var(--t-md); font-weight: 600; }
+
+.bl-price {
+  font-family: var(--font-display);
+  font-size: var(--t-2xl);
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.bl-pack-facts {
+  list-style: none;
+  margin: 0;
+  padding: var(--s-3) 0 0;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  font-size: var(--t-sm);
+  color: var(--ink-2);
+  flex: 1;
+}
+
+.bl-uses-note { border-top: 1px solid var(--rule); }
+
+.bl-plus { color: var(--pass); font-weight: 600; }
+
+.bl-inv-parties {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4);
+}
+
+.bl-inv-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s-3);
+  margin: 0;
+  padding: var(--s-3) 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.bl-inv-meta dt { font-size: var(--t-xs); color: var(--ink-3); }
+.bl-inv-meta dd { margin: 2px 0 0; font-size: var(--t-sm); font-weight: 500; }
+.bl-break { overflow-wrap: anywhere; }
+.bl-inv-total td { border-top: 2px solid var(--ink); }
+
+@media (max-width: 767px) {
+  .bl-balance-side { align-items: flex-start; }
+  .bl-inv-parties { grid-template-columns: minmax(0, 1fr); }
+  .bl-inv-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Print only the open invoice. */
+@media print {
+  body:has(.bl-invoice) > *:not(.overlay) { display: none !important; }
+  .overlay:has(.bl-invoice) { position: static; background: none; padding: 0; display: block; }
+  .dialog:has(.bl-invoice) { box-shadow: none; border: 0; max-width: none; max-height: none; width: 100%; overflow: visible; }
+  .dialog:has(.bl-invoice) .icon-btn,
+  .dialog:has(.bl-invoice) .dialog-foot { display: none; }
+}
+
+.bl-pager { padding: var(--s-3) var(--s-4); border-top: 1px solid var(--rule); }
+.bl-what { display: flex; flex-direction: column; gap: 2px; }

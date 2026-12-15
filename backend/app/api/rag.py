@@ -17,13 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
-from app.models import CreditLedgerEntry, Tenant
+from app.models import CreditLedgerEntry, Tender
+from app.services import credits as credits_svc
+from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
 from app.services.rag_hybrid import HybridRAGService
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/rag", tags=["rag"])
 
-COPILOT_QUERY_COST_CREDITS = 1
+COPILOT_QUERY_COST_CREDITS = credits_svc.PRODUCT_COSTS["question"]
 
 
 class QueryRequest(BaseModel):
@@ -41,24 +43,18 @@ async def rag_query(
 ):
     """
     Run a hybrid RAG query against the tender's knowledge base.
-    Deducts 1 Copilot credit from the tenant's wallet and records an immutable ledger entry.
+    Charges the "question" stage (1 credit) atomically before the LLM call; refunded if the AI fails.
     Returns the grounded answer + source citations.
     """
-    tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
-    tenant = tenant_res.scalar_one_or_none()
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
+    owned = await db.execute(
+        select(Tender.id).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
+    )
+    if owned.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Tender not found")
 
-    if (tenant.credit_balance or 0) < COPILOT_QUERY_COST_CREDITS:
-        raise HTTPException(
-            status_code=402,
-            detail={
-                "error": "insufficient_credits",
-                "message": "Insufficient credits for Copilot inquiry. Please top up your credits.",
-                "required_credits": COPILOT_QUERY_COST_CREDITS,
-                "available_credits": tenant.credit_balance or 0,
-            },
-        )
+    # Reserve the credit atomically BEFORE the LLM call (raises 402 when short).
+    charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "question", tender_id)
+    await db.commit()
 
     rag = HybridRAGService(db)
     try:
@@ -69,25 +65,25 @@ async def rag_query(
             top_k=body.top_k,
             include_superseded=body.include_superseded,
         )
+    except LLMUnavailableError:
+        await db.rollback()
+        await credits_svc.refund(db, user.tenant_id, tender_id, "question", "ai_unavailable", ledger_id=charge.ledger_id)
+        await db.commit()
+        raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL)
     except Exception as e:
         logger.error("rag_query_failed", error=str(e))
+        await db.rollback()
+        await credits_svc.refund(db, user.tenant_id, tender_id, "question", "rag_failed", ledger_id=charge.ledger_id)
+        await db.commit()
         raise HTTPException(status_code=500, detail="RAG query failed")
 
-    # Deduct credit and append to immutable audit ledger
-    tenant.credit_balance = max(0, (tenant.credit_balance or 0) - COPILOT_QUERY_COST_CREDITS)
-    ledger_entry = CreditLedgerEntry(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=tender_id,
-        operation_type="rag_query",
-        credits_delta=-COPILOT_QUERY_COST_CREDITS,
-        model_id=result.model_id,
-        cost_inr=result.cost_inr or 0.0,
-        latency_ms=result.latency_ms,
-    )
-    db.add(ledger_entry)
-    await db.commit()
-    await db.refresh(tenant)
+    # Attach AI-run metadata to the debit ledger row.
+    entry = await db.get(CreditLedgerEntry, charge.ledger_id)
+    if entry is not None:
+        entry.model_id = result.model_id
+        entry.cost_inr = result.cost_inr or 0.0
+        entry.latency_ms = result.latency_ms
+        await db.commit()
 
     def format_chunk_citation(c):
         content = c.content or ""
@@ -151,6 +147,6 @@ async def rag_query(
         "model_id": result.model_id,
         "cost_inr": round(result.cost_inr, 6),
         "latency_ms": result.latency_ms,
-        "credits_deducted": COPILOT_QUERY_COST_CREDITS,
-        "available_credits": tenant.credit_balance,
+        "credits_deducted": charge.cost,
+        "available_credits": charge.balance,
     }

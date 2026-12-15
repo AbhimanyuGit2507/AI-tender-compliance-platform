@@ -7,15 +7,18 @@ from __future__ import annotations
 
 import hashlib
 import io
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import redis.asyncio as aioredis
 import structlog
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel
 
 from app.core.config import get_settings
+from app.core.database import get_db
+from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/trial", tags=["trial"])
@@ -26,10 +29,8 @@ MAX_FILE_BYTES = 20 * 1024 * 1024  # 20 MB
 
 def _get_client_fingerprint(request: Request) -> str:
     """Derive a stable fingerprint from IP + User-Agent for light device isolation."""
-    forwarded = request.headers.get("x-forwarded-for", "")
-    ip = forwarded.split(",")[0].strip() if forwarded else (
-        request.client.host if request.client else "unknown"
-    )
+    from app.core.rate_limiter import get_client_ip
+    ip = get_client_ip(request)
     ua = request.headers.get("user-agent", "")[:120]
     raw = f"{ip}:{ua}"
     return hashlib.sha256(raw.encode()).hexdigest()[:40]
@@ -85,6 +86,9 @@ class TrialStatusResponse(BaseModel):
 class TrialAnalysisResponse(BaseModel):
     success: bool
     trial_id: str
+    # Guest carry-over: send BOTH to POST /api/auth/migrate after signup/login.
+    tender_id: str | None = None        # guest Tender UUID created for this analysis
+    anon_session_id: str | None = None  # secret binding the tender to this guest (treat like a token)
     filename: str
     summary: str
     key_requirements: list[str]
@@ -137,6 +141,7 @@ async def get_trial_status(request: Request):
 async def guest_analyze(
     request: Request,
     file: UploadFile = File(..., description="Tender PDF (max 20MB)"),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Public endpoint. Accepts a tender PDF and returns a quick AI analysis.
@@ -179,8 +184,13 @@ async def guest_analyze(
         )
 
     # ── 3. Quick extraction + AI analysis ────────────────────────────
+    from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
     try:
         result = await _run_quick_analysis(contents, file.filename or "tender.pdf", settings)
+    except LLMUnavailableError:
+        raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error("trial_analysis_failed", error=str(exc))
         raise HTTPException(
@@ -189,6 +199,7 @@ async def guest_analyze(
         )
 
     trial_id = uuid.uuid4().hex[:12]
+    tender_id, anon_session_id = await _save_guest_tender(db, contents, file.filename or "tender.pdf", result)
     logger.info(
         "trial_analysis_complete",
         trial_id=trial_id,
@@ -200,6 +211,8 @@ async def guest_analyze(
     return TrialAnalysisResponse(
         success=True,
         trial_id=trial_id,
+        tender_id=tender_id,
+        anon_session_id=anon_session_id,
         filename=file.filename or "tender.pdf",
         summary=result["summary"],
         key_requirements=result["key_requirements"],
@@ -213,6 +226,42 @@ async def guest_analyze(
             "BOQ analysis, document generation, and our AI procurement copilot."
         ),
     )
+
+
+async def _save_guest_tender(db: AsyncSession, pdf: bytes, filename: str, result: dict) -> tuple[str, str]:
+    """
+    Persist the guest's tender in a throw-away anonymous tenant so it can be carried over after signup.
+    Returns (tender_id, anon_session_id). The tender has status "trial" and its NIT queued but NOT
+    ingested; after migration, POST /api/tenders/{id}/process runs the full (metered) analysis.
+    """
+    from app.models import Tenant, Tender, TenderDocument, User
+    from app.services.storage import get_storage_backend, make_storage_key
+
+    anon_session_id = secrets.token_hex(24)
+    tenant = Tenant(id=uuid.uuid4(), name="Anonymous", plan_tier="free", credit_balance=0)
+    db.add(tenant)
+    await db.flush()
+    db.add(User(id=uuid.uuid4(), tenant_id=tenant.id, role="owner", is_anonymous=True,
+                anon_session_id=anon_session_id))
+    tender = Tender(
+        id=uuid.uuid4(), tenant_id=tenant.id, title=filename.rsplit(".", 1)[0][:512] or "Guest tender",
+        status="trial",
+        summary_jsonb={
+            "source": "guest_trial",
+            "summary": result["summary"],
+            "key_requirements": result["key_requirements"],
+            "key_risks": result["key_risks"],
+            "page_count": result["page_count"],
+        },
+    )
+    db.add(tender)
+    await db.flush()
+    storage_key = make_storage_key(tenant.id, tender.id, filename)
+    await get_storage_backend().put(storage_key, pdf, "application/pdf")
+    db.add(TenderDocument(tenant_id=tenant.id, tender_id=tender.id, filename=filename[:512],
+                          doc_category="nit", storage_key=storage_key, processing_status="queued"))
+    await db.commit()
+    return str(tender.id), anon_session_id
 
 
 async def _run_quick_analysis(pdf_bytes: bytes, filename: str, settings) -> dict:
@@ -268,24 +317,17 @@ Return this exact JSON structure:
     except (json.JSONDecodeError, Exception):
         data = {}
 
-    # Extract with rock-solid defaults to ensure schema conformance
-    summary = str(data.get("summary") or "Tender document received and processed. Sign up for detailed analysis.")
-    key_requirements = data.get("key_requirements") if isinstance(data.get("key_requirements"), list) else [
-        "Valid GSTIN registration",
-        "Experience in similar domain",
-        "Adequate financial capacity",
-        "Technical qualification certificate",
-        "EMD submission required",
-    ]
-    key_risks = data.get("key_risks") if isinstance(data.get("key_risks"), list) else [
-        "Complex technical specifications",
-        "Short submission timeline",
-        "High EMD requirement",
-    ]
+    # Never invent an analysis: an unusable AI answer is reported as unavailable.
+    if not data.get("summary"):
+        from app.services.llm_router import LLMUnavailableError
+        raise LLMUnavailableError("tier1", "AI returned no usable analysis")
+    summary = str(data["summary"])
+    key_requirements = data.get("key_requirements") if isinstance(data.get("key_requirements"), list) else []
+    key_risks = data.get("key_risks") if isinstance(data.get("key_risks"), list) else []
     try:
-        score_val = int(data.get("compliance_score", 65))
+        score_val = max(0, min(100, int(data.get("compliance_score"))))
     except (ValueError, TypeError):
-        score_val = 65
+        score_val = 0
 
     readiness = str(data.get("readiness_label") or "Conditional")
     if readiness not in ("Strong", "Conditional", "Challenging"):

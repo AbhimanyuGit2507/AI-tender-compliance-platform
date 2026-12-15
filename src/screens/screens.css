@@ -1,0 +1,141 @@
+/* Shared styles for Today, Find tenders, My tenders. */
+
+/* Tender row (ledger line) */
+.t-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-2) var(--s-4);
+  padding: var(--s-4) var(--s-5);
+  color: inherit;
+  text-decoration: none;
+}
+
+a.t-row:hover { background: var(--paper-2); }
+a.t-row:hover .t-title { color: var(--navy); }
+
+.t-title {
+  font-weight: 600;
+  font-size: var(--t-md);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.t-meta { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); font-size: var(--t-sm); color: var(--ink-2); margin-top: var(--s-1); }
+.t-meta > span { display: inline-flex; align-items: center; gap: 5px; }
+.t-meta svg { width: 14px; height: 14px; color: var(--ink-3); }
+.t-side { display: flex; flex-direction: column; align-items: flex-end; gap: var(--s-2); text-align: right; }
+.t-money { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Today */
+.today-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+  gap: var(--s-6);
+  align-items: start;
+}
+
+.setup-list { list-style: none; margin: 0; padding: 0; }
+.setup-item { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3) var(--s-5); }
+.setup-item + .setup-item { border-top: 1px solid var(--rule); }
+.setup-check { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--rule-strong); display: grid; place-items: center; flex: none; }
+.setup-check svg { width: 13px; height: 13px; }
+.setup-item.done .setup-check { background: var(--pass); border-color: var(--pass); color: #fff; }
+.setup-item.done .setup-label { color: var(--ink-3); text-decoration: line-through; }
+
+.attention-item { display: flex; gap: var(--s-3); padding: var(--s-4) var(--s-5); align-items: flex-start; }
+.attention-item > svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+.attention-item.fail > svg { color: var(--fail); }
+.attention-item.warn > svg { color: var(--warn); }
+
+.balance { font-family: var(--font-display); font-stretch: 87.5%; font-size: var(--t-3xl); font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
+
+/* Find tenders */
+.filters { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.filters .select { width: auto; min-height: 36px; font-size: var(--t-sm); }
+.why { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--s-3); padding: 0 var(--s-5) var(--s-4); }
+.why-item { border: 1px solid var(--rule); border-radius: var(--r-sm); padding: var(--s-3); font-size: var(--t-sm); }
+.why-item .row-between { font-weight: 600; }
+
+/* My tenders board */
+.board {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(216px, 1fr);
+  gap: var(--s-4);
+  overflow-x: auto;
+  padding-bottom: var(--s-2);
+}
+
+.col { display: flex; flex-direction: column; gap: var(--s-2); min-width: 0; }
+
+.col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--s-2) var(--s-1);
+  border-bottom: 2px solid var(--rule-strong);
+  font-weight: 600;
+  font-size: var(--t-sm);
+}
+
+.col-head .faint { font-variant-numeric: tabular-nums; }
+.col-empty { font-size: var(--t-sm); color: var(--ink-3); padding: var(--s-3) var(--s-1); }
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  color: inherit;
+  text-decoration: none;
+}
+
+.card:hover { border-color: var(--navy); }
+.card .t-title { font-size: var(--t-sm); }
+.card-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); flex-wrap: wrap; }
+
+.view-toggle { display: inline-flex; border: 1px solid var(--rule-strong); border-radius: var(--r-sm); overflow: hidden; }
+.view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--s-3); min-height: 36px; font-size: var(--t-sm); color: var(--ink-2); background: var(--paper); }
+.view-toggle button[aria-pressed='true'] { background: var(--navy-wash); color: var(--navy); font-weight: 600; }
+.view-toggle svg { width: 16px; height: 16px; }
+
+@media (max-width: 1023px) {
+  .today-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 767px) {
+  .t-row { grid-template-columns: 1fr; padding: var(--s-3) var(--s-4); }
+  .t-side { flex-direction: row; align-items: center; justify-content: space-between; text-align: left; }
+  .attention-item, .setup-item { padding: var(--s-3) var(--s-4); }
+  .why { padding: 0 var(--s-4) var(--s-4); }
+}
+
+.label-h { font-family: var(--font-ui); font-size: var(--t-sm); font-weight: 600; color: var(--ink-2); }
+.t-row-single { grid-template-columns: 1fr; gap: var(--s-1); }
+.row-center { justify-content: center; }
+.why-inline { grid-column: 1 / -1; padding: 0; }
+.span-all { grid-column: 1 / -1; }
+.rot-180 { transform: rotate(180deg); }
+.link-btn svg { width: 14px; height: 14px; transition: transform 150ms var(--ease); }
+.page-wide { max-width: 1440px; }
+
+.record { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-3); }
+.record dt { font-size: var(--t-xs); color: var(--ink-3); }
+.record dd { margin: 2px 0 0; font-family: var(--font-display); font-size: var(--t-xl); font-weight: 650; font-variant-numeric: tabular-nums; }
+.record-wide dd { font-size: var(--t-2xl); }
+.text-warn { color: var(--warn); }
+.text-fail { color: var(--fail); }
+.saved-row { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.chip-count { margin-left: 6px; padding: 0 6px; border-radius: var(--r-pill); background: var(--saffron); color: #fff; font-size: 11px; font-weight: 700; }
+.saved-row .link-btn svg { width: 14px; height: 14px; }
+.manage-list { list-style: none; margin: 0; padding: 0; }
+.manage-list li { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2) 0; }
+.manage-list li + li { border-top: 1px solid var(--rule); }
+.block { display: block; }
+.table td.num, .table th.num { white-space: nowrap; }

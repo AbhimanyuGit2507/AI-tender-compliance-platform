@@ -6,13 +6,15 @@ pgvector, tsvector, and GIN indexes are declared here and created via Alembic.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
+    Date,
     DateTime,
     Enum,
     Float,
@@ -24,6 +26,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -63,6 +66,8 @@ class Tenant(Base):
     users: Mapped[list[User]] = relationship("User", back_populates="tenant")
     tenders: Mapped[list[Tender]] = relationship("Tender", back_populates="tenant")
 
+    __table_args__ = (CheckConstraint("credit_balance >= 0", name="ck_tenants_balance_nonneg"),)
+
 
 # ════════════════════════════════════════════════════════════════════
 # TABLE 2 — users
@@ -81,6 +86,8 @@ class User(Base):
         String(32), nullable=False, server_default="owner"
     )  # "owner" | "member" | "viewer"
     is_anonymous: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    # True only after OTP verification or a Google login with email_verified
+    email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     # OAuth Google Subject / ID
     google_id: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True, index=True)
     # anonymous session_id for pre-signup session migration
@@ -94,6 +101,8 @@ class User(Base):
     tender_alerts_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     newsletter_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     opt_in_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # JWT claim `tv` must equal this. Logout and password reset increment it (revokes every token).
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     tenant: Mapped[Tenant] = relationship("Tenant", back_populates="users")
@@ -148,6 +157,15 @@ class Tender(Base):
     )  # "pending" | "processing" | "ready" | "error"
     # Cached summary for the Tender Copilot Workspace top strip
     summary_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Bid pipeline (business stage, independent of processing `status`)
+    bid_stage: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="new"
+    )  # "new" | "reviewing" | "preparing" | "submitted" | "won" | "lost" | "dropped"
+    bid_stage_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # {"rank": "L1", "our_quote_inr": ..., "winning_quote_inr": ...}
+    outcome_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()
@@ -164,6 +182,7 @@ class Tender(Base):
     __table_args__ = (
         Index("ix_tenders_tenant", "tenant_id"),
         Index("ix_tenders_closing", "closing_at"),
+        Index("ix_tenders_tenant_stage", "tenant_id", "bid_stage"),
     )
 
 
@@ -230,6 +249,8 @@ class TenderRequirement(Base):
     source_doc_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     clause_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Deterministic snippet-on-page check (services/citations.py): verified | relocated | unverified; NULL = legacy
+    citation_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Outgoing cross-references extracted during chunking
     cross_refs_jsonb: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     is_superseded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
@@ -495,7 +516,10 @@ class CreditLedgerEntry(Base):
     __tablename__ = "credit_ledger_and_ai_runs"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # FK is NOT VALID in production (0005): enforced for new rows, legacy orphans reported by reconciliation.
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT", name="fk_ledger_tenant"), nullable=False
+    )
     tender_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     operation_type: Mapped[str] = mapped_column(
         String(64), nullable=False
@@ -512,12 +536,30 @@ class CreditLedgerEntry(Base):
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Credit expiration date (null for consumed debits, timestamp for grants)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    # Why the row exists (admin adjustments, refunds, repairs) and who made it (admin user), 0005.
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     __table_args__ = (
         Index("ix_ledger_tenant", "tenant_id"),
         Index("ix_ledger_created", "created_at"),
+        Index("ix_ledger_tenant_tender", "tenant_id", "tender_id"),
     )
+
+
+class LedgerReconciliationRun(Base):
+    """One nightly wallet-vs-ledger check (0005). details_jsonb: [{tenant_id, balance, ledger_sum, diff}]."""
+    __tablename__ = "ledger_reconciliation_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid,
+                                          server_default=func.gen_random_uuid())
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tenants_checked: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    mismatches: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    orphan_rows: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    details_jsonb: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -565,12 +607,16 @@ class EmailLog(Base):
     )  # "sent" | "delivered" | "failed" | "dev_fallback"
     brevo_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What the email is about (e.g. a Razorpay order id for a receipt); unique per template when set (0005).
+    related_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     __table_args__ = (
         Index("ix_email_recipient", "recipient_email"),
         Index("ix_email_template", "template_type"),
         Index("ix_email_created", "created_at"),
+        Index("uq_email_logs_receipt_order", "template_type", "related_id", unique=True,
+              postgresql_where=text("related_id IS NOT NULL")),
     )
 
 
@@ -698,3 +744,140 @@ class PaymentOrder(Base):
 
 
 
+# ════════════════════════════════════════════════════════════════════
+# TABLE 22 — jobs (durable background job queue; see app/services/jobs.py)
+# ════════════════════════════════════════════════════════════════════
+
+class Job(Base):
+    __tablename__ = "jobs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="queued"
+    )  # "queued" | "running" | "done" | "failed"
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="3")
+    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Idempotency: one in-flight job per (kind, dedupe_key); NULL keys never collide.
+    dedupe_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("kind", "dedupe_key", name="uq_jobs_kind_dedupe"),
+        Index("ix_jobs_status_run_after", "status", "run_after"),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 23 — saved_searches (Find-page filters + daily email digest)
+# ════════════════════════════════════════════════════════════════════
+
+class SavedSearch(Base):
+    __tablename__ = "saved_searches"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    # Find-page keys: q, state, category, closing, value, fit, sort (all strings)
+    filters: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    email_digest: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true", default=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # IRNs already sent in a digest (last 500)
+    seen_irns: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]", default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), default=_now, onupdate=_now
+    )
+
+    __table_args__ = (
+        Index("ix_saved_searches_tenant", "tenant_id"),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 24 — instruments (EMD / bank guarantee ledger)
+# ════════════════════════════════════════════════════════════════════
+
+INSTRUMENT_KINDS = ("emd", "bg", "pbg", "bsd")
+INSTRUMENT_MODES = ("online", "dd", "bg", "fdr", "exempt")
+INSTRUMENT_STATUSES = ("active", "refund_due", "refunded", "forfeited", "released")
+
+
+class Instrument(Base):
+    __tablename__ = "instruments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    tender_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenders.id", ondelete="SET NULL"), nullable=True
+    )
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    mode: Mapped[str] = mapped_column(String(8), nullable=False)
+    amount_inr: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False)
+    reference_no: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    bank: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    issued_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    expires_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="active", default="active")
+    # When `status` last changed (drives the "follow up the refund" reminder).
+    status_changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), default=_now, onupdate=_now
+    )
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('emd','bg','pbg','bsd')", name="ck_instruments_kind"),
+        CheckConstraint("mode IN ('online','dd','bg','fdr','exempt')", name="ck_instruments_mode"),
+        CheckConstraint("status IN ('active','refund_due','refunded','forfeited','released')",
+                        name="ck_instruments_status"),
+        CheckConstraint("amount_inr >= 0", name="ck_instruments_amount"),
+        Index("ix_instruments_tenant_status", "tenant_id", "status"),
+        Index("ix_instruments_tender", "tender_id"),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 25 — notifications (in-app reminders; user_id NULL = whole tenant)
+# ════════════════════════════════════════════════════════════════════
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    link: Mapped[str] = mapped_column(String(255), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Set once the reminder email went out; rows still NULL are retried on the next run (0005).
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "dedupe_key", name="uq_notifications_tenant_dedupe"),
+        Index("ix_notifications_tenant_created", "tenant_id", "created_at"),
+    )

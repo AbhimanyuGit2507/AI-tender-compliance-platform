@@ -5,8 +5,10 @@ Never import this at module level outside app startup; always use get_settings()
 """
 from functools import lru_cache
 from typing import Literal
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_DEV_SECRET_KEY = "bidkaro-dev-secret-key-32-chars-long-minimum!"
 
 
 class Settings(BaseSettings):
@@ -19,7 +21,7 @@ class Settings(BaseSettings):
 
     # ── Application ───────────────────────────────────────────────────
     app_env: Literal["development", "staging", "production"] = "development"
-    app_secret_key: str = Field(default="bidkaro-dev-secret-key-32-chars-long-minimum!", min_length=32)
+    app_secret_key: str = Field(default=DEFAULT_DEV_SECRET_KEY, min_length=32)
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     app_debug: bool = False
@@ -38,6 +40,30 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend: str = "redis://localhost:6379/1"
+    # Send ingestion to Celery only when a worker is actually deployed. Redis being reachable is not enough:
+    # without a worker, jobs would sit in the queue forever.
+    use_celery_worker: bool = False
+
+    # ── Durable job queue (Postgres `jobs` table, in-process workers) ─
+    # Concurrent worker loops started in the FastAPI lifespan. 0 disables the in-process workers.
+    job_worker_concurrency: int = 2
+    job_poll_interval_seconds: float = 2.0
+    # Retry delay = job_backoff_base_seconds * 2 ** (attempt - 1)
+    job_backoff_base_seconds: float = 30.0
+    # Daily scheduler (runs inside the job workers): "HH:MM" India time. Each day's run is one job with a
+    # dated dedupe key, so several instances never double-send. SCHEDULER_ENABLED=false turns it off.
+    scheduler_enabled: bool = True
+    digest_hour_ist: str = "07:30"
+    reminder_hour_ist: str = "08:00"
+    # Base URL used in email links (saved-search digest, reminders).
+    public_app_url: str = "https://bidbharo.com"
+
+    # ── Feature gates & cost caps ─────────────────────────────────────
+    # Experimental AI routes (/api/advanced/*: swarm review, Monte Carlo price-to-win, mock committee,
+    # voice briefing, precedence graph) answer 410 feature_unavailable unless this is true.
+    enable_experimental_ai: bool = False
+    # Company-document reads (free) allowed per tenant per IST day.
+    company_doc_reads_per_day: int = 30
 
     # ── Object Storage ────────────────────────────────────────────────
     storage_backend: Literal["local", "r2", "s3"] = "local"
@@ -49,7 +75,7 @@ class Settings(BaseSettings):
     r2_public_url: str = ""
 
     # ── LLM Architecture Mode (Option A: Unified OpenRouter Hub) ─────
-    llm_provider: Literal["openrouter", "multi_direct", "ollama"] = "openrouter"
+    llm_provider: Literal["openrouter", "multi_direct", "ollama"] = "multi_direct"
 
     # ── OpenRouter Unified Provider (Tiers 1, 2 & 3 via 1 wallet) ────
     openrouter_api_key: str = ""
@@ -64,14 +90,18 @@ class Settings(BaseSettings):
     openrouter_model_audit: str = "openai/o3-mini"
 
     # ── Direct Multi-Provider Keys (Option B / Fallbacks) ────────────
-    model_fast_text: str = "llama-3.1-8b-instant"
+    model_fast_text: str = "openai/gpt-oss-120b"  # Groq self-serve; see app/core/retired_models.py
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
+    # Groq model tried when the primary Groq model is rejected (HTTP 400/404).
+    model_fallback_groq: str = "qwen/qwen3.8-27b"
 
-    model_multimodal_ocr: str = "gemini-2.0-flash"
+    model_multimodal_ocr: str = "gemini-3.5-flash-lite"
     gemini_api_key: str = ""
+    # Direct-Gemini model used when every reasoning provider before it failed.
+    model_fallback_gemini: str = "gemini-3.5-flash-lite"
 
-    model_reasoning: str = "llama-3.3-70b-versatile"
+    model_reasoning: str = "openai/gpt-oss-120b"
     model_reasoning_provider: Literal["groq", "gemini", "openrouter", "ollama"] = "openrouter"
 
     # ── Local / Free LLM Options (Ollama) ───────────────────────────
@@ -97,8 +127,26 @@ class Settings(BaseSettings):
     cost_tier3_input_inr: float = 11.62  # DeepSeek-V3 671B (~$0.14/1M)
     cost_tier3_output_inr: float = 23.24 # DeepSeek-V3 671B (~$0.28/1M)
 
+    @model_validator(mode="after")
+    def _require_brevo_key_in_production(self) -> "Settings":
+        if self.app_env == "production" and not self.email_enabled:
+            raise ValueError("BREVO_API_KEY is required in production")
+        return self
+
+    @model_validator(mode="after")
+    def _refuse_retired_models_in_production(self) -> "Settings":
+        from app.core.retired_models import RETIRED_MODELS
+
+        if self.app_env == "production":
+            for name in ("model_fast_text", "model_reasoning", "model_multimodal_ocr",
+                         "model_fallback_groq", "model_fallback_gemini"):
+                if getattr(self, name) in RETIRED_MODELS:
+                    raise ValueError(f"{name.upper()}={getattr(self, name)!r} is a retired model id")
+        return self
+
     # ── Credit System ─────────────────────────────────────────────────
     free_trial_credits: int = 25
+    reconcile_hour_ist: str = "02:30"  # nightly wallet-vs-ledger check (HH:MM, IST), see services/ledger_reconcile.py
     credits_per_tender: int = 100
     anon_max_cost_inr: float = 0.15
 
@@ -108,6 +156,12 @@ class Settings(BaseSettings):
     razorpay_webhook_secret: str = ""
     allow_demo_checkout: bool = False
 
+    # ── Live Tender Listings Feed (India Tenders Register API) ───────
+    itr_api_key: str = ""
+    itr_base_url: str = "https://indiatendersregister.com/api/v1"
+    itr_cache_ttl_seconds: int = 600
+    itr_max_import_docs: int = 6
+
     # ── Google OAuth2 SSO ─────────────────────────────────────────────
     google_client_id: str = ""
     google_client_secret: str = ""
@@ -115,18 +169,21 @@ class Settings(BaseSettings):
     # ── Rate Limiting & Usage Shield ──────────────────────────────────
     rate_limit_per_minute: int = 120
     auth_rate_limit_per_minute: int = 20
+    # Number of reverse proxies in front of the app that append to X-Forwarded-For (Render: 1)
+    trusted_proxy_hops: int = 1
     trial_rate_limit_per_day: int = 1
 
     # ── Email Service (Brevo / Sendinblue Transactional & Opt-In) ─────
     brevo_api_key: str = ""
-    brevo_sender_email: str = "noreply@bidkaro.com"
-    brevo_sender_name: str = "BidKaro Procurement AI"
+    brevo_sender_email: str = "alerts@mail.bidbharo.com"
+    brevo_sender_name: str = "BidBharo"
+    brevo_reply_to: str = "support@bidbharo.com"
     brevo_list_id: int | None = None
     frontend_url: str = "http://localhost:5173"
     otp_expire_seconds: int = 300  # 5 minutes
 
     # ── Admin Authorization ───────────────────────────────────────────
-    admin_emails: str = "biddingplatformai@gmail.com,admin@bidkaro.com,director@shivalikinfra.in,director@larsen-infra.in"
+    admin_emails: str = ""
 
     # ── CORS ──────────────────────────────────────────────────────────
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
@@ -143,6 +200,16 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
+
+    @property
+    def email_enabled(self) -> bool:
+        return bool((self.brevo_api_key or "").strip())
+
+    @model_validator(mode="after")
+    def _refuse_default_secret_in_production(self) -> "Settings":
+        if self.app_env == "production" and self.app_secret_key == DEFAULT_DEV_SECRET_KEY:
+            raise ValueError("APP_SECRET_KEY must be set to a non-default value when APP_ENV=production")
+        return self
 
 
 @lru_cache

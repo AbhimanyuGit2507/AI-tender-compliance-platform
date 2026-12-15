@@ -10,14 +10,15 @@ import uuid
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user, require_admin_user
+from app.core.security import CurrentUser, get_current_user
 from app.models import (
     CompanyFact,
     CreditLedgerEntry,
@@ -26,9 +27,11 @@ from app.models import (
     Tenant,
     User,
 )
-from app.schemas.schemas import CreditBalanceResponse, PlanTier
+from app.schemas.schemas import CreditBalanceResponse, LedgerPage, PlanTier
+from app.services import credits as credits_svc
 from app.services.audit_service import log_audit_event
-from app.services.email_service import get_email_service
+from app.services.credits import STAGE_CREDIT_COSTS  # noqa: F401  (re-export for legacy imports)
+from app.services.email.receipts import send_receipt_once
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/plans", tags=["plans"])
@@ -49,6 +52,9 @@ _PLAN_ALIAS_MAP: dict[str, str] = {
 }
 
 
+VALIDITY_COPY = "Credits valid for 12 months"
+CREDIT_VALIDITY_DAYS = 365
+
 PLANS: list[PlanTier] = [
     PlanTier(
         tier_id="single_pack",
@@ -59,14 +65,10 @@ PLANS: list[PlanTier] = [
         badge="Starter Pass",
         effective_per_tender=199,
         is_popular=False,
-        validity_days=90,
+        validity_days=CREDIT_VALIDITY_DAYS,
         features=[
-            "1 Complete Tender Lifecycle (100 Credits)",
-            "Full 10-State Compliance Matrix",
-            "BOQ Line Item Extraction & Excel Export",
-            "Corrigendum Diff & Supersession Checker",
-            "Standard Undertakings .DOCX Generation",
-            "Pre-Bid Clarification Request Table",
+            "100 credits: read, eligibility check and bid file for one tender",
+            VALIDITY_COPY,
         ],
     ),
     PlanTier(
@@ -78,14 +80,10 @@ PLANS: list[PlanTier] = [
         badge="Most Popular",
         effective_per_tender=100,
         is_popular=True,
-        validity_days=90,
+        validity_days=CREDIT_VALIDITY_DAYS,
         features=[
-            "5 Complete Tender Lifecycles (500 Credits · ~₹100/tender)",
-            "All Single Tender Pass Features",
-            "Automated Technical Methodology Writer",
-            "Two-Layer Pre-Submission Audit",
-            "Full Historical Corrigendum Tracking",
-            "Email & Priority Chat Support",
+            "500 credits: about 5 tenders end to end (~₹100/tender)",
+            VALIDITY_COPY,
         ],
     ),
     PlanTier(
@@ -97,22 +95,13 @@ PLANS: list[PlanTier] = [
         badge="Best Value",
         effective_per_tender=67,
         is_popular=False,
-        validity_days=90,
+        validity_days=CREDIT_VALIDITY_DAYS,
         features=[
-            "15 Complete Tender Lifecycles (1,500 Credits · ~₹67/tender)",
-            "All Active Bidder Features",
-            "Unlimited Pre-Bid Query Auto-Drafting",
-            "Custom Technical & HSE Plan Compiler",
-            "Multi-User Team Workspaces",
-            "Dedicated Account Manager",
+            "1,500 credits: about 15 tenders end to end (~₹67/tender)",
+            VALIDITY_COPY,
         ],
     ),
 ]
-
-
-def _normalize_pack_credits(raw_credits: int) -> int:
-    c = int(raw_credits or 0)
-    return c if c >= 100 else c * 100
 
 
 @router.get("", response_model=list[PlanTier])
@@ -127,7 +116,7 @@ async def list_plans(db: AsyncSession = Depends(get_db)):
     if db_plans:
         out: list[PlanTier] = []
         for p in db_plans:
-            norm_credits = _normalize_pack_credits(p.credits)
+            norm_credits = int(p.credits)
             t_count = max(1, norm_credits // 100)
             out.append(
                 PlanTier(
@@ -139,7 +128,7 @@ async def list_plans(db: AsyncSession = Depends(get_db)):
                     badge=p.badge,
                     effective_per_tender=int(round(p.price_inr / t_count)),
                     is_popular=bool(p.is_popular),
-                    validity_days=90,
+                    validity_days=CREDIT_VALIDITY_DAYS,
                     features=p.features or [],
                 )
             )
@@ -170,329 +159,58 @@ async def get_credit_balance(
         plan_tier=tenant.plan_tier,
         available_credits=tenant.credit_balance,
         total_ai_spend_inr=round(float(total_spend), 4),
+        costs=dict(credits_svc.PRODUCT_COSTS),
+        daily_free_available=await credits_svc.daily_free_available(db, user.tenant_id),
+        company_doc_reads_used=await credits_svc.company_doc_reads_used(db, user.tenant_id),
+        company_doc_reads_limit=get_settings().company_doc_reads_per_day,
     )
 
 
-class TopUpRequest(BaseModel):
-    credits: int
-    plan_tier: str | None = None
-    amount_inr: float | None = None
-    description: str | None = None
-    target_tenant_id: uuid.UUID | None = None
-
-
-@router.post("/top-up")
-async def top_up_credits(
-    body: TopUpRequest,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    admin_user: CurrentUser = Depends(require_admin_user),
-):
-    """
-    Admin-only credit adjustment endpoint.
-    Regular contractors must purchase packs via /razorpay/create-order + /razorpay/verify-payment.
-    """
-    if body.credits <= 0 or body.credits > 100000:
-        raise HTTPException(status_code=400, detail="Credits must be between 1 and 100,000")
-
-    target_tid = body.target_tenant_id or admin_user.tenant_id
-    tenant_res = await db.execute(select(Tenant).where(Tenant.id == target_tid).with_for_update())
-    tenant = tenant_res.scalar_one_or_none()
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
-
-    tenant.credit_balance = (tenant.credit_balance or 0) + body.credits
-    if body.plan_tier:
-        tenant.plan_tier = body.plan_tier
-
-    expiry_date = datetime.utcnow() + timedelta(days=90)
-
-    ledger_entry = CreditLedgerEntry(
-        id=uuid.uuid4(),
-        tenant_id=target_tid,
-        operation_type="admin_topup",
-        credits_delta=body.credits,
-        cost_inr=body.amount_inr or 0.0,
-        expires_at=expiry_date,
-    )
-    db.add(ledger_entry)
-
-    await log_audit_event(
-        action="credits.admin_top_up",
-        tenant_id=target_tid,
-        user_id=admin_user.user_id,
-        resource_type="credit_ledger",
-        resource_id=str(ledger_entry.id),
-        details={
-            "credits_added": body.credits,
-            "new_balance": tenant.credit_balance,
-            "plan_tier": tenant.plan_tier,
-            "amount_inr": body.amount_inr,
-            "description": body.description or "Admin adjustment",
-            "expires_at": expiry_date.isoformat(),
-        },
-        request=request,
-        db=db,
-    )
-
-    await db.commit()
-    await db.refresh(tenant)
-
-    return {
-        "status": "success",
-        "tenant_id": tenant.id,
-        "new_balance": tenant.credit_balance,
-        "plan_tier": tenant.plan_tier,
-        "expires_at": expiry_date.isoformat(),
-    }
-
-
-STAGE_CREDIT_COSTS: dict[str, int] = {
-    "stage1_screening": 15,
-    "stage2_eligibility": 25,
-    "stage3_compile": 60,
-    "rag_query": 1,
-    "audit_review": 5,
-    "boq_export": 5,
-}
-
-_ONE_TIME_TENDER_STAGES = {"stage1_screening", "stage2_eligibility", "stage3_compile"}
-
-
-class ConsumeCreditsRequest(BaseModel):
-    stage: str
-    tender_id: str | None = None
-    use_daily_pass: bool = False
-
-
-@router.post("/consume")
-async def consume_credits(
-    body: ConsumeCreditsRequest,
-    request: Request,
+@router.get("/credits/ledger", response_model=LedgerPage)
+async def get_credit_ledger(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """
-    Authoritative server-side credit debit for Stage 1/2/3 unlocks & AI actions.
-    Supports daily free Stage 1 screening pass verification and per-tender idempotency.
-    """
-    stage_key = body.stage.strip().lower()
-    if stage_key not in STAGE_CREDIT_COSTS:
-        raise HTTPException(status_code=400, detail=f"Unknown billable stage: {body.stage}")
-
-    base_cost = STAGE_CREDIT_COSTS[stage_key]
-    parsed_tender_uuid: uuid.UUID | None = None
-    if body.tender_id:
-        try:
-            parsed_tender_uuid = uuid.UUID(str(body.tender_id))
-        except (ValueError, TypeError):
-            parsed_tender_uuid = None
-
-    idem_key: str | None = None
-    if body.tender_id and stage_key in _ONE_TIME_TENDER_STAGES:
-        idem_key = f"debit:{user.tenant_id}:{body.tender_id}:{stage_key}"
-        existing_res = await db.execute(
-            select(CreditLedgerEntry).where(CreditLedgerEntry.idempotency_key == idem_key)
-        )
-        if existing_res.scalar_one_or_none():
-            t_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
-            t = t_res.scalar_one_or_none()
-            return {
-                "status": "already_unlocked",
-                "stage": stage_key,
-                "cost": 0,
-                "new_balance": t.credit_balance if t else 0,
-                "idempotent": True,
-                "daily_pass_used": False,
-            }
-
-    tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id).with_for_update())
-    tenant = tenant_res.scalar_one_or_none()
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
-
-    today_str = datetime.utcnow().strftime("%Y-%m-%d")
-    daily_pass_applied = False
-    if stage_key == "stage1_screening" and body.use_daily_pass:
-        daily_key = f"daily-free:{user.tenant_id}:{today_str}"
-        daily_res = await db.execute(
-            select(CreditLedgerEntry).where(CreditLedgerEntry.idempotency_key == daily_key)
-        )
-        if not daily_res.scalar_one_or_none():
-            daily_pass_applied = True
-            cost = 0
-            ledger = CreditLedgerEntry(
-                id=uuid.uuid4(),
-                tenant_id=user.tenant_id,
-                tender_id=parsed_tender_uuid,
-                operation_type="daily_free_screening",
-                credits_delta=0,
-                idempotency_key=daily_key,
-            )
-            db.add(ledger)
-            await db.commit()
-            return {
-                "status": "unlocked_daily_pass",
-                "stage": stage_key,
-                "cost": 0,
-                "new_balance": tenant.credit_balance,
-                "idempotent": False,
-                "daily_pass_used": True,
-            }
-        cost = base_cost
-    else:
-        cost = base_cost
-
-    if (tenant.credit_balance or 0) < cost:
-        raise HTTPException(
-            status_code=402,
-            detail=f"Insufficient credits ({tenant.credit_balance or 0} available, {cost} required for {stage_key}). Please recharge your workspace wallet.",
-        )
-
-    tenant.credit_balance = (tenant.credit_balance or 0) - cost
-    ledger = CreditLedgerEntry(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=parsed_tender_uuid,
-        operation_type=stage_key,
-        credits_delta=-cost,
-        idempotency_key=idem_key,
-    )
-    db.add(ledger)
-
-    await log_audit_event(
-        action="credits.stage_consumed",
-        tenant_id=user.tenant_id,
-        user_id=user.user_id,
-        resource_type="credit_ledger",
-        resource_id=str(ledger.id),
-        details={
-            "stage": stage_key,
-            "tender_id": body.tender_id,
-            "cost": cost,
-            "new_balance": tenant.credit_balance,
-        },
-        request=request,
-        db=db,
-    )
-
-    await db.commit()
-    await db.refresh(tenant)
-
-    return {
-        "status": "debited",
-        "stage": stage_key,
-        "cost": cost,
-        "new_balance": tenant.credit_balance,
-        "idempotent": False,
-        "daily_pass_used": daily_pass_applied,
-    }
+    """Paginated credit history, newest first, with the balance after each row."""
+    return await credits_svc.ledger_page(db, user.tenant_id, page, page_size)
 
 
-@router.post("/trigger-expiry-check")
-async def trigger_credit_expiry_check(
-    db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
-    """
-    Scan for expiring credit grants (expiring within next 7 days) and dispatch
-    courtesy warning emails to the tenant owner via Brevo.
-    """
-    now = datetime.utcnow()
-    seven_days = now + timedelta(days=7)
-
-    # Check entries for this tenant expiring soon
-    res = await db.execute(
-        select(CreditLedgerEntry).where(
-            CreditLedgerEntry.tenant_id == user.tenant_id,
-            CreditLedgerEntry.credits_delta > 0,
-            CreditLedgerEntry.expires_at != None,  # noqa
-            CreditLedgerEntry.expires_at <= seven_days,
-            CreditLedgerEntry.expires_at > now,
-        )
-    )
-    expiring_entries = res.scalars().all()
-
-    tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
-    tenant = tenant_res.scalar_one_or_none()
-
-    user_res = await db.execute(select(User).where(User.id == user.user_id))
-    u = user_res.scalar_one_or_none()
-
-    alerts_sent = 0
-    email_svc = get_email_service()
-
-    if expiring_entries and tenant and u and u.email:
-        total_expiring = sum(e.credits_delta for e in expiring_entries)
-        earliest_expiry = min(e.expires_at for e in expiring_entries if e.expires_at)
-        formatted_date = earliest_expiry.strftime("%d %B %Y")
-
-        await email_svc.send_credit_expiry_email(
-            to_email=u.email,
-            company_name=tenant.name,
-            expiring_credits=total_expiring,
-            expiry_date_str=formatted_date,
-            tenant_id=tenant.id,
-        )
-        alerts_sent += 1
-
-    return {
-        "status": "completed",
-        "tenant_id": str(user.tenant_id),
-        "expiring_entries_found": len(expiring_entries),
-        "alerts_dispatched": alerts_sent,
-    }
+@router.post("/top-up", status_code=410)
+async def top_up_credits():
+    """Retired: admin credit changes go through POST /api/admin/tenants/{id}/credits (credits.admin_adjust)."""
+    raise HTTPException(status_code=410, detail={"code": "use_admin_credits"})
 
 
-@router.post("/check-low-balance")
-async def check_low_balance_alert(
-    threshold: int = 10,
-    db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
-    """
-    If tenant credit balance is below threshold, dispatch low credit warning email.
-    """
-    tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
-    tenant = tenant_res.scalar_one_or_none()
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
+@router.post("/consume", status_code=410)
+async def consume_credits():
+    """Removed: billable stages are charged server-side by the endpoints themselves (credits.charge)."""
+    raise HTTPException(status_code=410, detail={"code": "endpoint_removed"})
 
-    user_res = await db.execute(select(User).where(User.id == user.user_id))
-    u = user_res.scalar_one_or_none()
 
-    if (tenant.credit_balance or 0) <= threshold and u and u.email:
-        email_svc = get_email_service()
-        res = await email_svc.send_low_credit_warning(
-            to_email=u.email,
-            company_name=tenant.name,
-            current_credits=tenant.credit_balance or 0,
-            threshold=threshold,
-            tenant_id=tenant.id,
-        )
-        return {"alert_sent": True, "balance": tenant.credit_balance, "result": res}
-
-    return {"alert_sent": False, "balance": tenant.credit_balance, "message": "Balance sufficient"}
+# Low-credit and credit-expiry emails are lifecycle flows (PLAN-4 Phase B), never user-triggered routes.
 
 
 # ── Razorpay Payment Gateway Endpoints ─────────────────────────────────────
 
 PACK_CONFIG: dict[str, dict] = {
-    "single": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": 90},
-    "single_pack": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": 90},
-    "topup_100": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": 90},
-    "active": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": 90},
-    "growth": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": 90},
-    "growth_pack": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": 90},
-    "topup_500": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": 90},
-    "pro": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": 90},
-    "enterprise": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": 90},
-    "pro_contractor": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": 90},
-    "topup_1500": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": 90},
+    "single": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": CREDIT_VALIDITY_DAYS},
+    "single_pack": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": CREDIT_VALIDITY_DAYS},
+    "topup_100": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": CREDIT_VALIDITY_DAYS},
+    "active": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": CREDIT_VALIDITY_DAYS},
+    "growth": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": CREDIT_VALIDITY_DAYS},
+    "growth_pack": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": CREDIT_VALIDITY_DAYS},
+    "topup_500": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": CREDIT_VALIDITY_DAYS},
+    "pro": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": CREDIT_VALIDITY_DAYS},
+    "enterprise": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": CREDIT_VALIDITY_DAYS},
+    "pro_contractor": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": CREDIT_VALIDITY_DAYS},
+    "topup_1500": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": CREDIT_VALIDITY_DAYS},
 }
 
 
 async def _resolve_plan_pack(db: AsyncSession, raw_plan_id: str) -> dict | None:
+    """DB packs are authoritative; the code PACK_CONFIG is used only when the DB has no active pack."""
     clean_id = (raw_plan_id or "").strip().lower()
     canonical_id = _PLAN_ALIAS_MAP.get(clean_id, clean_id)
     for candidate in (clean_id, canonical_id):
@@ -507,10 +225,21 @@ async def _resolve_plan_pack(db: AsyncSession, raw_plan_id: str) -> dict | None:
                 "title": db_plan.name,
                 "plan_tier": db_plan.id,
                 "price_inr": float(db_plan.price_inr),
-                "credits": _normalize_pack_credits(db_plan.credits),
-                "validity_days": 90,
+                "credits": int(db_plan.credits),
+                "validity_days": CREDIT_VALIDITY_DAYS,
             }
+    active_db_packs = (await db.execute(
+        select(func.count()).select_from(SubscriptionPlan).where(SubscriptionPlan.is_active == True)  # noqa: E712
+    )).scalar_one()
+    if active_db_packs:
+        return None
     return PACK_CONFIG.get(clean_id) or PACK_CONFIG.get(canonical_id)
+
+
+def _demo_checkout_allowed() -> bool:
+    """Demo (fake) orders and their verification exist only on a development server that opts in."""
+    settings = get_settings()
+    return settings.app_env == "development" and bool(settings.allow_demo_checkout)
 
 
 async def _get_tenant_gstin(db: AsyncSession, tenant_id: uuid.UUID) -> str | None:
@@ -539,7 +268,7 @@ class RazorpayOrderResponse(BaseModel):
     is_test_mode: bool
     is_live_gateway: bool = False
     key_mode: str = "demo"
-    validity_days: int = 90
+    validity_days: int = 365
     prefill_name: str | None = None
     prefill_email: str | None = None
     company_name: str | None = None
@@ -560,11 +289,10 @@ async def get_razorpay_gateway_config():
     key_secret = settings.razorpay_key_secret.strip()
     webhook_secret = settings.razorpay_webhook_secret.strip()
     configured = bool(key_id and key_secret)
-    is_prod = settings.app_env.lower() == "production"
 
     if configured:
         mode = "test" if key_id.startswith("rzp_test_") else "live"
-    elif (not is_prod) or settings.allow_demo_checkout:
+    elif _demo_checkout_allowed():
         mode = "demo"
     else:
         mode = "unconfigured"
@@ -573,7 +301,7 @@ async def get_razorpay_gateway_config():
         "configured": configured,
         "mode": mode,
         "webhook_configured": bool(webhook_secret),
-        "demo_allowed": (not is_prod) or bool(settings.allow_demo_checkout),
+        "demo_allowed": _demo_checkout_allowed(),
         "checkout_flow": "modal_upi_first",
         "quick_methods": ["upi_qr", "upi_intent", "card", "netbanking", "wallet"],
     }
@@ -587,7 +315,7 @@ async def create_razorpay_order(
 ):
     """
     Create an authoritative Razorpay order bound to a persisted PaymentOrder row.
-    Fails closed in production when Razorpay keys are unconfigured unless allow_demo_checkout is enabled.
+    Fails closed when Razorpay keys are unconfigured, except on a development server with allow_demo_checkout.
     """
     settings = get_settings()
     pack = await _resolve_plan_pack(db, body.plan_id)
@@ -600,7 +328,6 @@ async def create_razorpay_order(
 
     key_id = settings.razorpay_key_id.strip()
     key_secret = settings.razorpay_key_secret.strip()
-    is_prod = settings.app_env.lower() == "production"
 
     if key_id and key_secret:
         try:
@@ -631,7 +358,7 @@ async def create_razorpay_order(
         except httpx.RequestError as exc:
             logger.error("razorpay_network_error", error=str(exc))
             raise HTTPException(status_code=502, detail="Could not reach Razorpay servers")
-    elif (not is_prod) or settings.allow_demo_checkout:
+    elif _demo_checkout_allowed():
         order_id = f"order_demo_{uuid.uuid4().hex[:14]}"
         key_id = "rzp_demo_bidkaro"
         is_demo_mode = True
@@ -661,7 +388,7 @@ async def create_razorpay_order(
         amount_paise=amount_paise,
         amount_inr=int(round(amount_inr)),
         credits_to_grant=int(pack["credits"]),
-        validity_days=int(pack.get("validity_days", 90)),
+        validity_days=int(pack.get("validity_days", CREDIT_VALIDITY_DAYS)),
         currency="INR",
         mode="demo" if is_demo_mode else "razorpay",
         status="created",
@@ -684,11 +411,19 @@ async def create_razorpay_order(
         is_test_mode=is_demo_mode,
         is_live_gateway=not is_demo_mode,
         key_mode=key_mode,
-        validity_days=int(pack.get("validity_days", 90)),
+        validity_days=int(pack.get("validity_days", CREDIT_VALIDITY_DAYS)),
         prefill_name=u.display_name if u else None,
         prefill_email=u.email if u else None,
         company_name=tenant.name if tenant else None,
     )
+
+
+def _verify_pending(order: PaymentOrder) -> JSONResponse:
+    return JSONResponse(status_code=202, content={
+        "status": "pending",
+        "order_id": order.order_id,
+        "message": "We could not confirm the payment with Razorpay yet. Credits are added as soon as it is confirmed.",
+    })
 
 
 @router.post("/razorpay/verify-payment")
@@ -703,7 +438,6 @@ async def verify_razorpay_payment(
     credit tenant wallet atomically, and dispatch tax invoice email via Brevo.
     """
     settings = get_settings()
-    is_prod = settings.app_env.lower() == "production"
 
     order_res = await db.execute(
         select(PaymentOrder)
@@ -723,6 +457,7 @@ async def verify_razorpay_payment(
         raise HTTPException(status_code=404, detail="Tenant not found")
 
     if order.status == "paid":
+        await send_receipt_once(db, order)  # no-op when the webhook already sent it
         return {
             "status": "success",
             "message": "Payment already processed",
@@ -772,6 +507,10 @@ async def verify_razorpay_payment(
                         f"https://api.razorpay.com/v1/payments/{body.razorpay_payment_id}",
                         auth=(key_id, key_secret),
                     )
+                    if pay_res.status_code != 200:
+                        logger.warning("razorpay_payment_fetch_failed", status=pay_res.status_code,
+                                       order_id=body.razorpay_order_id)
+                        return _verify_pending(order)
                     if pay_res.status_code == 200:
                         pay_data = pay_res.json()
                         payment_method = pay_data.get("method")
@@ -783,11 +522,13 @@ async def verify_razorpay_payment(
                             raise HTTPException(status_code=400, detail="Payment failed at Razorpay gateway")
                         if rzp_amount is not None and int(rzp_amount) < order.amount_paise:
                             raise HTTPException(status_code=400, detail="Captured payment amount mismatch")
-            except httpx.RequestError:
-                pass
+            except httpx.RequestError as exc:
+                # Never credit an unconfirmed payment: the webhook (or the next verify) settles it.
+                logger.warning("razorpay_payment_fetch_error", error=str(exc), order_id=body.razorpay_order_id)
+                return _verify_pending(order)
     else:
-        if is_prod and not settings.allow_demo_checkout:
-            raise HTTPException(status_code=403, detail="Demo checkout verification is disabled in production")
+        if not _demo_checkout_allowed():
+            raise HTTPException(status_code=403, detail="Demo checkout verification is disabled on this server")
 
     idempotency_key = f"rzp-{body.razorpay_payment_id}"
     existing_tx = await db.execute(
@@ -812,7 +553,7 @@ async def verify_razorpay_payment(
     now = datetime.utcnow()
     credits_to_add = int(order.credits_to_grant)
     amount_inr = float(order.amount_inr)
-    expiry_date = now + timedelta(days=int(order.validity_days or 90))
+    expiry_date = now + timedelta(days=int(order.validity_days or CREDIT_VALIDITY_DAYS))
     invoice_no = f"INV-{now.strftime('%Y%m')}-{uuid.uuid4().hex[:6].upper()}"
 
     tenant.credit_balance = (tenant.credit_balance or 0) + credits_to_add
@@ -859,24 +600,7 @@ async def verify_razorpay_payment(
     await db.commit()
     await db.refresh(tenant)
 
-    try:
-        user_res = await db.execute(select(User).where(User.id == user.user_id))
-        u = user_res.scalar_one_or_none()
-        if u and u.email:
-            email_svc = get_email_service()
-            await email_svc.send_payment_success_invoice(
-                to_email=u.email,
-                company_name=tenant.name,
-                plan_name=order.plan_name,
-                credits_added=credits_to_add,
-                amount_inr=amount_inr,
-                payment_id=body.razorpay_payment_id,
-                order_id=body.razorpay_order_id,
-                invoice_no=invoice_no,
-                tenant_id=tenant.id,
-            )
-    except Exception as exc:
-        logger.warning("payment_invoice_email_failed", error=str(exc))
+    await send_receipt_once(db, order)  # exactly once per order, shared with the webhook
 
     return {
         "status": "success",
@@ -920,25 +644,17 @@ async def get_tax_invoice_details(
     )
     order = order_res.scalar_one_or_none()
 
-    if order:
-        amount_inr = float(order.amount_inr)
-        plan_title = order.plan_name
-        credits_added = order.credits_to_grant
-        invoice_dt = order.paid_at or order.created_at
-        buyer_gstin = order.buyer_gstin or await _get_tenant_gstin(db, user.tenant_id)
-        payment_ref = order.payment_id
-        order_ref = order.order_id
-        payment_method = order.payment_method
-    else:
-        pack = PACK_CONFIG.get(tenant.plan_tier or "growth_pack", PACK_CONFIG["growth_pack"])
-        amount_inr = float(pack["price_inr"])
-        plan_title = pack["title"]
-        credits_added = int(pack["credits"])
-        invoice_dt = datetime.utcnow()
-        buyer_gstin = await _get_tenant_gstin(db, user.tenant_id)
-        payment_ref = None
-        order_ref = None
-        payment_method = None
+    if order is None:
+        raise HTTPException(status_code=404, detail={"code": "invoice_not_found"})
+
+    amount_inr = float(order.amount_inr)
+    plan_title = order.plan_name
+    credits_added = order.credits_to_grant
+    invoice_dt = order.paid_at or order.created_at
+    buyer_gstin = order.buyer_gstin or await _get_tenant_gstin(db, user.tenant_id)
+    payment_ref = order.payment_id
+    order_ref = order.order_id
+    payment_method = order.payment_method
 
     base_taxable = round(amount_inr / 1.18, 2)
     cgst = round((amount_inr - base_taxable) / 2, 2)
@@ -960,7 +676,7 @@ async def get_tax_invoice_details(
             "state_code": "07",
         },
         "buyer": {
-            "name": order.buyer_company if order and order.buyer_company else tenant.name,
+            "name": order.buyer_company or tenant.name,
             "email": u.email if u else "",
             "gstin": buyer_gstin or "Unregistered / Not Provided",
             "tenant_id": str(tenant.id),
@@ -989,27 +705,23 @@ async def razorpay_webhook(
 ):
     """
     Asynchronous server-to-server webhook from Razorpay for captured/failed payments.
-    Fails closed when webhook secret is configured with invalid signature or missing in production.
+    Always requires a valid signature (503 if the secret is unset). Credits only via an existing PaymentOrder.
     """
     settings = get_settings()
     webhook_secret = settings.razorpay_webhook_secret.strip()
-    is_prod = settings.app_env.lower() == "production"
 
+    # Always fail closed: an unsigned webhook could mint credits for anyone.
     if not webhook_secret:
-        if is_prod and not settings.allow_demo_checkout:
-            raise HTTPException(status_code=503, detail="Razorpay webhook secret is not configured")
+        raise HTTPException(status_code=503, detail="Razorpay webhook secret is not configured")
 
     body_bytes = await request.body()
-
-    if webhook_secret:
-        expected_sig = hmac.new(
-            webhook_secret.encode("utf-8"),
-            body_bytes,
-            hashlib.sha256,
-        ).hexdigest()
-
-        if not x_razorpay_signature or not hmac.compare_digest(expected_sig, x_razorpay_signature):
-            raise HTTPException(status_code=400, detail="Invalid webhook signature")
+    expected_sig = hmac.new(
+        webhook_secret.encode("utf-8"),
+        body_bytes,
+        hashlib.sha256,
+    ).hexdigest()
+    if not x_razorpay_signature or not hmac.compare_digest(expected_sig, x_razorpay_signature):
+        raise HTTPException(status_code=400, detail="Invalid webhook signature")
 
     import json
     try:
@@ -1018,7 +730,7 @@ async def razorpay_webhook(
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
     event = payload.get("event")
-    logger.info("razorpay_webhook_event_received", event=event)
+    logger.info("razorpay_webhook_event_received", rzp_event=event)
 
     payment_entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
     rzp_order_id = payment_entity.get("order_id")
@@ -1044,37 +756,28 @@ async def razorpay_webhook(
             if existing.scalar_one_or_none():
                 return {"status": "received", "idempotent": True}
 
-            order = None
-            if rzp_order_id:
-                order_res = await db.execute(
-                    select(PaymentOrder).where(PaymentOrder.order_id == rzp_order_id).with_for_update()
-                )
-                order = order_res.scalar_one_or_none()
-
-            if order:
-                paid_paise = payment_entity.get("amount")
-                if paid_paise is not None and int(paid_paise) < order.amount_paise:
-                    logger.error("razorpay_webhook_underpayment", order_id=rzp_order_id, paid=paid_paise, expected=order.amount_paise)
-                    return {"status": "ignored", "reason": "underpayment"}
-                t_id = order.tenant_id
-                credits_to_add = int(order.credits_to_grant)
-                amount_inr = float(order.amount_inr)
-                plan_tier = order.plan_id
-                validity_days = int(order.validity_days or 90)
-            else:
-                notes = payment_entity.get("notes", {})
-                tenant_id_str = notes.get("tenant_id")
-                plan_id = notes.get("plan_id")
-                if not (tenant_id_str and plan_id):
-                    return {"status": "received"}
-                t_id = uuid.UUID(tenant_id_str)
-                pack = await _resolve_plan_pack(db, plan_id)
-                if not pack:
-                    return {"status": "received"}
-                credits_to_add = int(pack["credits"])
-                amount_inr = float(pack["price_inr"])
-                plan_tier = pack["plan_tier"]
-                validity_days = int(pack.get("validity_days", 90))
+            if not rzp_order_id:
+                return {"status": "ignored", "reason": "no_order_id"}
+            order_res = await db.execute(
+                select(PaymentOrder).where(PaymentOrder.order_id == rzp_order_id).with_for_update()
+            )
+            order = order_res.scalar_one_or_none()
+            # Credit only against a PaymentOrder we created; never trust payload notes.
+            if not order:
+                logger.warning("razorpay_webhook_unknown_order", order_id=rzp_order_id)
+                return {"status": "ignored", "reason": "unknown_order"}
+            if order.status == "paid":
+                await send_receipt_once(db, order)
+                return {"status": "received", "idempotent": True}
+            paid_paise = payment_entity.get("amount")
+            if paid_paise is None or int(paid_paise) < order.amount_paise:
+                logger.error("razorpay_webhook_underpayment", order_id=rzp_order_id, paid=paid_paise, expected=order.amount_paise)
+                return {"status": "ignored", "reason": "underpayment"}
+            t_id = order.tenant_id
+            credits_to_add = int(order.credits_to_grant)
+            amount_inr = float(order.amount_inr)
+            plan_tier = order.plan_id
+            validity_days = int(order.validity_days or CREDIT_VALIDITY_DAYS)
 
             tenant_res = await db.execute(select(Tenant).where(Tenant.id == t_id).with_for_update())
             tenant = tenant_res.scalar_one_or_none()
@@ -1084,12 +787,11 @@ async def razorpay_webhook(
                 invoice_no = f"INV-{now.strftime('%Y%m')}-{uuid.uuid4().hex[:6].upper()}"
                 tenant.credit_balance = (tenant.credit_balance or 0) + credits_to_add
                 tenant.plan_tier = plan_tier
-                if order:
-                    order.status = "paid"
-                    order.payment_id = payment_id
-                    order.payment_method = payment_method
-                    order.invoice_no = order.invoice_no or invoice_no
-                    order.paid_at = now
+                order.status = "paid"
+                order.payment_id = payment_id
+                order.payment_method = payment_method
+                order.invoice_no = order.invoice_no or invoice_no
+                order.paid_at = now
                 entry = CreditLedgerEntry(
                     id=uuid.uuid4(),
                     tenant_id=t_id,
@@ -1116,8 +818,14 @@ async def razorpay_webhook(
                 )
                 await db.commit()
                 logger.info("razorpay_webhook_processed_successfully", payment_id=payment_id)
+                await send_receipt_once(db, order)
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.error("razorpay_webhook_processing_error", error=str(e))
+            # 500 makes Razorpay retry; the retry credits exactly once through the rzp-{payment_id} ledger key.
+            await db.rollback()
+            logger.error("razorpay_webhook_processing_error", error=str(e), payment_id=payment_id)
+            raise HTTPException(status_code=500, detail={"code": "webhook_processing_failed"})
 
     return {"status": "received"}
 

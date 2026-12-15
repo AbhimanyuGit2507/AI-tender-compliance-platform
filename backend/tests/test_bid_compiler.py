@@ -36,7 +36,7 @@ class TestBidCompilerDeterministic:
         assert "PWD/ND/2026/042" in letter
         assert "Construction of 4-Lane Bridge" in letter
         assert "Rajesh Kumar" in letter
-        assert "120 days" in letter
+        assert "stipulated in the tender documents" in letter  # no invented 120 days
 
     def test_generate_non_blacklisting(self, sample_tender):
         compiler = BidCompilerService(sample_tender.tenant_id, sample_tender)
@@ -52,7 +52,7 @@ class TestBidCompilerDeterministic:
         compiler = BidCompilerService(sample_tender.tenant_id, sample_tender)
         decl = compiler.generate_bid_validity_declaration("Apex Infrastructure Ltd")
         assert "NO DEVIATIONS" in decl
-        assert "120 days" in decl
+        assert "stipulated in the tender documents" in decl  # no invented 120 days
 
     def test_generate_experience_table(self, sample_tender):
         compiler = BidCompilerService(sample_tender.tenant_id, sample_tender)

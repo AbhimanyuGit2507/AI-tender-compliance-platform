@@ -1,0 +1,3 @@
+-r requirements.txt
+# Test-only: mocks Brevo / Razorpay HTTP in backend/tests.
+respx>=0.21

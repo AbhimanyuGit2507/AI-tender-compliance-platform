@@ -1,0 +1,126 @@
+"""
+BidBharo — Saved searches (Find-page filters) with a daily email digest.
+GET    /api/alerts/searches        — list, with lazy `new_count` (null when the feed is unavailable)
+POST   /api/alerts/searches        — create (max 10 per tenant: 422 {code: limit_reached})
+PATCH  /api/alerts/searches/{id}   — rename / change filters / toggle the digest
+DELETE /api/alerts/searches/{id}
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.security import CurrentUser, get_current_user
+from app.models import SavedSearch
+from app.services import alerts as alerts_svc
+
+router = APIRouter(prefix="/api/alerts", tags=["alerts"])
+
+MAX_SEARCHES_PER_TENANT = 10
+
+
+def iso_z(dt: datetime | None) -> str | None:
+    return dt.isoformat(timespec="seconds") + "Z" if dt else None
+
+
+def _check_filters(v: dict[str, Any] | None) -> dict[str, str] | None:
+    return None if v is None else alerts_svc.validate_filters(v)  # ValueError -> 422
+
+
+class SavedSearchCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    filters: dict[str, Any] = Field(default_factory=dict)
+    email_digest: bool = True
+
+    _filters = field_validator("filters")(_check_filters)
+
+
+class SavedSearchPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    filters: dict[str, Any] | None = None
+    email_digest: bool | None = None
+
+    _filters = field_validator("filters")(_check_filters)
+
+
+def _item(s: SavedSearch, new_count: int | None = None) -> dict[str, Any]:
+    return {
+        "id": str(s.id), "name": s.name, "filters": s.filters or {}, "email_digest": s.email_digest,
+        "last_run_at": iso_z(s.last_run_at), "new_count": new_count, "created_at": iso_z(s.created_at),
+    }
+
+
+async def _owned(db: AsyncSession, search_id: uuid.UUID, user: CurrentUser) -> SavedSearch:
+    s = (await db.execute(select(SavedSearch).where(SavedSearch.id == search_id,
+                                                    SavedSearch.tenant_id == user.tenant_id))).scalar_one_or_none()
+    if s is None:
+        raise HTTPException(status_code=404, detail="Saved search not found")
+    return s
+
+
+@router.get("/searches")
+async def list_saved_searches(db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from app.api.discovery import _load_vault_profile
+    from app.services.tender_feed import get_tender_feed
+
+    searches = (await db.execute(select(SavedSearch).where(SavedSearch.tenant_id == user.tenant_id)
+                                 .order_by(SavedSearch.created_at))).scalars().all()
+    feed = get_tender_feed()
+    profile = None
+
+    async def load_profile():
+        nonlocal profile
+        if profile is None:
+            profile = await _load_vault_profile(db, user.tenant_id)
+        return profile
+
+    return [_item(s, await alerts_svc.new_count(feed, s, load_profile)) for s in searches]
+
+
+@router.post("/searches", status_code=201)
+async def create_saved_search(body: SavedSearchCreate, db: AsyncSession = Depends(get_db),
+                              user: CurrentUser = Depends(get_current_user)):
+    count = (await db.execute(select(func.count(SavedSearch.id))
+                              .where(SavedSearch.tenant_id == user.tenant_id))).scalar() or 0
+    if count >= MAX_SEARCHES_PER_TENANT:
+        raise HTTPException(status_code=422, detail={
+            "code": "limit_reached",
+            "message": f"You can save up to {MAX_SEARCHES_PER_TENANT} searches. Delete one to add another.",
+        })
+    s = SavedSearch(tenant_id=user.tenant_id, user_id=user.user_id, name=body.name.strip(),
+                    filters=body.filters, email_digest=body.email_digest, seen_irns=[])
+    db.add(s)
+    await db.commit()
+    await db.refresh(s)
+    return _item(s)
+
+
+@router.patch("/searches/{search_id}")
+async def update_saved_search(search_id: uuid.UUID, body: SavedSearchPatch, db: AsyncSession = Depends(get_db),
+                              user: CurrentUser = Depends(get_current_user)):
+    s = await _owned(db, search_id, user)
+    fields = body.model_fields_set
+    if "name" in fields and body.name:
+        s.name = body.name.strip()
+    if "filters" in fields and body.filters is not None:
+        s.filters = body.filters
+    if "email_digest" in fields and body.email_digest is not None:
+        s.email_digest = body.email_digest
+    await db.commit()
+    await db.refresh(s)
+    return _item(s)
+
+
+@router.delete("/searches/{search_id}", status_code=204)
+async def delete_saved_search(search_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                              user: CurrentUser = Depends(get_current_user)):
+    await db.delete(await _owned(db, search_id, user))
+    await db.commit()
+    return Response(status_code=204)

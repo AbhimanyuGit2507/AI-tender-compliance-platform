@@ -27,17 +27,18 @@ _redis_client: aioredis.Redis | None = None
 
 def get_client_ip(request: Request) -> str:
     """
-    Extract reliable client IP from headers or connection.
-    Prioritizes standard proxies with sanitization.
+    Client IP for rate limits / trial fingerprints.
+    X-Forwarded-For is client-controlled except for the hops our own proxies append, so take the
+    right-most entry minus (trusted_proxy_hops - 1); with no proxy header use the socket peer.
     """
+    from app.core.config import get_settings
+
     forwarded_for = request.headers.get("x-forwarded-for")
     if forwarded_for:
-        # First IP in comma-separated chain is the original client
-        return forwarded_for.split(",")[0].strip()
-
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()
+        parts = [p.strip() for p in forwarded_for.split(",") if p.strip()]
+        if parts:
+            hops = max(1, get_settings().trusted_proxy_hops)
+            return parts[-hops] if len(parts) >= hops else parts[0]
 
     if request.client and request.client.host:
         return request.client.host.strip()

@@ -14,6 +14,7 @@ from app.models.models import (
     ConversationMessage,
     GeneratedDocument,
     CreditLedgerEntry,
+    LedgerReconciliationRun,
     AuditLog,
     EmailLog,
     SystemSetting,
@@ -21,6 +22,10 @@ from app.models.models import (
     NewsletterSubscriber,
     CompanyDocument,
     PaymentOrder,
+    Job,
+    SavedSearch,
+    Instrument,
+    Notification,
 )
 
 __all__ = [
@@ -38,6 +43,7 @@ __all__ = [
     "ConversationMessage",
     "GeneratedDocument",
     "CreditLedgerEntry",
+    "LedgerReconciliationRun",
     "AuditLog",
     "EmailLog",
     "SystemSetting",
@@ -45,5 +51,9 @@ __all__ = [
     "NewsletterSubscriber",
     "CompanyDocument",
     "PaymentOrder",
+    "Job",
+    "SavedSearch",
+    "Instrument",
+    "Notification",
 ]
 

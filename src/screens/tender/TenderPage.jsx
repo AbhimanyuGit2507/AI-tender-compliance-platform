@@ -1,0 +1,222 @@
+import { useState } from 'react';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, MoreHorizontal, Trash2, ExternalLink } from 'lucide-react';
+import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, useToast } from '../../ui';
+import { useDeleteTender, useTender } from '../../data/hooks';
+import { formatDateTime, formatINRShort } from '../../lib/format';
+import { useTitle } from '../../lib/useTitle';
+import { ACTION_LABELS } from '../../lib/resume';
+import { useShell } from '../../app/shellContext';
+import { NextActionButton, StageSelect, TenderStatus } from '../shared/TenderBits';
+import { PdfSheet } from './PdfSheet';
+import { PdfCtx } from './pdfContext';
+import { OverviewTab } from './OverviewTab';
+import { EligibilityTab } from './EligibilityTab';
+import { DocumentsTab } from './DocumentsTab';
+import { BoqTab } from './BoqTab';
+import { ChangesTab } from './ChangesTab';
+import { BidFileTab } from './BidFileTab';
+import { AskTab } from './AskTab';
+import { StageRail } from './StageRail';
+import './tender.css';
+
+const TABS = [
+  { id: 'overview', label: 'Overview', C: OverviewTab },
+  { id: 'eligibility', label: 'Eligibility', C: EligibilityTab },
+  { id: 'documents', label: 'Documents to submit', C: DocumentsTab },
+  { id: 'boq', label: 'BOQ', C: BoqTab },
+  { id: 'changes', label: 'Changes', C: ChangesTab },
+  { id: 'bid-file', label: 'Bid file', C: BidFileTab },
+  { id: 'ask', label: 'Ask', C: AskTab },
+];
+
+
+export default function TenderPage() {
+  const { id, tab } = useParams();
+  const tender = useTender(id);
+  // ?run=<action> comes back from Billing after a 402. It only prompts; the user still presses the paid button.
+  const run = ACTION_LABELS[useSearchParams()[0].get('run')];
+  const [pdf, setPdf] = useState(null);
+  const t = tender.data;
+  useTitle(t ? t.title : 'Tender');
+
+  const active = TABS.find((x) => x.id === tab);
+  if (!active) return <Navigate to={`/tenders/${id}/overview`} replace />;
+
+  if (tender.isLoading) {
+    return (
+      <div className="page" aria-busy="true">
+        <Skeleton h={28} w="60%" />
+        <div className="stack mt-4"><Skeleton h={18} w="40%" /><Skeleton h={200} /></div>
+      </div>
+    );
+  }
+  if (tender.isError) {
+    return (
+      <div className="page">
+        <ErrorState
+          title={tender.error?.status === 404 ? 'This tender doesn’t exist or was deleted.' : undefined}
+          error={tender.error}
+          onRetry={tender.error?.status === 404 ? undefined : tender.refetch}
+        />
+        <p className="center"><Link to="/tenders">Back to my tenders</Link></p>
+      </div>
+    );
+  }
+
+  const openPage = (page, highlight) => setPdf({ page: Number(page) || 1, highlight });
+
+  return (
+    <PdfCtx.Provider value={openPage}>
+      <Header t={t} tab={tab} showTabs={!t.processing && !t.failed} />
+      <div className="page tp-body" role="tabpanel" aria-label={active.label}>
+        {run && !t.processing && !t.failed && (
+          <Notice className="mb-4">Credits added. Press the button below to {run}. Nothing is charged until you press it.</Notice>
+        )}
+        {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : <active.C t={t} />}
+      </div>
+      <PdfSheet tenderId={t.id} pageCount={t.pageCount} state={pdf} onClose={() => setPdf(null)} onPage={(p) => setPdf((s) => ({ ...s, page: p }))} />
+    </PdfCtx.Provider>
+  );
+}
+
+function Header({ t, tab, showTabs }) {
+  const s = t.summary;
+  const del = useDeleteTender();
+  const navigate = useNavigate();
+  const { toast } = useToast();
+  const [confirm, setConfirm] = useState(false);
+  const sub = [t.authority, t.refNo && `Ref. ${t.refNo}`, t.portal].filter(Boolean).join(' · ');
+  const emdNote = s.emd_exemption_note || (t.emd && s.msme_emd_exempt ? 'MSE may be exempt' : null);
+
+  return (
+    <header className="tp-head">
+      <div className="tp-head-inner">
+        <Link to="/tenders" className="tp-back"><ArrowLeft aria-hidden="true" />My tenders</Link>
+        <div className="tp-title-row">
+          <div>
+            <h1 className="tp-title">{t.title}</h1>
+            {sub && <p className="tp-sub">{sub}</p>}
+            {t.outcome && ['won', 'lost'].includes(t.stage) && <OutcomeLine t={t} />}
+          </div>
+          <div className="tp-actions">
+            <TenderStatus tender={t} size="md" />
+            <div className="row">
+              {showTabs && <StageSelect tender={t} />}
+              {showTabs && !(tab === 'eligibility' && !t.unlocked.includes('eligibility')) && !(tab === 'bid-file' && !t.unlocked.includes('bid_file')) && <NextActionButton tender={t} />}
+              <Menu
+                label="More actions"
+                trigger={(p) => <button type="button" className="icon-btn" aria-label="More actions" {...p}><MoreHorizontal aria-hidden="true" /></button>}
+              >
+                {t.sourceUrl && <MenuItem as="a" href={t.sourceUrl} target="_blank" rel="noreferrer" icon={ExternalLink}>Open on tender portal</MenuItem>}
+                <MenuItem icon={Trash2} danger onClick={() => setConfirm(true)}>Delete tender</MenuItem>
+              </Menu>
+            </div>
+          </div>
+        </div>
+
+        <StageRail t={t} />
+
+        <dl className="facts">
+          <div className="fact">
+            <dt>Closes</dt>
+            <dd><Countdown at={t.closingAt} /> {t.closingAt && <span className="faint small">{formatDateTime(t.closingAt)}</span>}</dd>
+          </div>
+          <div className="fact"><dt>Value</dt><dd><Money value={t.value} fallback="Not found" /></dd></div>
+          <div className="fact">
+            <dt>EMD</dt>
+            <dd>{t.emd ? formatINRShort(t.emd) : <span className="faint">Not found</span>}{emdNote && <span className="faint small"> · {emdNote}</span>}</dd>
+          </div>
+          <div className="fact">
+            <dt>Tender fee</dt>
+            <dd>{s.tender_fee_display || (s.tender_fee_inr ? formatINRShort(s.tender_fee_inr) : <span className="faint">Not found</span>)}</dd>
+          </div>
+        </dl>
+
+        {showTabs && <nav className="tabs" aria-label="Tender sections">
+          {TABS.map((x) => (
+            <Link key={x.id} to={`/tenders/${t.id}/${x.id}`} className="tab" aria-current={x.id === tab ? 'page' : undefined} aria-selected={x.id === tab}>
+              {x.label}
+            </Link>
+          ))}
+        </nav>}
+      </div>
+
+      <Dialog
+        open={confirm}
+        onClose={() => setConfirm(false)}
+        title="Delete this tender?"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirm(false)}>Cancel</Button>
+            <Button
+              variant="danger"
+              loading={del.isPending}
+              onClick={() => del.mutate(t.id, {
+                onSuccess: () => { toast('Tender deleted'); navigate('/tenders', { replace: true }); },
+                onError: (e) => toast(e.message, 'error'),
+              })}
+            >
+              Delete tender
+            </Button>
+          </>
+        }
+      >
+        <p>This removes “{t.title}”, its eligibility check and bid file. Credits already used are not returned.</p>
+      </Dialog>
+    </header>
+  );
+}
+
+const PROC_STEPS = ['Uploaded', 'Reading pages', 'Finding requirements', 'Ready'];
+
+function Processing({ t }) {
+  const s = t.summary;
+  const p = (s.progress_stage || s.stage || '').toLowerCase();
+  const idx = /require|extract|llm|analy/.test(p) ? 2 : 1;
+  return (
+    <div className="panel panel-pad processing" aria-live="polite">
+      <h2>Reading this tender</h2>
+      <p className="muted">Most tenders take 1–3 minutes. You can leave this page. We keep working.</p>
+      <div className="mt-5">
+        <Steps steps={PROC_STEPS.map((label, i) => ({ label, state: i < idx ? 'done' : i === idx ? 'active' : undefined }))} />
+      </div>
+    </div>
+  );
+}
+
+function Failed({ t }) {
+  const { openAddTender } = useShell();
+  const refunded = t.summary.credits_refunded;
+  return (
+    <div className="panel panel-pad processing">
+      <Notice tone="fail">
+        <span className="strong">We couldn’t read this tender.</span>{' '}
+        {t.failureReason || (t.isInvalidDoc ? 'This file doesn’t look like a tender document.' : 'The file may be scanned, locked or damaged.')}
+      </Notice>
+      {t.status === 'error' || refunded != null ? (
+        <p className="small muted mt-3">
+          {refunded > 0 ? `${refunded} credits were returned to your balance.` : 'Your free read for today was returned.'}
+        </p>
+      ) : null}
+      {!t.failureReason && <p className="muted mt-3">Upload the PDF or Word file downloaded from the tender portal, not a scan or photo.</p>}
+      <div className="row mt-4">
+        <Button variant="primary" onClick={openAddTender}>Upload again</Button>
+      </div>
+    </div>
+  );
+}
+
+function OutcomeLine({ t }) {
+  const o = t.outcome;
+  const parts = [];
+  if (t.stage === 'won') parts.push('Won');
+  else parts.push(o.rank ? `Lost at L${o.rank}` : 'Lost');
+  if (o.our_quote_inr) parts.push(`your price ${formatINRShort(o.our_quote_inr)}`);
+  if (t.stage === 'lost' && o.winning_quote_inr) parts.push(`L1 ${formatINRShort(o.winning_quote_inr)}`);
+  if (t.stage === 'lost' && o.our_quote_inr && o.winning_quote_inr) {
+    const gap = ((o.our_quote_inr - o.winning_quote_inr) / o.winning_quote_inr) * 100;
+    parts.push(`${Math.abs(gap).toFixed(1)}% ${gap >= 0 ? 'above' : 'below'} L1`);
+  }
+  return <p className={`tp-sub strong ${t.stage === 'won' ? 'text-pass' : ''}`}>{parts.join(' · ')}</p>;
+}

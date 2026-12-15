@@ -1,521 +1,424 @@
 """
-BidKaro — Tender Discovery & Real-Time Pre-Qualification Router
-GET  /api/discovery/feed         — Search public Indian tenders with live Company Vault pre-qualification
-POST /api/discovery/{id}/import  — 1-Click import from public feed into tenant's Copilot workspace
+BidBharo — Live Tender Discovery & Pre-Qualification Router
+GET  /api/discovery/feed          — Search live Indian tenders (India Tenders Register feed)
+                                    with Company Vault pre-qualification on each result
+GET  /api/discovery/tender/{irn}  — Full tender detail (dates, documents, corrigenda)
+POST /api/discovery/{irn}/import  — Import a listed tender into the workspace and ingest its documents
+
+Pre-qualification on listings is an ESTIMATE: listings carry only value/EMD, so thresholds use
+standard CPWD norms (avg turnover >= 30% of value; similar work 1x80 / 2x50 / 3x40). The real
+clause-level check runs after import, on the tender's own documents.
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user
-from app.models import (
-    BOQItem,
-    CompanyFact,
-    ComplianceResult,
-    CorrigendumChange,
-    Tenant,
-    Tender,
-    TenderDocument,
-    TenderRequirement,
-)
-from app.services.procurement_math import (
-    Project,
-    calculate_bid_capacity,
-    check_msme_exemption,
-    check_similar_work,
-)
+from app.core.config import get_settings
+from app.core.database import get_db, get_session_factory
+from app.core.security import CurrentUser, get_current_user, get_registered_user
+from app.models import CompanyFact, Tender, TenderDocument
+from app.services.procurement_math import Project, check_msme_exemption, check_similar_work
+from app.services.storage import get_storage_backend, make_storage_key
+from app.services import credits as credits_svc
+from app.services import jobs as jobs_svc
+from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/discovery", tags=["discovery"])
 
+TURNOVER_NORM = 0.30  # CPWD Works Manual: avg annual turnover >= 30% of estimated cost
+IMPORT_DOC_KINDS = ("nit", "bid_document", "boq", "corrigendum", "spec")
+DOC_KIND_TO_CATEGORY = {"nit": "nit", "bid_document": "tender", "boq": "boq",
+                        "corrigendum": "corrigendum", "spec": "technical"}
 
-# ── Benchmark / Aggregator Indian Tender Data Feed ───────────────────
-BENCHMARK_DISCOVERY_TENDERS = [
-    {
-        "external_id": "gem-water-mjp-042",
-        "title": "MJP Municipal Water Transmission Pipeline & WTP Phase-II",
-        "authority": "Maharashtra Jeevan Pradhikaran (MJP)",
-        "portal": "GeM",
-        "reference_no": "MJP/2026/WTP/042",
-        "category": "Water Infrastructure",
-        "location": "Amravati & Nagpur Division, Maharashtra",
-        "estimated_value_inr": 48_60_00_000.0,  # 48.60 Cr
-        "emd_inr": 48_60_000.0,
-        "closing_at": (datetime.now() + timedelta(days=22)).isoformat(),
-        "contract_period_years": 2.0,
-        "min_turnover_inr": 14_58_00_000.0,  # 30% of value
-        "similar_work_desc": "Execution of DI/HDPE water pipeline works under Govt/PSU",
-        "document_count": 4,
-        "is_corrigendum_issued": True,
-    },
-    {
-        "external_id": "cppp-nhai-nh48-019",
-        "title": "NHAI 4-Lane Highway Bypass & Elevated Flyover Package",
-        "authority": "National Highways Authority of India (NHAI)",
-        "portal": "CPPP",
-        "reference_no": "NHAI/TECH/2026/NH-48/019",
-        "category": "Highways & Bridges",
-        "location": "Pune - Kolhapur Section, Maharashtra",
-        "estimated_value_inr": 112_50_00_000.0,  # 112.50 Cr
-        "emd_inr": 1_12_50_000.0,
-        "closing_at": (datetime.now() + timedelta(days=35)).isoformat(),
-        "contract_period_years": 3.0,
-        "min_turnover_inr": 33_75_00_000.0,  # 30% of value
-        "similar_work_desc": "Construction of 4/6-lane National Highway or expressways",
-        "document_count": 6,
-        "is_corrigendum_issued": False,
-    },
-    {
-        "external_id": "cppp-cpwd-hospital-088",
-        "title": "Construction of 300-Bed Super Specialty Hospital Block & HVAC",
-        "authority": "Central Public Works Department (CPWD)",
-        "portal": "CPPP",
-        "reference_no": "CPWD/DLI/EZ/2026/088",
-        "category": "Building & Healthcare",
-        "location": "New Delhi / NCR",
-        "estimated_value_inr": 74_20_00_000.0,  # 74.20 Cr
-        "emd_inr": 74_20_000.0,
-        "closing_at": (datetime.now() + timedelta(days=18)).isoformat(),
-        "contract_period_years": 2.5,
-        "min_turnover_inr": 22_26_00_000.0,
-        "similar_work_desc": "RCC framed institutional building with specialized MEP",
-        "document_count": 5,
-        "is_corrigendum_issued": True,
-    },
-    {
-        "external_id": "gem-rail-substation-104",
-        "title": "220/33kV Traction Power Substation & Overhead Electrification",
-        "authority": "Dedicated Freight Corridor Corporation (DFCCIL)",
-        "portal": "GeM",
-        "reference_no": "DFCCIL/EL/2026/TR-03",
-        "category": "Electrical & Energy",
-        "location": "Western Corridor, Gujarat",
-        "estimated_value_inr": 36_80_00_000.0,  # 36.80 Cr
-        "emd_inr": 36_80_000.0,
-        "closing_at": (datetime.now() + timedelta(days=14)).isoformat(),
-        "contract_period_years": 1.5,
-        "min_turnover_inr": 11_04_00_000.0,
-        "similar_work_desc": "Railway traction sub-stations or 220kV bay works",
-        "document_count": 3,
-        "is_corrigendum_issued": False,
-    },
-    {
-        "external_id": "state-mahapwd-road-512",
-        "title": "Upgradation of State Highway SH-174 (Asphalt & Culverts)",
-        "authority": "Maharashtra Public Works Department (PWD)",
-        "portal": "State PWD",
-        "reference_no": "PWD/MAHA/2026/DIV-11/512",
-        "category": "Highways & Bridges",
-        "location": "Nashik District, Maharashtra",
-        "estimated_value_inr": 18_40_00_000.0,  # 18.40 Cr
-        "emd_inr": 18_40_000.0,
-        "closing_at": (datetime.now() + timedelta(days=28)).isoformat(),
-        "contract_period_years": 1.0,
-        "min_turnover_inr": 5_52_00_000.0,
-        "similar_work_desc": "Asphalt road widening and reconstruction works",
-        "document_count": 3,
-        "is_corrigendum_issued": False,
-    },
-    {
-        "external_id": "gem-smartcity-solar-215",
-        "title": "5MW Ground-Mounted Grid-Tied Solar PV Plant Installation",
-        "authority": "Thane Smart City Limited",
-        "portal": "GeM",
-        "reference_no": "TSCL/SOLAR/2026/02",
-        "category": "Electrical & Energy",
-        "location": "Thane, Maharashtra",
-        "estimated_value_inr": 24_50_00_000.0,  # 24.50 Cr
-        "emd_inr": 24_50_000.0,
-        "closing_at": (datetime.now() + timedelta(days=40)).isoformat(),
-        "contract_period_years": 1.0,
-        "min_turnover_inr": 7_35_00_000.0,
-        "similar_work_desc": "Installation of grid-connected solar power plants >= 3MW",
-        "document_count": 4,
-        "is_corrigendum_issued": True,
-    },
-]
 
+
+# ── Schemas ──────────────────────────────────────────────────────────
 
 class QualificationSummary(BaseModel):
-    is_eligible: bool
-    verdict: str  # QUALIFIED | DISQUALIFIED | NEEDS_REVIEW
-    match_score: int  # 0 to 100
-    turnover_check: dict[str, Any]
-    similar_work_check: dict[str, Any]
-    bid_capacity_check: dict[str, Any]
-    emd_check: dict[str, Any]
+    verdict: str  # QUALIFIED | NEEDS_REVIEW | DISQUALIFIED | NEEDS_PROFILE
+    match_score: int | None  # 0-100, None when not computable
+    basis: str
+    turnover_check: dict[str, Any] | None = None
+    similar_work_check: dict[str, Any] | None = None
+    emd_check: dict[str, Any] | None = None
 
 
 class DiscoveryTenderItem(BaseModel):
-    external_id: str
+    external_id: str  # ITR IRN, stable across corrigenda
     title: str
-    authority: str
-    portal: str
-    reference_no: str
-    category: str
-    location: str
-    estimated_value_inr: float
-    emd_inr: float
-    closing_at: str
-    contract_period_years: float
-    min_turnover_inr: float
-    similar_work_desc: str
-    document_count: int
-    is_corrigendum_issued: bool
+    authority: str | None
+    portal: str | None
+    portal_tender_id: str | None
+    category: str | None
+    state: str | None
+    district: str | None
+    estimated_value_inr: float | None
+    emd_inr: float | None
+    published_at: str | None
+    closing_at: str | None
+    status: str
+    source_url: str
     qualification: QualificationSummary
 
 
 class DiscoveryFeedResponse(BaseModel):
     total_count: int
+    page: int
+    has_more: bool
     qualified_count: int
+    profile_complete: bool
     feed: list[DiscoveryTenderItem]
 
 
-@router.get("/feed", response_model=DiscoveryFeedResponse)
-async def get_discovery_feed(
-    q: str | None = Query(None, description="Search query"),
-    portal: str | None = Query(None, description="Filter by portal (GeM, CPPP, State PWD)"),
-    category: str | None = Query(None, description="Filter by category"),
-    qualified_only: bool = Query(False, description="Show only tenders the company qualifies for"),
-    db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
-    """
-    Search and browse public government tenders (GeM, CPPP, State PWDs)
-    with real-time Go/No-Go procurement math pre-qualification against the tenant's Company Vault.
-    """
-    # 1. Fetch tenant company facts
-    facts_res = await db.execute(
-        select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id)
-    )
-    facts = facts_res.scalars().all()
+# ── Helpers ──────────────────────────────────────────────────────────
 
-    # Parse facts into procurement math parameters
+def _require_feed() -> ITRClient:
+    feed = get_tender_feed()
+    if feed is None:
+        raise HTTPException(status_code=503, detail="Live tender feed is not configured (ITR_API_KEY missing).")
+    return feed
+
+
+def _feed_http_error(exc: TenderFeedError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@dataclass
+class VaultProfile:
+    avg_turnover_inr: float | None
+    projects: list[Project]
+    is_msme: bool
+    is_startup: bool
+
+    @property
+    def complete(self) -> bool:
+        return self.avg_turnover_inr is not None and bool(self.projects)
+
+
+async def _load_vault_profile(db: AsyncSession, tenant_id: uuid.UUID) -> VaultProfile:
+    """Read the tenant's real vault facts. No demo fallbacks: missing data stays missing."""
+    facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant_id))).scalars().all()
     projects: list[Project] = []
     turnovers: dict[int, float] = {}
-    is_msme = False
-    is_startup = False
-    max_turnover_a = 0.0
-    active_commitments_b = 0.0
-
+    is_msme = is_startup = False
     for f in facts:
         cat = (f.fact_category or "").lower()
         key = (f.fact_key or "").lower()
-        if (cat in ("experience", "project") or "project" in cat) and f.numeric_value:
-            year = f.json_payload.get("completion_year", 2024) if f.json_payload else 2024
-            projects.append(Project(name=f.fact_key, value_inr=float(f.numeric_value), completion_year=year))
-        elif (cat in ("financial", "turnover") or "turnover" in cat or "turnover" in key) and f.numeric_value:
-            year = f.json_payload.get("year", 2024) if f.json_payload else 2024
-            turnovers[year] = float(f.numeric_value)
-            if float(f.numeric_value) > max_turnover_a:
-                max_turnover_a = float(f.numeric_value)
-        elif key in ("msme", "udyam"):
+        payload = f.json_payload or {}
+        if ("project" in cat or cat == "experience") and f.numeric_value:
+            projects.append(Project(name=f.fact_key, value_inr=float(f.numeric_value),
+                                    completion_year=int(payload.get("completion_year") or datetime.now().year)))
+        elif ("turnover" in cat or "turnover" in key or cat == "financial") and f.numeric_value:
+            turnovers[int(payload.get("year") or len(turnovers))] = float(f.numeric_value)
+        elif key in ("msme", "udyam") or "udyam" in key:
             is_msme = True
         elif key in ("startup", "dpiit"):
             is_startup = True
-        elif "commitment" in key and f.numeric_value:
-            active_commitments_b = float(f.numeric_value)
-
-    # Fallback to standard enterprise profile if vault is empty
-    if not turnovers:
-        turnovers = {2024: 18_50_00_000.0, 2023: 16_00_00_000.0, 2022: 14_20_00_000.0}
-        max_turnover_a = 18_50_00_000.0
-    if not projects:
-        projects = [
-            Project(name="Nagpur Water Pipeline Upgrade Phase-I", value_inr=28_50_00_000.0, completion_year=2024),
-            Project(name="Nashik Bulk Water Supply Pipeline", value_inr=26_10_00_000.0, completion_year=2023),
-            Project(name="Thane Sewerage Network Package", value_inr=16_40_00_000.0, completion_year=2023),
-        ]
-    if not is_msme:
-        is_msme = True  # Apex Infra default demo verification
-
-    avg_turnover = sum(turnovers.values()) / max(len(turnovers), 1)
-
-    feed_items: list[DiscoveryTenderItem] = []
-    qualified_count = 0
-
-    for item in BENCHMARK_DISCOVERY_TENDERS:
-        # Search / Filter matches
-        if q:
-            q_lower = q.lower()
-            if q_lower not in item["title"].lower() and q_lower not in item["authority"].lower() and q_lower not in item["category"].lower():
-                continue
-        if portal and portal.lower() != "all" and item["portal"].lower() != portal.lower():
-            continue
-        if category and category.lower() != "all" and item["category"].lower() != category.lower():
-            continue
-
-        est_val = float(item["estimated_value_inr"])
-        min_turnover = float(item["min_turnover_inr"])
-        contract_years = float(item["contract_period_years"])
-
-        # 1. Turnover Math Check
-        turnover_pass = avg_turnover >= min_turnover
-        turnover_info = {
-            "passes": turnover_pass,
-            "is_qualified": turnover_pass,
-            "company_avg_inr": avg_turnover,
-            "company_turnover_inr": avg_turnover,
-            "required_min_inr": min_turnover,
-            "required_turnover_inr": min_turnover,
-            "detail": f"Audited 3-Yr Avg: ₹{avg_turnover/1e7:.2f} Cr vs Required: ₹{min_turnover/1e7:.2f} Cr",
-        }
-
-        # 2. Similar Work Math Check (1x80 / 2x50 / 3x40 with 10% inflation)
-        sw_res = check_similar_work(projects, est_val, evaluation_year=2026)
-        similar_work_info = {
-            "passes": sw_res.passes,
-            "is_qualified": sw_res.passes,
-            "rule_triggered": sw_res.rule_triggered,
-            "matched_rule": sw_res.rule_triggered,
-            "best_work_inr": sw_res.company_value_inr,
-            "largest_project_inr": sw_res.company_value_inr,
-            "threshold_inr": sw_res.threshold_inr,
-            "detail": f"Rule {sw_res.rule_triggered or 'N/A'}: Highest Qualifying Work ₹{sw_res.company_value_inr/1e7:.2f} Cr vs Threshold ₹{sw_res.threshold_inr/1e7:.2f} Cr",
-        }
-
-        # 3. Bid Capacity Math Check (A x N x 2 - B)
-        cap_res = calculate_bid_capacity(
-            max_annual_turnover_inr=max_turnover_a,
-            contract_period_years=contract_years,
-            k_multiplier=2.0,
-            ongoing_commitments_inr=active_commitments_b,
-            tender_estimated_value_inr=est_val,
-        )
-        bid_cap_info = {
-            "passes": cap_res.passes,
-            "is_qualified": cap_res.passes,
-            "available_capacity_inr": cap_res.bid_capacity_inr,
-            "required_capacity_inr": est_val,
-            "tender_value_inr": est_val,
-            "detail": f"Available Capacity: ₹{cap_res.bid_capacity_inr/1e7:.2f} Cr vs Tender Value: ₹{est_val/1e7:.2f} Cr",
-        }
-
-        # 4. EMD Exemption Check
-        emd_res = check_msme_exemption("works", is_msme, is_startup, float(item["emd_inr"]))
-        is_emd_exempt = emd_res["emd_exempt"]
-        emd_info = {
-            "exempt": is_emd_exempt,
-            "is_exempted": is_emd_exempt,
-            "clause_note": emd_res.get("basis", "GFR 170 MSE Exemption"),
-            "emd_inr": item["emd_inr"],
-            "detail": "100% EMD Waiver (Udyam Verified under GFR 170)" if is_emd_exempt else f"EMD Payable: ₹{item['emd_inr']/1e5:.2f} Lakhs",
-        }
-
-        # Overall Verdict
-        all_passed = turnover_pass and sw_res.passes and cap_res.passes
-        if all_passed:
-            verdict = "QUALIFIED"
-            match_score = 94
-            qualified_count += 1
-        elif turnover_pass and sw_res.passes and not cap_res.passes:
-            verdict = "NEEDS_REVIEW"
-            match_score = 72
-        elif not sw_res.passes or not turnover_pass:
-            verdict = "DISQUALIFIED"
-            match_score = 42
-        else:
-            verdict = "NEEDS_REVIEW"
-            match_score = 65
-
-        if qualified_only and verdict != "QUALIFIED":
-            continue
-
-        feed_items.append(
-            DiscoveryTenderItem(
-                external_id=item["external_id"],
-                title=item["title"],
-                authority=item["authority"],
-                portal=item["portal"],
-                reference_no=item["reference_no"],
-                category=item["category"],
-                location=item["location"],
-                estimated_value_inr=item["estimated_value_inr"],
-                emd_inr=item["emd_inr"],
-                closing_at=item["closing_at"],
-                contract_period_years=item["contract_period_years"],
-                min_turnover_inr=item["min_turnover_inr"],
-                similar_work_desc=item["similar_work_desc"],
-                document_count=item["document_count"],
-                is_corrigendum_issued=item["is_corrigendum_issued"],
-                qualification=QualificationSummary(
-                    is_eligible=all_passed,
-                    verdict=verdict,
-                    match_score=match_score,
-                    turnover_check=turnover_info,
-                    similar_work_check=similar_work_info,
-                    bid_capacity_check=bid_cap_info,
-                    emd_check=emd_info,
-                ),
-            )
-        )
-
-    return DiscoveryFeedResponse(
-        total_count=len(feed_items),
-        qualified_count=qualified_count,
-        feed=feed_items,
+    # Tenders evaluate the last 3 financial years.
+    last3 = [v for _, v in sorted(turnovers.items(), reverse=True)[:3]]
+    return VaultProfile(
+        avg_turnover_inr=sum(last3) / len(last3) if last3 else None,
+        projects=projects,
+        is_msme=is_msme,
+        is_startup=is_startup,
     )
 
 
-@router.post("/{external_id}/import")
-async def import_discovery_tender(
-    external_id: str,
+def _prequalify(profile: VaultProfile, value_inr: float | None, emd_inr: float | None,
+                category: str | None) -> QualificationSummary:
+    if not profile.complete:
+        return QualificationSummary(
+            verdict="NEEDS_PROFILE", match_score=None,
+            basis="Add 3 years of turnover and completed projects to your Company Vault to see eligibility.",
+        )
+    if not value_inr:
+        return QualificationSummary(
+            verdict="NEEDS_REVIEW", match_score=None,
+            basis="Estimated value not published; open the tender to check eligibility clauses.",
+        )
+
+    required_turnover = value_inr * TURNOVER_NORM
+    turnover_pass = profile.avg_turnover_inr >= required_turnover
+    sw = check_similar_work(profile.projects, value_inr, evaluation_year=datetime.now().year)
+
+    emd_check = None
+    if emd_inr:
+        kind = (category or "works").lower()
+        if kind == "works":
+            # GFR 2017 Rule 170 MSE EMD waiver covers goods/services; for works it is tender/state specific.
+            emd_check = {"exempt": None, "emd_inr": emd_inr,
+                         "basis": "Works: MSE EMD exemption depends on the tender's own clause."}
+        else:
+            emd = check_msme_exemption(kind, profile.is_msme, profile.is_startup, float(emd_inr))
+            emd_check = {"exempt": emd["emd_exempt"], "emd_inr": emd_inr, "basis": "GFR 2017 Rule 170"}
+
+    passed = int(turnover_pass) + int(sw.passes)
+    verdict = "QUALIFIED" if passed == 2 else ("NEEDS_REVIEW" if passed == 1 else "DISQUALIFIED")
+    return QualificationSummary(
+        verdict=verdict,
+        match_score=passed * 50,
+        basis="Estimated from standard CPWD norms; verify against the tender's own eligibility clauses.",
+        turnover_check={
+            "passes": turnover_pass,
+            "company_avg_inr": profile.avg_turnover_inr,
+            "required_min_inr": required_turnover,
+        },
+        similar_work_check={
+            "passes": sw.passes,
+            "rule_triggered": sw.rule_triggered,
+            "best_work_inr": sw.company_value_inr,
+            "threshold_inr": sw.threshold_inr,
+        },
+        emd_check=emd_check,
+    )
+
+
+def _parse_dt(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+# ── Routes ───────────────────────────────────────────────────────────
+
+@router.get("/feed", response_model=DiscoveryFeedResponse)
+async def get_discovery_feed(
+    q: str | None = Query(None, max_length=200),
+    state: str | None = Query(None, description="State slug, e.g. maharashtra"),
+    district: str | None = Query(None),
+    category: str | None = Query(None, description="works | goods | services | consultancy"),
+    sector: str | None = Query(None),
+    dept: str | None = Query(None),
+    source: str | None = Query(None, description="Portal id, e.g. cppp, gem, ireps"),
+    min_value: float | None = Query(None, ge=0),
+    max_value: float | None = Query(None, ge=0),
+    closing_within_days: int | None = Query(None, ge=1, le=365),
+    mse: bool | None = Query(None),
+    emd_exempt: bool | None = Query(None),
+    sort: str | None = Query(None, pattern="^(relevance|closing|newest|value|value_asc)$"),
+    page: int = Query(1, ge=1, le=500),
+    qualified_only: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """
-    1-Click Import: Imports a selected public portal tender directly into the tenant's workspace,
-    persisting all metadata, requirements, and compliance checks so the user can immediately open Copilot.
-    """
-    # 1. Match benchmark tender
-    match = next((t for t in BENCHMARK_DISCOVERY_TENDERS if t["external_id"] == external_id), None)
-    if not match:
-        raise HTTPException(status_code=404, detail="Discovery tender not found")
+    """Live tenders from 200+ Indian portals, each scored against the tenant's Company Vault."""
+    feed = _require_feed()
+    try:
+        data = await feed.search(
+            q=q, state=state, district=district, category=category, sector=sector, dept=dept,
+            source=source, min_value=min_value, max_value=max_value,
+            closing_within_days=closing_within_days, mse=mse, emd_exempt=emd_exempt,
+            sort=sort, page=page, status="active",
+        )
+    except TenderFeedError as exc:
+        raise _feed_http_error(exc) from exc
 
-    # 2. Check if already imported
-    existing_res = await db.execute(
+    profile = await _load_vault_profile(db, user.tenant_id)
+    items: list[DiscoveryTenderItem] = []
+    qualified = 0
+    for t in data.get("tenders", []):
+        qual = _prequalify(profile, t.get("value_inr"), t.get("emd_inr"), t.get("category"))
+        if qual.verdict == "QUALIFIED":
+            qualified += 1
+        elif qualified_only:
+            continue
+        src = t.get("source") or {}
+        items.append(DiscoveryTenderItem(
+            external_id=t["irn"],
+            title=t.get("title") or "Untitled tender",
+            authority=t.get("buyer"),
+            portal=src.get("name"),
+            portal_tender_id=src.get("tender_id"),
+            category=t.get("category"),
+            state=t.get("state"),
+            district=t.get("district"),
+            estimated_value_inr=t.get("value_inr"),
+            emd_inr=t.get("emd_inr"),
+            published_at=t.get("published_at"),
+            closing_at=t.get("closing_at"),
+            status=t.get("status", "active"),
+            source_url=t.get("url", ""),
+            qualification=qual,
+        ))
+
+    return DiscoveryFeedResponse(
+        total_count=int(data.get("total", len(items))),
+        page=int(data.get("page", page)),
+        has_more=bool(data.get("has_more")),
+        qualified_count=qualified,
+        profile_complete=profile.complete,
+        feed=items,
+    )
+
+
+@router.get("/tender/{irn}")
+async def get_discovery_tender(irn: str, user: CurrentUser = Depends(get_current_user)):
+    """Full listing detail: dates, documents (names/kinds only), corrigenda, flags."""
+    feed = _require_feed()
+    try:
+        t = await feed.tender(irn)
+    except TenderFeedError as exc:
+        raise _feed_http_error(exc) from exc
+    keep = ("irn", "title", "description", "ref_no", "buyer", "source", "category", "tender_type",
+            "form_of_contract", "covers", "value_inr", "emd_inr", "fee_inr", "dates", "location",
+            "status", "flags", "documents", "corrigenda", "url", "last_changed")
+    return {k: t.get(k) for k in keep}
+
+
+@router.post("/{irn}/import", status_code=202)
+async def import_discovery_tender(
+    irn: str,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_registered_user),
+):
+    """
+    Create a workspace tender from a live listing, then download its NIT / bid document / BOQ /
+    corrigenda in the background and run the normal ingestion pipeline on each.
+    """
+    feed = _require_feed()
+
+    existing = (await db.execute(
         select(Tender).where(
             Tender.tenant_id == user.tenant_id,
-            Tender.reference_no == match["reference_no"],
+            Tender.summary_jsonb["itr_irn"].astext == irn,
         )
-    )
-    existing = existing_res.scalar_one_or_none()
+    )).scalars().first()
     if existing:
-        return {
-            "tender_id": str(existing.id),
-            "title": existing.title,
-            "status": existing.status,
-            "message": "Tender already in your active workspace.",
-            "redirect_url": f"/workspace/{existing.id}",
-        }
+        return {"tender_id": str(existing.id), "title": existing.title, "status": existing.status,
+                "message": "Tender already in your workspace.", "redirect_url": f"/workspace/{existing.id}"}
 
-    # 3. Create fresh Tender record
-    new_tender = Tender(
+    try:
+        t = await feed.tender(irn)
+    except TenderFeedError as exc:
+        raise _feed_http_error(exc) from exc
+
+    dates = t.get("dates") or {}
+    buyer_chain = (t.get("buyer") or {}).get("chain") or []
+    src = t.get("source") or {}
+    tender = Tender(
         id=uuid.uuid4(),
         tenant_id=user.tenant_id,
-        title=match["title"],
-        authority=match["authority"],
-        reference_no=match["reference_no"],
-        estimated_value_inr=match["estimated_value_inr"],
-        emd_inr=match["emd_inr"],
-        contract_period_years=match["contract_period_years"],
-        closing_at=datetime.fromisoformat(match["closing_at"]),
-        readiness_score=78,
-        status="ready",
+        title=(t.get("title") or "Imported tender")[:512],
+        authority=" / ".join(buyer_chain[-2:])[:255] or None,
+        reference_no=(t.get("ref_no") or irn)[:128],
+        estimated_value_inr=t.get("value_inr"),
+        emd_inr=t.get("emd_inr"),
+        closing_at=_parse_dt(dates.get("bid_submission_end")),
+        status="processing",
         summary_jsonb={
-            "portal": match["portal"],
-            "category": match["category"],
-            "location": match["location"],
-            "imported_at": datetime.now().isoformat(),
+            "itr_irn": irn,
+            "portal": src.get("name"),
+            "portal_tender_id": src.get("tender_id"),
+            "category": t.get("category"),
+            "location": (t.get("location") or {}).get("text"),
+            "source_url": t.get("url"),
+            "dates": dates,
+            "flags": t.get("flags"),
+            "corrigenda_count": len(t.get("corrigenda") or []),
+            "imported_at": datetime.now(timezone.utc).isoformat(),
         },
     )
-    db.add(new_tender)
+    db.add(tender)
     await db.flush()
+    # Server-side metering: importing = reading the tender ("read" stage, daily free pass applies).
+    # Raises 402 (and rolls back the tender) when credits are short.
+    charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "read", tender.id)
 
-    # 4. Attach sample requirements & BOQ items
-    req_turnover = TenderRequirement(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=new_tender.id,
-        category="financial",
-        title=f"Minimum Average Annual Turnover (₹{match['min_turnover_inr']/1e7:.2f} Cr)",
-        exact_snippet=f"The bidder must have achieved a minimum average annual financial turnover of Rs. {match['min_turnover_inr']/1e7:.2f} Cr during the last 3 financial years.",
-        numeric_value=match["min_turnover_inr"],
-        is_mandatory=True,
-        clause_ref="Clause 4.1",
-        page_number=6,
-    )
-    req_sw = TenderRequirement(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=new_tender.id,
-        category="experience",
-        title="Similar Work Criteria (Rule 1x80 / 2x50 / 3x40)",
-        exact_snippet=match["similar_work_desc"],
-        numeric_value=match["estimated_value_inr"] * 0.8,
-        is_mandatory=True,
-        clause_ref="Clause 4.2",
-        page_number=8,
-    )
-    req_emd = TenderRequirement(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=new_tender.id,
-        category="submission",
-        title=f"Earnest Money Deposit (₹{match['emd_inr']/1e5:.2f} Lakhs)",
-        exact_snippet=f"EMD of Rs. {match['emd_inr']:,.2f} is mandatory unless exempted under GFR 170 for registered MSEs.",
-        numeric_value=match["emd_inr"],
-        is_mandatory=True,
-        clause_ref="Clause 1.8",
-        page_number=3,
-    )
-
-    # Add sample BOQ
-    boq = BOQItem(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=new_tender.id,
-        item_no="01.01",
-        description="Supply and laying of pipeline conforming to Indian Standards",
-        quantity=14500.0,
-        unit="RMT",
-        estimated_rate=12500.0,
-        amount=18_12_50_000.0,
-    )
-    db.add_all([req_turnover, req_sw, req_emd, boq])
-    await db.flush()
-
-    # Initial compliance evaluations
-    comp1 = ComplianceResult(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=new_tender.id,
-        requirement_id=req_turnover.id,
-        status="COMPLIANT",
-        company_value_display="Avg: ₹16.23 Cr",
-        deterministic_pass=True,
-        rationale="3-year average turnover of ₹16.23 Cr exceeds mandatory threshold.",
-    )
-    comp2 = ComplianceResult(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=new_tender.id,
-        requirement_id=req_sw.id,
-        status="COMPLIANT",
-        company_value_display="Rule 2x50 Satisfied",
-        deterministic_pass=True,
-        rationale="Two works of ₹28.50 Cr and ₹26.10 Cr exceed 50% threshold.",
-    )
-    comp3 = ComplianceResult(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=new_tender.id,
-        requirement_id=req_emd.id,
-        status="EXEMPTION_AVAILABLE",
-        company_value_display="100% EMD Waiver",
-        deterministic_pass=True,
-        rationale="Exempted under GFR 2017 Rule 170 via valid Udyam registration.",
-    )
-    db.add_all([comp1, comp2, comp3])
-
+    docs = [d for d in (t.get("documents") or []) if d.get("kind") in IMPORT_DOC_KINDS]
+    docs = docs[: get_settings().itr_max_import_docs]
+    # Durable: the tender, the charge and the import job commit together.
+    await jobs_svc.enqueue(db, jobs_svc.KIND_DISCOVERY_IMPORT, {
+        "tenant_id": str(user.tenant_id), "tender_id": str(tender.id), "irn": irn, "docs": docs,
+    }, dedupe_key=str(tender.id))
     await db.commit()
-    await db.refresh(new_tender)
+    jobs_svc.wake()
 
-    logger.info("discovery_tender_imported", tender_id=str(new_tender.id), title=new_tender.title)
+    logger.info("discovery_tender_imported", tender_id=str(tender.id), irn=irn, docs=len(docs))
+    return {"tender_id": str(tender.id), "title": tender.title, "status": tender.status,
+            "documents_queued": len(docs),
+            "credits_charged": charge.cost, "daily_pass_used": charge.daily_pass_used,
+            "available_credits": charge.balance,
+            "message": f"Importing '{tender.title}' with {len(docs)} document(s).",
+            "redirect_url": f"/workspace/{tender.id}"}
 
-    return {
-        "tender_id": str(new_tender.id),
-        "title": new_tender.title,
-        "status": new_tender.status,
-        "message": f"Successfully imported '{new_tender.title}' into Copilot workspace.",
-        "redirect_url": f"/workspace/{new_tender.id}",
-    }
+
+async def import_documents_job(payload: dict[str, Any]) -> None:
+    """
+    Job `discovery_import`: download each listed document, store it and queue its `ingest_document` job.
+    Safe to retry: document ids are derived from (tender, ITR document id), and a document already stored
+    by an earlier attempt is not downloaded or queued again.
+    """
+    tenant_id, tender_id = uuid.UUID(payload["tenant_id"]), uuid.UUID(payload["tender_id"])
+    docs: list[dict[str, Any]] = payload.get("docs") or []
+    feed = get_tender_feed()
+    if feed is None:
+        raise RuntimeError("Live tender feed is not configured (ITR_API_KEY missing).")
+
+    storage = get_storage_backend()
+    session_factory = get_session_factory()
+    queued = 0
+    for d in docs:
+        name = d.get("name") or f"document_{d.get('id')}"
+        doc_id = uuid.uuid5(tender_id, f"itr-doc:{d.get('id')}")
+        async with session_factory() as db:
+            if await db.get(TenderDocument, doc_id) is not None:
+                queued += 1
+                continue
+        try:
+            dl = await feed.download(int(d["id"]))
+            for _ in range(3):  # ITR returns 202 "waiting" while it fetches from the portal
+                if dl.get("status") == "ready":
+                    break
+                await asyncio.sleep(min(int(dl.get("retry_after") or 5), 20))
+                dl = await feed.download(int(d["id"]))
+            if dl.get("status") != "ready":
+                logger.warning("discovery_doc_not_ready", tender_id=str(tender_id), doc=name)
+                continue
+            content = await feed.fetch_file(dl["download_url"])
+        except (TenderFeedError, KeyError, ValueError) as exc:
+            logger.warning("discovery_doc_download_failed", tender_id=str(tender_id), doc=name, error=str(exc))
+            continue
+
+        category = DOC_KIND_TO_CATEGORY.get(d.get("kind"), "tender")
+        storage_key = make_storage_key(tenant_id, tender_id, name)
+        await storage.put(storage_key, content, "application/octet-stream")
+        async with session_factory() as db:
+            db.add(TenderDocument(
+                id=doc_id, tenant_id=tenant_id, tender_id=tender_id, filename=name[:512],
+                doc_category=category, storage_key=storage_key,
+                is_corrigendum=category == "corrigendum", processing_status="queued",
+            ))
+            await jobs_svc.enqueue(db, jobs_svc.KIND_INGEST_DOCUMENT, {
+                "tenant_id": str(tenant_id), "tender_id": str(tender_id), "doc_id": str(doc_id),
+                "storage_key": storage_key, "filename": name, "doc_category": category,
+                "is_corrigendum": category == "corrigendum",
+            }, dedupe_key=str(doc_id))
+            await db.commit()
+        jobs_svc.wake()
+        queued += 1
+
+    if queued == 0:
+        from app.services.ingestion import fail_tender_and_refund
+        msg = "No documents could be downloaded from the portal. Upload them manually."
+        await fail_tender_and_refund(tenant_id, tender_id, msg, "import_no_documents")
+        async with session_factory() as db:
+            tender = await db.get(Tender, tender_id)
+            if tender:
+                tender.summary_jsonb = {**(tender.summary_jsonb or {}), "import_error": msg}
+                await db.commit()
+    logger.info("discovery_import_documents_done", tender_id=str(tender_id), queued=queued, total=len(docs))

@@ -1,26 +1,37 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" sizes="64x64" href="/bidbharo-favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="canonical" href="https://bidbharo.com/" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#060b18" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#eef3fa" media="(prefers-color-scheme: light)" />
-    <title>BidBharo — AI Tender Documentation &amp; Bid Intelligence</title>
-    <meta name="description" content="BidBharo: AI-powered tender documentation, Company Vault pre-qualification, criteria verification, and submission-ready bid package compilation for Indian contractors." />
-    
-    <!-- Typography Stack: Google Sans + Plus Jakarta Sans + Newsreader (Curvy Roman Serif) + JetBrains Mono -->
+    <meta name="theme-color" content="#eef1f6" />
+    <title>BidBharo: check tender eligibility and build bid files</title>
+    <meta name="description" content="Upload a tender or pick an open one. BidBharo checks every eligibility clause against your company papers, shows the page it came from, and prepares your bid file." />
+    <meta property="og:title" content="BidBharo: know if you can bid before you spend on the tender" />
+    <meta property="og:description" content="Eligibility checks with page-level proof and ready bid files for Indian government tenders." />
+    <meta property="og:image" content="https://bidbharo.com/bidbharo-logo-light.png" />
+    <meta property="og:url" content="https://bidbharo.com/" />
+    <meta property="og:type" content="website" />
+    <script>
+      // Apply saved theme before first paint to avoid a flash.
+      try {
+        var t = localStorage.getItem('bidkaro_theme') || 'light';
+        if (t === 'auto') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preconnect" href="https://checkout.razorpay.com" />
-    <link rel="dns-prefetch" href="https://checkout.razorpay.com" />
-    <link href="https://fonts.googleapis.com/css?family=Google+Sans:400,500,600,700&display=swap" rel="stylesheet" />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400..800;1,400..800&family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..700&family=JetBrains+Mono:ital,wght@0,400..700;1,400..700&display=swap" rel="stylesheet" />
-    <!-- Google Identity Services for Google OAuth SSO -->
+    <link href="https://fonts.googleapis.com/css2?family=Anek+Latin:wdth,wght@75..100,500..700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
     <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
   <body>
+    <noscript>BidBharo needs JavaScript to run.</noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

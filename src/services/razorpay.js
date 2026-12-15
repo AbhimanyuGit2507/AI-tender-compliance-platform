@@ -56,9 +56,9 @@ export const FALLBACK_PACKS = [
     effective: '₹199 / tender',
     features: [
       'Complete 1 full tender lifecycle from NIT screening to .DOCX bundle',
-      'Stage 1: NIT & Commercial Red Flags Screening (15 Cr)',
-      'Stage 2: Detailed Eligibility & Risk Audit (+25 Cr)',
-      'Stage 3: Technical Proposal, Undertakings & Priced BOQ (+60 Cr)',
+      'Stage 1: NIT & Commercial Red Flags Screening (15 credits)',
+      'Stage 2: Detailed Eligibility & Risk Audit (+25 credits)',
+      'Stage 3: Technical Proposal, Undertakings & Priced BOQ (+60 credits)',
       '1 Corrigendum Impact Sync included',
     ],
   },

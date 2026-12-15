@@ -26,6 +26,18 @@ _engine = None
 _async_session_factory = None
 
 
+def engine_connect_args(database_url: str) -> dict:
+    """SSL connect_args for a remote cloud database (Render / Neon / Supabase). Shared with alembic/env.py."""
+    connect_args: dict = {}
+    if "render.com" in database_url or "oregon-postgres" in database_url or "dpg-" in database_url:
+        import ssl
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        connect_args["ssl"] = ssl_ctx
+    return connect_args
+
+
 def get_engine():
     global _engine
     if _engine is None:
@@ -33,14 +45,7 @@ def get_engine():
         is_worker = os.environ.get("CELERY_WORKER", "").lower() in ("1", "true", "yes")
         is_testing = "pytest" in sys.modules or settings.app_env == "test"
 
-        # Prepare connect_args for SSL if on remote cloud database (Render / Neon / Supabase)
-        connect_args = {}
-        if "render.com" in settings.database_url or "oregon-postgres" in settings.database_url or "dpg-" in settings.database_url:
-            import ssl
-            ssl_ctx = ssl.create_default_context()
-            ssl_ctx.check_hostname = False
-            ssl_ctx.verify_mode = ssl.CERT_NONE
-            connect_args["ssl"] = ssl_ctx
+        connect_args = engine_connect_args(settings.database_url)
 
         if is_worker or is_testing:
             _engine = create_async_engine(

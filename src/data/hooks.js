@@ -1,0 +1,243 @@
+// Server state for the app. The server is the source of truth (UX_SPEC §1, §6).
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import api from '../services/api';
+
+export const qk = {
+  tenders: ['tenders'],
+  tender: (id) => ['tender', id],
+  compliance: (id) => ['compliance', id],
+  boq: (id) => ['boq', id],
+  corrigenda: (id) => ['corrigenda', id],
+  generated: (id) => ['generated', id],
+  vault: ['vault'],
+  companyDocs: ['company-docs'],
+  credits: ['credits'],
+  wallet: ['wallet'],
+  ledger: (page) => (page ? ['ledger', page] : ['ledger']),
+  plans: ['plans'],
+  feed: (filters) => ['feed', filters],
+};
+
+/** Anything that can charge, refund or top up credits changes the balance and the ledger. */
+export function invalidateBilling(qc) {
+  qc.invalidateQueries({ queryKey: qk.credits });
+  qc.invalidateQueries({ queryKey: qk.ledger() });
+  qc.invalidateQueries({ queryKey: qk.wallet });
+}
+
+export { BID_STAGES, STAGE_LABEL, DEFAULT_COSTS, toTender, nextAction } from './tender';
+import { DEFAULT_COSTS, toTender } from './tender';
+
+/* ── Tenders ─────────────────────────────────────────── */
+export function useTenders() {
+  return useQuery({
+    queryKey: qk.tenders,
+    queryFn: async () => (await api.listTenders()).map(toTender),
+    refetchInterval: (q) => (q.state.data?.some((t) => t.processing) ? 5000 : false),
+  });
+}
+
+export function useTender(id) {
+  return useQuery({
+    queryKey: qk.tender(id),
+    queryFn: async () => toTender(await api.getTender(id)),
+    enabled: Boolean(id),
+    refetchInterval: (q) => (q.state.data?.processing ? 4000 : false),
+  });
+}
+
+export function useUploadTender() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ files, title }) => api.uploadTender(files, title),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.tenders });
+    },
+    onSettled: () => invalidateBilling(qc),
+  });
+}
+
+export function useUpdateTender() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, patch }) => api.updateTender(id, patch),
+    onMutate: async ({ id, patch }) => {
+      await qc.cancelQueries({ queryKey: qk.tenders });
+      const prev = qc.getQueryData(qk.tenders);
+      if (prev && patch.bid_stage) {
+        qc.setQueryData(qk.tenders, prev.map((t) => (t.id === id ? { ...t, stage: patch.bid_stage } : t)));
+      }
+      return { prev };
+    },
+    onError: (_e, _v, ctx) => ctx?.prev && qc.setQueryData(qk.tenders, ctx.prev),
+    onSettled: (_d, _e, { id }) => {
+      qc.invalidateQueries({ queryKey: qk.tenders });
+      qc.invalidateQueries({ queryKey: qk.tender(id) });
+      // Lost/dropped moves the tender's EMD to "refund due" on the server.
+      qc.invalidateQueries({ queryKey: ['instruments'] });
+      qc.invalidateQueries({ queryKey: ['instrument-summary'] });
+    },
+  });
+}
+
+export function useDeleteTender() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id) => api.deleteTender(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.tenders }),
+  });
+}
+
+export function useAddTenderDocuments(id) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ files, category }) => api.addTenderDocuments(id, files, category),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.tender(id) });
+      qc.invalidateQueries({ queryKey: qk.boq(id) });
+      qc.invalidateQueries({ queryKey: qk.corrigenda(id) });
+    },
+    onSettled: () => invalidateBilling(qc), // re-reading is a read: free if already paid
+  });
+}
+
+/* ── Tender sub-resources ────────────────────────────── */
+export function useCompliance(id, enabled = true) {
+  return useQuery({
+    queryKey: qk.compliance(id),
+    queryFn: () => api.getComplianceMatrix(id),
+    enabled: Boolean(id) && enabled,
+  });
+}
+
+export function useRunEligibility(id) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.runComplianceCheck(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.compliance(id) });
+      qc.invalidateQueries({ queryKey: qk.tender(id) });
+      qc.invalidateQueries({ queryKey: qk.tenders });
+    },
+    onSettled: () => invalidateBilling(qc),
+  });
+}
+
+export function useBOQ(id) {
+  return useQuery({ queryKey: qk.boq(id), queryFn: () => api.getBOQ(id), enabled: Boolean(id) });
+}
+
+export function useCorrigenda(id) {
+  return useQuery({ queryKey: qk.corrigenda(id), queryFn: () => api.getCorrigenda(id), enabled: Boolean(id) });
+}
+
+export function useGeneratedDocs(id, enabled = true) {
+  return useQuery({
+    queryKey: qk.generated(id),
+    queryFn: () => api.listGeneratedDocuments(id),
+    enabled: Boolean(id) && enabled,
+  });
+}
+
+export function useCompileBid(id) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (customFields = {}) => api.compileBid(id, 'all', customFields),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.generated(id) });
+      qc.invalidateQueries({ queryKey: qk.tender(id) });
+      qc.invalidateQueries({ queryKey: qk.tenders });
+    },
+    onSettled: () => invalidateBilling(qc),
+  });
+}
+
+export function useFinalCheck(id) {
+  return useMutation({ mutationFn: () => api.runFinalAudit(id) });
+}
+
+export function usePreBidQueries(id, enabled = true) {
+  return useQuery({ queryKey: ['prebid', id], queryFn: () => api.getPreBidQueries(id), enabled: Boolean(id) && enabled });
+}
+
+export function useAsk(id) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (question) => api.queryRAG(id, question),
+    onSettled: () => invalidateBilling(qc),
+  });
+}
+
+/* ── Company ─────────────────────────────────────────── */
+export function useVault() {
+  return useQuery({ queryKey: qk.vault, queryFn: () => api.getCompanyVault() });
+}
+
+export function useUpdateVault() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data) => api.updateCompanyVault(data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.vault }),
+  });
+}
+
+export function useCompanyDocuments() {
+  return useQuery({ queryKey: qk.companyDocs, queryFn: () => api.listCompanyDocuments() });
+}
+
+/* ── Credits & plans ─────────────────────────────────── */
+export function useCredits({ enabled = true } = {}) {
+  return useQuery({
+    queryKey: qk.credits,
+    enabled,
+    queryFn: async () => {
+      const c = await api.getCredits();
+      const balance = c?.available_credits ?? c?.credit_balance ?? 0;
+      return {
+        balance,
+        planTier: c?.plan_tier || null,
+        costs: { ...DEFAULT_COSTS, ...(c?.costs || {}) },
+        dailyFreeAvailable: Boolean(c?.daily_free_available),
+        docReadsUsed: c?.company_doc_reads_used ?? null,
+        docReadsLimit: c?.company_doc_reads_limit ?? null,
+        expiresAt: c?.expires_at || null,
+      };
+    },
+    staleTime: 30_000,
+  });
+}
+
+export function useWallet() {
+  return useQuery({ queryKey: qk.wallet, queryFn: () => api.getCompanyCredits() });
+}
+
+export function useLedger(page) {
+  return useQuery({ queryKey: qk.ledger(page), queryFn: () => api.getLedger(page), placeholderData: (prev) => prev });
+}
+
+export function usePlans() {
+  return useQuery({ queryKey: qk.plans, queryFn: () => api.listPlans(), staleTime: 300_000 });
+}
+
+/* ── Discovery feed ──────────────────────────────────── */
+export function useDiscoveryFeed(filters) {
+  return useInfiniteQuery({
+    queryKey: qk.feed(filters),
+    queryFn: ({ pageParam }) => api.getDiscoveryFeed({ ...filters, page: pageParam }),
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last?.has_more ? last.page + 1 : undefined),
+    staleTime: 120_000,
+    retry: (count, err) => err?.status !== 503 && count < 1,
+  });
+}
+
+export function useImportTender() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (irn) => api.importDiscoveryTender(irn),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.tenders });
+    },
+    onSettled: () => invalidateBilling(qc),
+  });
+}

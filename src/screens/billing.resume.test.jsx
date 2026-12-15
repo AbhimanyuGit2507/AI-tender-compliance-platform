@@ -1,0 +1,52 @@
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderWithProviders } from '../test/render';
+import Billing from './Billing';
+
+const checkout = vi.fn();
+vi.mock('../services/razorpay', () => ({ startRazorpayCheckout: (opts) => checkout(opts) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { email: 'a@b.in' }, refreshUser: () => {} }) }));
+vi.mock('../data/company', () => ({ useInvoice: () => ({ data: null }) }));
+vi.mock('../data/hooks', () => {
+  const costs = { read: 15, eligibility: 25, bid_file: 60, question: 1 };
+  return {
+    DEFAULT_COSTS: costs,
+    invalidateBilling: () => {},
+    useCredits: () => ({ data: { balance: 10, costs, dailyFreeAvailable: false } }),
+    usePlans: () => ({ data: [{ tier_id: 'p1', name: 'Starter', credits: 100, price_inr: 249 }] }),
+    useLedger: () => ({ data: { items: [], total: 0 } }),
+    useWallet: () => ({ data: { invoices: [] } }),
+    useVault: () => ({ data: {} }),
+    useTender: (id) => ({ data: id === 't1' ? { id: 't1', title: 'Road work' } : undefined }),
+  };
+});
+
+const route = '/billing?next=%2Ftenders%2Ft1%2Feligibility&action=eligibility';
+
+describe('Billing resume after 402', () => {
+  beforeEach(() => {
+    checkout.mockReset();
+    vi.stubGlobal('fetch', vi.fn());
+  });
+
+  it('says what the credits are for before payment', () => {
+    renderWithProviders(<Billing />, { route });
+    expect(screen.getByText(/you need 25 credits to check eligibility/i)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /back to road work/i })).toBeNull();
+  });
+
+  it('shows the return link after a successful payment and does not auto-charge', async () => {
+    checkout.mockImplementation((o) => o.onSuccess({ creditsAdded: 100 }));
+    renderWithProviders(<Billing />, { route });
+    await userEvent.click(screen.getByRole('button', { name: /pay/i }));
+    const link = await screen.findByRole('link', { name: /back to road work: check eligibility/i });
+    expect(link).toHaveAttribute('href', '/tenders/t1/eligibility?run=eligibility');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('ignores an unsafe next', () => {
+    renderWithProviders(<Billing />, { route: '/billing?next=%2F%2Fevil.com&action=read' });
+    expect(screen.queryByText(/you need/i)).toBeNull();
+  });
+});

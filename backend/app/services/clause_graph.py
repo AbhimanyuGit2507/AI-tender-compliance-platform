@@ -52,9 +52,10 @@ class ResolvedPrecedenceResult:
 class StatutoryClauseGraphEngine:
     """Evaluates conflicting contract terms and resolves authoritative active terms."""
 
-    def __init__(self, db: AsyncSession, tender_id: uuid.UUID):
+    def __init__(self, db: AsyncSession, tender_id: uuid.UUID, tenant_id: uuid.UUID):
         self.db = db
         self.tender_id = tender_id
+        self.tenant_id = tenant_id
 
     async def resolve_clause_conflict(self, clause_topic: str) -> ResolvedPrecedenceResult:
         """
@@ -63,12 +64,16 @@ class StatutoryClauseGraphEngine:
         """
         # Fetch requirements matching topic
         reqs_res = await self.db.execute(
-            select(TenderRequirement).where(TenderRequirement.tender_id == self.tender_id)
+            select(TenderRequirement).where(
+                TenderRequirement.tender_id == self.tender_id, TenderRequirement.tenant_id == self.tenant_id
+            )
         )
         all_reqs = reqs_res.scalars().all()
 
         corr_res = await self.db.execute(
-            select(CorrigendumChange).where(CorrigendumChange.tender_id == self.tender_id)
+            select(CorrigendumChange).where(
+                CorrigendumChange.tender_id == self.tender_id, CorrigendumChange.tenant_id == self.tenant_id
+            )
         )
         all_corr = corr_res.scalars().all()
 

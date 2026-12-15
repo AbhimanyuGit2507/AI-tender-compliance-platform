@@ -22,7 +22,7 @@ export function AdminEconomicsTab({
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
             <div>
               <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 6 }}>
-                Stage 1: NIT Intake (Cr)
+                Stage 1: NIT Intake (credits)
               </label>
               <input
                 type="number"
@@ -46,7 +46,7 @@ export function AdminEconomicsTab({
 
             <div>
               <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 6 }}>
-                Stage 2 Delta Cost (Cr)
+                Stage 2 Delta Cost (credits)
               </label>
               <input
                 type="number"
@@ -70,7 +70,7 @@ export function AdminEconomicsTab({
 
             <div>
               <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 6 }}>
-                Stage 3 Delta Cost (Cr)
+                Stage 3 Delta Cost (credits)
               </label>
               <input
                 type="number"
@@ -94,7 +94,7 @@ export function AdminEconomicsTab({
 
             <div>
               <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 6 }}>
-                Free Trial Grant (Cr)
+                Free Trial Grant (credits)
               </label>
               <input
                 type="number"

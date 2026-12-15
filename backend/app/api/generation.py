@@ -4,6 +4,7 @@ POST /api/generation/{tender_id}/compile          — Compile sections or comple
 GET  /api/generation/{tender_id}/documents        — List generated documents
 POST /api/generation/{tender_id}/audit            — Run Two-Layer Pre-Submission Audit
 GET  /api/generation/{tender_id}/download/{doc_id}— Download compiled .docx document
+Everything except /compile requires the "bid_file" stage to be paid (402 stage_locked).
 """
 from __future__ import annotations
 
@@ -29,7 +30,9 @@ from app.models import (
     TenderRequirement,
 )
 from app.schemas.schemas import DocumentGenerateRequest, GeneratedDocumentRead
+from app.services import credits as credits_svc
 from app.services.bid_compiler import BidCompilerService
+from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
 from app.services.storage import get_storage_backend, make_storage_key
 
 logger = structlog.get_logger(__name__)
@@ -55,6 +58,22 @@ async def compile_bid_documents(
     if not tender:
         raise HTTPException(status_code=404, detail="Tender not found")
 
+    # Server-side metering: the "bid_file" stage is charged once per tender (402 when short).
+    charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "bid_file", tender_id)
+    await db.commit()
+    try:
+        return await _compile(tender_id, tender, body, db, user)
+    except BaseException as exc:
+        if not charge.idempotent:
+            await db.rollback()
+            await credits_svc.refund(db, user.tenant_id, tender_id, "bid_file", f"compile_failed:{type(exc).__name__}")
+            await db.commit()
+        if isinstance(exc, LLMUnavailableError):
+            raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
+        raise
+
+
+async def _compile(tender_id: uuid.UUID, tender: Tender, body: DocumentGenerateRequest, db: AsyncSession, user: CurrentUser):
     tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
     tenant = tenant_res.scalar_one_or_none()
     company_name = tenant.name if tenant else "M/s Bidder Organization"
@@ -226,6 +245,7 @@ async def list_generated_documents(
     user: CurrentUser = Depends(get_current_user),
 ):
     """List all previously generated bid document compilations for this tender."""
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "bid_file")
     res = await db.execute(
         select(GeneratedDocument)
         .where(
@@ -260,7 +280,9 @@ async def run_pre_submission_audit(
     - Layer A: Programmatic check for mandatory documents, unresolved [[ACTION REQUIRED]] tags,
                certificate expiries against closing date, and unacknowledged corrigenda.
     - Layer B: Semantic LLM audit checking consistency against tender specifications.
+    Included in the "bid_file" stage: free once it is paid, 402 stage_locked before.
     """
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "bid_file")
     tender_res = await db.execute(
         select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
     )
@@ -340,6 +362,7 @@ async def download_docx(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Download the generated .docx file from object storage."""
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "bid_file")
     res = await db.execute(
         select(GeneratedDocument).where(
             GeneratedDocument.id == doc_id,

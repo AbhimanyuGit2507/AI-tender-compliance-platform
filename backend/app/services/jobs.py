@@ -1,0 +1,387 @@
+"""
+BidBharo — Durable Postgres-backed job queue (no Redis/Celery needed).
+
+  enqueue(db, kind, payload, dedupe_key)  insert a job in the caller's transaction (commit, then wake())
+  JobWorker                               N in-process loops started by the FastAPI lifespan
+  run_one() / drain()                     claim + run one job / run every runnable job (tests, scripts)
+
+Claiming uses `SELECT ... FOR UPDATE SKIP LOCKED`, so several loops or processes never take the same job.
+A failed attempt is retried after job_backoff_base_seconds * 2 ** (attempt - 1). After the last attempt the
+job is `failed` and its kind's on_failure hook runs (for ingestion: tender -> error + "read" refund).
+Running jobs heartbeat `locked_at`; a job whose lock is older than STALE_RUNNING_MINUTES belonged to a
+process that died (Render restarts) and is re-queued, or failed if it has no attempts left.
+
+Dedupe: (kind, dedupe_key) is unique. Enqueueing while that job is queued/running is a no-op; enqueueing
+after it is done/failed re-queues the same row with a fresh attempt budget.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import uuid
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Awaitable, Callable
+
+import structlog
+from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.models import Job
+
+logger = structlog.get_logger(__name__)
+
+KIND_INGEST_DOCUMENT = "ingest_document"
+KIND_DISCOVERY_IMPORT = "discovery_import"
+
+STALE_RUNNING_MINUTES = 10
+HEARTBEAT_SECONDS = 60
+DEFAULT_MAX_ATTEMPTS = 3
+
+
+class JobHandledFailure(Exception):
+    """Raised by a handler that already recorded a permanent failure: mark the job failed, no retry, no hook."""
+
+
+@dataclass
+class JobContext:
+    id: uuid.UUID
+    kind: str
+    attempt: int
+    max_attempts: int
+
+    @property
+    def is_last_attempt(self) -> bool:
+        return self.attempt >= self.max_attempts
+
+
+RunFn = Callable[[dict[str, Any], JobContext], Awaitable[Any]]
+FailFn = Callable[[dict[str, Any], str], Awaitable[Any]]
+
+
+@dataclass
+class _Handler:
+    run: RunFn
+    on_failure: FailFn | None = None
+
+
+_handlers: dict[str, _Handler] = {}
+
+
+def register(kind: str, run: RunFn, on_failure: FailFn | None = None) -> None:
+    _handlers[kind] = _Handler(run, on_failure)
+
+
+# ── Enqueue ─────────────────────────────────────────────────────────
+
+async def enqueue(
+    db: AsyncSession,
+    kind: str,
+    payload: dict[str, Any],
+    dedupe_key: str | None = None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    delay_seconds: float = 0,
+) -> uuid.UUID:
+    """Add a job in the caller's transaction (does NOT commit). Returns the job id (existing one if deduped)."""
+    run_after = func.now() + timedelta(seconds=delay_seconds) if delay_seconds else func.now()
+    stmt = pg_insert(Job).values(
+        id=uuid.uuid4(), kind=kind, payload=payload, dedupe_key=dedupe_key,
+        max_attempts=max_attempts, run_after=run_after, status="queued", attempts=0,
+    )
+    stmt = stmt.on_conflict_do_update(
+        constraint="uq_jobs_kind_dedupe",
+        set_={
+            "status": "queued", "attempts": 0, "payload": stmt.excluded.payload,
+            "max_attempts": stmt.excluded.max_attempts, "run_after": stmt.excluded.run_after,
+            "last_error": None, "locked_at": None, "locked_by": None, "updated_at": func.now(),
+        },
+        where=Job.status.in_(("done", "failed")),
+    ).returning(Job.id)
+    row = (await db.execute(stmt)).first()
+    if row is not None:
+        return row[0]
+    # In flight already: dedupe.
+    existing = await db.execute(select(Job.id).where(Job.kind == kind, Job.dedupe_key == dedupe_key))
+    job_id = existing.scalar_one()
+    logger.info("job_deduped", kind=kind, dedupe_key=dedupe_key, job_id=str(job_id))
+    return job_id
+
+
+async def has_pending_jobs(db: AsyncSession, tender_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Tender ids that still have a queued or running job."""
+    if not tender_ids:
+        return set()
+    res = await db.execute(
+        select(Job.payload["tender_id"].astext).where(
+            Job.status.in_(("queued", "running")),
+            Job.payload["tender_id"].astext.in_([str(t) for t in tender_ids]),
+        )
+    )
+    return {uuid.UUID(v) for v in res.scalars().all() if v}
+
+
+# ── Claim / run ─────────────────────────────────────────────────────
+
+_CLAIM_SQL = """
+UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_at = now(), locked_by = :worker,
+                updated_at = now()
+WHERE id = (
+    SELECT id FROM jobs
+    WHERE status = 'queued' AND run_after <= now() {extra}
+    ORDER BY run_after, created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+RETURNING id, kind, payload, attempts, max_attempts
+"""
+
+
+def _session():
+    from app.core.database import get_session_factory
+    return get_session_factory()()
+
+
+async def _claim(worker_id: str, tender_id: uuid.UUID | None = None, kinds: tuple[str, ...] | None = None):
+    extra, params = "", {"worker": worker_id}
+    if tender_id is not None:
+        extra, params["tid"] = "AND payload->>'tender_id' = :tid", str(tender_id)
+    if kinds:
+        extra += " AND kind = ANY(:kinds)"
+        params["kinds"] = list(kinds)
+    async with _session() as db:
+        row = (await db.execute(text(_CLAIM_SQL.format(extra=extra)), params)).first()
+        await db.commit()
+    return row
+
+
+async def _heartbeat(job_id: uuid.UUID, worker_id: str) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        try:
+            async with _session() as db:
+                await db.execute(
+                    text("UPDATE jobs SET locked_at = now() WHERE id = :id AND locked_by = :w AND status = 'running'"),
+                    {"id": job_id, "w": worker_id},
+                )
+                await db.commit()
+        except Exception as exc:  # pragma: no cover - best effort
+            logger.warning("job_heartbeat_failed", job_id=str(job_id), error=str(exc)[:200])
+
+
+async def _finish(job_id: uuid.UUID, sql: str, **params) -> None:
+    async with _session() as db:
+        await db.execute(text(sql), {"id": job_id, **params})
+        await db.commit()
+
+
+async def _run_failure_hook(kind: str, payload: dict[str, Any], error: str) -> None:
+    handler = _handlers.get(kind)
+    if handler is None or handler.on_failure is None:
+        return
+    try:
+        await handler.on_failure(payload, error)
+    except Exception as exc:
+        logger.error("job_failure_hook_failed", kind=kind, error=str(exc)[:500])
+
+
+async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
+                  kinds: tuple[str, ...] | None = None) -> bool:
+    """Claim and run one runnable job (optionally only one tender's, or only some kinds). False if none."""
+    row = await _claim(worker_id, tender_id, kinds)
+    if row is None:
+        return False
+    job_id, kind, payload, attempt, max_attempts = row
+    ctx = JobContext(job_id, kind, attempt, max_attempts)
+    log = logger.bind(job_id=str(job_id), kind=kind, attempt=attempt, max_attempts=max_attempts)
+    handler = _handlers.get(kind)
+    hb = asyncio.create_task(_heartbeat(job_id, worker_id))
+    try:
+        if handler is None:
+            raise RuntimeError(f"No handler registered for job kind '{kind}'")
+        await handler.run(payload, ctx)
+    except asyncio.CancelledError:
+        # Shutdown mid-run: hand the job back without spending the attempt.
+        await asyncio.shield(_finish(
+            job_id, "UPDATE jobs SET status='queued', attempts=GREATEST(attempts-1,0), locked_at=NULL, "
+                    "locked_by=NULL, updated_at=now() WHERE id=:id"))
+        raise
+    except JobHandledFailure as exc:
+        await _finish(job_id, "UPDATE jobs SET status='failed', last_error=:err, locked_at=NULL, "
+                              "updated_at=now() WHERE id=:id", err=str(exc)[:2000] or "failed")
+        log.warning("job_failed_handled", error=str(exc)[:300])
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"[:2000]
+        if attempt < max_attempts:
+            delay = get_settings().job_backoff_base_seconds * (2 ** (attempt - 1))
+            await _finish(
+                job_id,
+                "UPDATE jobs SET status='queued', run_after=now() + make_interval(secs => :delay), "
+                "last_error=:err, locked_at=NULL, locked_by=NULL, updated_at=now() WHERE id=:id",
+                delay=float(delay), err=error,
+            )
+            log.warning("job_retry_scheduled", error=error, delay_seconds=delay)
+        else:
+            await _finish(job_id, "UPDATE jobs SET status='failed', last_error=:err, locked_at=NULL, "
+                                  "updated_at=now() WHERE id=:id", err=error)
+            log.error("job_failed", error=error)
+            await _run_failure_hook(kind, payload, error)
+    else:
+        await _finish(job_id, "UPDATE jobs SET status='done', last_error=NULL, locked_at=NULL, "
+                              "updated_at=now() WHERE id=:id")
+        log.info("job_done")
+    finally:
+        hb.cancel()
+    return True
+
+
+async def drain(tender_id: uuid.UUID | None = None, max_jobs: int = 200) -> int:
+    """Run runnable jobs inline until none is left (optionally only one tender's). Returns jobs run."""
+    ran = 0
+    while ran < max_jobs and await run_one("drain", tender_id):
+        ran += 1
+    return ran
+
+
+async def recover_stale_jobs() -> int:
+    """Re-queue jobs whose worker died (lock older than STALE_RUNNING_MINUTES); fail those out of attempts."""
+    async with _session() as db:
+        rows = (await db.execute(text(
+            "UPDATE jobs SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END, "
+            "last_error = COALESCE(last_error || ' | ', '') || 'worker stopped while running (restart)', "
+            "locked_at = NULL, locked_by = NULL, run_after = now(), updated_at = now() "
+            "WHERE status = 'running' AND locked_at < now() - make_interval(mins => :mins) "
+            "RETURNING id, kind, payload, status"
+        ), {"mins": STALE_RUNNING_MINUTES})).all()
+        await db.commit()
+    for job_id, kind, payload, new_status in rows:
+        logger.warning("job_recovered", job_id=str(job_id), kind=kind, status=new_status)
+        if new_status == "failed":
+            await _run_failure_hook(kind, payload, "The worker stopped while processing (restart).")
+    return len(rows)
+
+
+# ── Worker loops ────────────────────────────────────────────────────
+
+_wake: asyncio.Event | None = None  # created by JobWorker.start() inside the serving event loop
+
+
+def wake() -> None:
+    """Nudge idle in-process workers after committing new jobs (they also poll)."""
+    if _wake is not None:
+        _wake.set()
+
+
+class JobWorker:
+    def __init__(self, concurrency: int, poll_seconds: float, kinds: tuple[str, ...] | None = None):
+        self.concurrency = concurrency
+        self.kinds = kinds
+        self.poll_seconds = poll_seconds
+        self._tasks: list[asyncio.Task] = []
+        self._stopping = False
+        self._prefix = f"{socket.gethostname()}:{os.getpid()}"
+
+    async def start(self) -> None:
+        global _wake
+        _wake = asyncio.Event()
+        try:
+            await recover_stale_jobs()
+        except Exception as exc:
+            logger.warning("job_recovery_failed", error=str(exc)[:300])
+        self._tasks = [asyncio.create_task(self._loop(f"{self._prefix}:{i}")) for i in range(self.concurrency)]
+        self._tasks.append(asyncio.create_task(self._maintenance()))
+        logger.info("job_workers_started", concurrency=self.concurrency)
+
+    async def stop(self) -> None:
+        self._stopping = True
+        for t in self._tasks:
+            t.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        logger.info("job_workers_stopped")
+
+    async def _loop(self, worker_id: str) -> None:
+        while not self._stopping:
+            try:
+                ran = await run_one(worker_id, kinds=self.kinds)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("job_loop_error", worker=worker_id, error=str(exc)[:300])
+                ran = False
+            if not ran and _wake is not None:
+                try:
+                    await asyncio.wait_for(_wake.wait(), timeout=self.poll_seconds)
+                except asyncio.TimeoutError:
+                    pass
+                _wake.clear()
+
+    async def _maintenance(self) -> None:
+        from app.services import scheduler
+        while not self._stopping:
+            await asyncio.sleep(60)
+            try:
+                await recover_stale_jobs()
+            except Exception as exc:
+                logger.warning("job_recovery_failed", error=str(exc)[:300])
+            try:
+                await scheduler.tick()  # daily digest / reminders (dated dedupe keys: once per day)
+            except Exception as exc:
+                logger.warning("scheduler_tick_failed", error=str(exc)[:300])
+
+
+# ── Handlers ────────────────────────────────────────────────────────
+
+async def _run_ingest(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.ingestion import run_direct_ingestion
+    # Transient errors raise (and are retried); a final or user error is recorded on the tender and returns None.
+    if await run_direct_ingestion(**payload, final_attempt=ctx.is_last_attempt) is None:
+        raise JobHandledFailure("Ingestion failed; the document/tender was marked errored and refunded.")
+
+
+async def _fail_ingest(payload: dict[str, Any], error: str) -> None:
+    from app.services.ingestion import fail_document
+    await fail_document(
+        uuid.UUID(payload["tenant_id"]), uuid.UUID(payload["tender_id"]), uuid.UUID(payload["doc_id"]),
+        "Processing failed. Please re-upload the document.", "job_failed",
+    )
+
+
+async def _run_discovery_import(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.api.discovery import import_documents_job
+    await import_documents_job(payload)
+
+
+async def _fail_discovery_import(payload: dict[str, Any], error: str) -> None:
+    from app.services.ingestion import fail_tender_and_refund
+    await fail_tender_and_refund(
+        uuid.UUID(payload["tenant_id"]), uuid.UUID(payload["tender_id"]),
+        "Documents could not be imported from the portal. Upload them manually.", "import_failed",
+    )
+
+
+register(KIND_INGEST_DOCUMENT, _run_ingest, _fail_ingest)
+register(KIND_DISCOVERY_IMPORT, _run_discovery_import, _fail_discovery_import)
+
+
+async def _run_daily_digest(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.alerts import run_daily_digest
+    await run_daily_digest(payload, ctx)
+
+
+async def _run_daily_reminders(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.reminders import run_daily_reminders
+    await run_daily_reminders(payload, ctx)
+
+
+register("daily_digest", _run_daily_digest)
+register("daily_reminders", _run_daily_reminders)
+
+
+async def _run_ledger_reconcile(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.ledger_reconcile import run_ledger_reconcile
+    await run_ledger_reconcile(payload, ctx)
+
+
+register("ledger_reconcile", _run_ledger_reconcile)

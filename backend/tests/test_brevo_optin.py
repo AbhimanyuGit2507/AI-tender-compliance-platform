@@ -1,5 +1,5 @@
 """
-BidKaro — Unit & Integration Tests for Brevo Opt-In Emailing System
+BidBharo — Unit & Integration Tests for Brevo Opt-In Emailing System
 Tests:
 1. Public newsletter subscription (lead capture)
 2. Opt-in confirmation email dispatch
@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch, MagicMock
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.email.tokens import make_token
 
 
 @pytest.fixture
@@ -24,12 +25,12 @@ class TestBrevoOptInSystem:
 
     @pytest.mark.asyncio
     async def test_public_newsletter_subscribe(self, client):
-        """Test public contractor opting into tender alerts & circulars."""
+        """Double opt-in (PLAN-4 A6): subscribe only sends a confirmation; Brevo is synced on confirm."""
         unique_email = f"lead_{uuid.uuid4().hex[:8]}@infrastructure-tender.in"
 
         with patch("app.services.email_service.EmailService.sync_brevo_contact", new_callable=AsyncMock) as mock_sync, \
              patch("app.services.email_service.EmailService.send_opt_in_confirmation_email", new_callable=AsyncMock) as mock_email:
-            
+
             mock_sync.return_value = {"success": True, "status": "synced", "contact_id": 42}
             mock_email.return_value = {"success": True, "status": "sent"}
 
@@ -43,32 +44,31 @@ class TestBrevoOptInSystem:
                 },
             )
 
-            assert res.status_code == 200, res.text
-            data = res.json()
-            assert data["success"] is True
-            assert data["email"] == unique_email
-            assert "confirmation email" in data["message"].lower()
-
-            mock_sync.assert_called_once()
+            assert res.status_code == 202, res.text
+            assert res.json()["status"] == "pending_confirmation"
+            mock_sync.assert_not_called()
             mock_email.assert_called_once()
+
+            confirm = client.get("/api/newsletter/confirm",
+                                 params={"token": make_token(unique_email, "newsletter_confirm")})
+            assert confirm.status_code == 200
+            mock_sync.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_public_newsletter_unsubscribe(self, client):
-        """Test CAN-SPAM / GDPR one-click unsubscribe."""
+        """Unsubscribe needs the signed token from the email (PLAN-4 A6); an email address alone is refused."""
         unique_email = f"unsub_{uuid.uuid4().hex[:8]}@epc-firm.in"
 
-        # 1. First subscribe
-        with patch("app.services.email_service.EmailService.sync_brevo_contact", new_callable=AsyncMock) as mock_sync:
-            mock_sync.return_value = {"success": True, "status": "synced", "contact_id": "mock-42"}
+        with patch("app.services.email_service.EmailService.send_opt_in_confirmation_email", new_callable=AsyncMock):
             client.post("/api/newsletter/subscribe", json={"email": unique_email})
 
-        # 2. Unsubscribe
         with patch("app.services.email_service.EmailService.unsubscribe_brevo_contact", new_callable=AsyncMock) as mock_unsub:
             mock_unsub.return_value = {"success": True, "status": "unsubscribed"}
 
+            assert client.post("/api/newsletter/unsubscribe", json={"email": unique_email}).status_code == 400
             res = client.post(
                 "/api/newsletter/unsubscribe",
-                json={"email": unique_email},
+                json={"token": make_token(unique_email, "newsletter_unsubscribe")},
             )
 
             assert res.status_code == 200

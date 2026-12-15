@@ -3,8 +3,6 @@ import {
   LayoutDashboard,
   Users,
   CreditCard,
-  Sliders,
-  Cpu,
   Terminal,
   Shield,
   RefreshCw,
@@ -13,15 +11,12 @@ import {
   Lock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { useBidKaroStore } from '../context/BidKaroStoreContext';
 import { PageHeader } from '../components/common/PageHeader';
 import api from '../services/api';
 
 import { AdminOverviewTab } from '../components/admin/AdminOverviewTab';
 import { AdminCustomersTab } from '../components/admin/AdminCustomersTab';
 import { AdminPlansTab } from '../components/admin/AdminPlansTab';
-import { AdminEconomicsTab } from '../components/admin/AdminEconomicsTab';
-import { AdminGovernanceTab } from '../components/admin/AdminGovernanceTab';
 import { AdminLogsTab } from '../components/admin/AdminLogsTab';
 import { AdminModals } from '../components/admin/AdminModals';
 
@@ -34,10 +29,9 @@ const ADMIN_EMAILS = [
 
 export function Admin() {
   const { user } = useAuth();
-  const { deductCredits } = useBidKaroStore();
 
   // Tab State
-  const [activeTab, setActiveTab] = useState('overview'); // overview | customers | plans | economics | governance | logs
+  const [activeTab, setActiveTab] = useState('overview'); // overview | customers | plans | logs
 
   // Data states
   const [metrics, setMetrics] = useState(null);
@@ -57,7 +51,9 @@ export function Admin() {
   const [dossierLoading, setDossierLoading] = useState(false);
   const [creditModalTenant, setCreditModalTenant] = useState(null);
   const [creditDelta, setCreditDelta] = useState(100);
-  const [creditReason, setCreditReason] = useState('Manual administrative credit grant');
+  const [creditReason, setCreditReason] = useState('');
+  // One idempotency key per open credit dialog: a double-click or retry is replayed, never applied twice.
+  const [creditKey, setCreditKey] = useState(null);
   const [creditSubmitting, setCreditSubmitting] = useState(false);
 
   // Plan Edit / Create State
@@ -67,33 +63,6 @@ export function Admin() {
   const [planForm, setPlanForm] = useState(null);
   const [newFeatureText, setNewFeatureText] = useState('');
   const [planSaveSubmitting, setPlanSaveSubmitting] = useState(false);
-
-  // System Settings State
-  const [settingsData, setSettingsData] = useState({});
-  const [settingsLoading, setSettingsLoading] = useState(false);
-  const [stageCostsForm, setStageCostsForm] = useState({
-    stage1: 15,
-    stage2_delta: 25,
-    stage3_delta: 60,
-    free_trial_credits: 25,
-  });
-  const [guestTrialForm, setGuestTrialForm] = useState({
-    daily_free_limit: 1,
-    window_hours: 24,
-    max_pages: 40,
-  });
-  const [aiRoutingForm, setAiRoutingForm] = useState({
-    primary_provider: 'groq',
-    active_model: 'llama-3.3-70b-versatile',
-    temperature: 0.1,
-  });
-  const [governanceForm, setGovernanceForm] = useState({
-    allow_guest_trials: true,
-    brevo_live_email: false,
-    strict_gstin_check: true,
-    maintenance_mode: false,
-  });
-  const [settingsSaving, setSettingsSaving] = useState(false);
 
   // Audit Logs State
   const [logSubTab, setLogSubTab] = useState('audit'); // audit | email
@@ -122,44 +91,11 @@ export function Admin() {
     try {
       setMetricsLoading(true);
       const res = await api.getAdminMetrics();
-      if (res) {
-        setMetrics(res);
-      }
+      setMetrics(res || null);
+      setMetricsError(null);
     } catch (err) {
-      console.warn('Admin metrics API unavailable, falling back to simulated baseline:', err.message);
-      setMetrics({
-        financials: {
-          gross_revenue_inr: 89400.0,
-          total_paid_orders: 45,
-          mrr_estimated_inr: 125000.0,
-        },
-        customer_stats: {
-          total_tenants: 84,
-          active_tenants: 78,
-          paying_tenants: 42,
-          free_trial_users: 36,
-          conversion_rate_pct: 50.0,
-        },
-        pipeline_stats: {
-          total_tenders_analyzed: 312,
-          active_pipeline_value_cr: 1420.5,
-          stage1_screenings: 312,
-          stage2_audits: 184,
-          stage3_compiled_bids: 96,
-        },
-        credit_velocity: {
-          total_credits_minted: 24500,
-          total_credits_burned: 18200,
-          current_system_liability: 6300,
-          avg_burn_per_tender: 58.3,
-        },
-        ai_compute_economics: {
-          estimated_tokens_processed: 48500000,
-          estimated_llm_cost_inr: 1060.4,
-          cost_per_tender_inr: 3.4,
-          gross_software_margin_pct: 98.8,
-        },
-      });
+      setMetrics(null);
+      setMetricsError(err.message || 'Request failed');
     } finally {
       setMetricsLoading(false);
     }
@@ -192,113 +128,12 @@ export function Admin() {
     try {
       setPlansLoading(true);
       const res = await api.getAdminPlans();
-      if (Array.isArray(res) && res.length > 0) {
-        setPlans(res);
-      }
+      setPlans(Array.isArray(res) ? res : []);
     } catch (err) {
-      console.warn('Plans API fallback:', err.message);
-      setPlans([
-        {
-          id: 'single_pack',
-          name: 'Single Tender Pass',
-          badge: 'Quick Start',
-          price_inr: 199.0,
-          credits: 100,
-          effective_per_tender: '₹199 / tender',
-          features: [
-            '1 Complete 3-Stage Tender Run',
-            'Full Stage 1 Screening & Blocker Radar',
-            'Stage 2 Technical Compliance Matrix',
-            'Stage 3 DOCX Cover Letter & Forms A–G',
-          ],
-          is_popular: false,
-          is_active: true,
-        },
-        {
-          id: 'growth_pack',
-          name: 'Active Bidder 5-Pack',
-          badge: 'Most Popular',
-          price_inr: 499.0,
-          credits: 500,
-          effective_per_tender: '₹99.8 / tender',
-          features: [
-            '5 Complete 3-Stage Tender Runs',
-            'All Single Pass Capabilities Included',
-            'Priority Vector Clause Retrieval',
-            'Interactive BOQ Schedule & Corrigendum Diffs',
-            '50% Cost Savings vs Single Pass',
-          ],
-          is_popular: true,
-          is_active: true,
-        },
-        {
-          id: 'pro_contractor',
-          name: 'Enterprise EPC 15-Pack',
-          badge: 'Best Value · 67% Off',
-          price_inr: 999.0,
-          credits: 1500,
-          effective_per_tender: '₹66.6 / tender',
-          features: [
-            '15 Complete 3-Stage Tender Runs',
-            'All Active Bidder Capabilities Included',
-            'Unlimited Copilot Grounded Q&A',
-            'Pre-Submission Red Flag Audits',
-            'Maximum Margin Protection (₹66/tender)',
-          ],
-          is_popular: false,
-          is_active: true,
-        },
-      ]);
+      setPlans([]);
+      showToast(`Plans could not be loaded: ${err.message || 'request failed'}`, 'error');
     } finally {
       setPlansLoading(false);
-    }
-  }, []);
-
-  const fetchSettings = useCallback(async () => {
-    try {
-      setSettingsLoading(true);
-      const res = await api.getAdminSettings();
-      if (res) {
-        setSettingsData(res);
-        const sc = res.stage_costs?.value || res.stage_costs;
-        if (sc) {
-          setStageCostsForm({
-            stage1: sc.stage1 || 15,
-            stage2_delta: sc.stage2_delta || 25,
-            stage3_delta: sc.stage3_delta || 60,
-            free_trial_credits: sc.free_trial_credits || 25,
-          });
-        }
-        const gt = res.guest_trial?.value || res.guest_trial;
-        if (gt) {
-          setGuestTrialForm({
-            daily_free_limit: gt.daily_free_limit || 1,
-            window_hours: gt.window_hours || 24,
-            max_pages: gt.max_pages || 40,
-          });
-        }
-        const ar = res.ai_routing?.value || res.ai_routing;
-        if (ar) {
-          setAiRoutingForm({
-            primary_provider: ar.primary_provider || 'groq',
-            active_model: ar.active_model || 'llama-3.3-70b-versatile',
-            temperature: ar.temperature !== undefined ? ar.temperature : 0.1,
-          });
-        }
-        const gov = res.governance?.value || res.governance;
-        if (gov) {
-          setGovernanceForm({
-            allow_guest_trials: gov.allow_guest_trials ?? true,
-            brevo_live_email: gov.brevo_live_email ?? false,
-            strict_gstin_check: gov.strict_gstin_check ?? true,
-            maintenance_mode: gov.maintenance_mode ?? false,
-          });
-        }
-      }
-    } catch (err) {
-      console.warn('Settings API fallback:', err.message);
-    } finally {
-      setSettingsLoading(false);
     }
   }, []);
 
@@ -329,9 +164,8 @@ export function Admin() {
   useEffect(() => {
     if (activeTab === 'customers') fetchTenants();
     if (activeTab === 'plans') fetchPlans();
-    if (activeTab === 'economics' || activeTab === 'governance') fetchSettings();
     if (activeTab === 'logs') fetchLogs();
-  }, [activeTab, fetchTenants, fetchPlans, fetchSettings, fetchLogs]);
+  }, [activeTab, fetchTenants, fetchPlans, fetchLogs]);
 
   // ── CRM Handlers ──────────────────────────────────────────────────────
   const handleChangeTenantTier = async (tenant, newTier) => {
@@ -354,14 +188,23 @@ export function Admin() {
     }
   };
 
+  const openCreditModal = (tenant) => {
+    setCreditKey(tenant ? crypto.randomUUID() : null);
+    setCreditModalTenant(tenant);
+  };
+
   const handleGrantCredits = async (e) => {
     e.preventDefault();
-    if (!creditModalTenant || !creditDelta) return;
+    if (!creditModalTenant || !creditDelta || !creditKey) return;
     setCreditSubmitting(true);
     try {
-      await api.grantAdminCredits(creditModalTenant.id, creditDelta, creditReason);
-      showToast(`Granted ${creditDelta > 0 ? `+${creditDelta}` : creditDelta} credits to ${creditModalTenant.company_name || creditModalTenant.name}`);
+      const res = await api.grantAdminCredits(creditModalTenant.id, creditDelta, creditReason, creditKey);
+      showToast(
+        `${creditDelta > 0 ? 'Added' : 'Removed'} ${Math.abs(creditDelta)} credits for ${creditModalTenant.company_name || creditModalTenant.name}. ` +
+          `Balance ${res?.old_balance} to ${res?.new_balance} credits.`,
+      );
       setCreditModalTenant(null);
+      setCreditReason('');
       fetchTenants();
       fetchMetrics();
     } catch (err) {
@@ -405,37 +248,6 @@ export function Admin() {
       showToast(err.message || 'Failed to save plan', 'error');
     } finally {
       setPlanSaveSubmitting(false);
-    }
-  };
-
-  // ── Settings Handlers ─────────────────────────────────────────────────
-  const handleSaveStageCosts = async () => {
-    setSettingsSaving(true);
-    try {
-      await api.updateAdminSettings({
-        stage_costs: stageCostsForm,
-        guest_trial: guestTrialForm,
-      });
-      showToast('Stage economic policies saved successfully');
-    } catch (err) {
-      showToast('Failed to update economic policies', 'error');
-    } finally {
-      setSettingsSaving(false);
-    }
-  };
-
-  const handleSaveGovernance = async () => {
-    setSettingsSaving(true);
-    try {
-      await api.updateAdminSettings({
-        ai_routing: aiRoutingForm,
-        governance: governanceForm,
-      });
-      showToast('AI governance and feature flags updated');
-    } catch (err) {
-      showToast('Failed to update governance controls', 'error');
-    } finally {
-      setSettingsSaving(false);
     }
   };
 
@@ -523,7 +335,7 @@ export function Admin() {
       {/* Header */}
       <PageHeader
         title="Executive Admin Control Center"
-        subtitle="360-degree operational command: real-time unit economics, customer CRM, dynamic pricing, and AI routing."
+        subtitle="Revenue, customers, packs and logs from the live database."
         badge="ENTERPRISE OPS"
         breadcrumbs={[
           { label: 'Workspace', to: '/workspace' },
@@ -536,7 +348,6 @@ export function Admin() {
                 fetchMetrics();
                 if (activeTab === 'customers') fetchTenants();
                 if (activeTab === 'plans') fetchPlans();
-                if (activeTab === 'economics' || activeTab === 'governance') fetchSettings();
                 if (activeTab === 'logs') fetchLogs();
                 showToast('Telemetry refreshed from live database');
               }}
@@ -583,11 +394,9 @@ export function Admin() {
         }}
       >
         {[
-          { id: 'overview', label: 'Overview & Unit Economics', icon: LayoutDashboard },
+          { id: 'overview', label: 'Overview', icon: LayoutDashboard },
           { id: 'customers', label: 'Customer CRM', icon: Users, badge: tenantsTotal ? `${tenantsTotal}` : null },
           { id: 'plans', label: 'Plans & Pricing Engine', icon: CreditCard },
-          { id: 'economics', label: 'Credit Economics & Stages', icon: Sliders },
-          { id: 'governance', label: 'Governance & AI Router', icon: Cpu },
           { id: 'logs', label: 'Audit Trail & Brevo Logs', icon: Terminal },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -635,7 +444,9 @@ export function Admin() {
       </div>
 
       {/* ── TAB 1: OVERVIEW & UNIT ECONOMICS ─────────────────────────────── */}
-      {activeTab === 'overview' && <AdminOverviewTab metrics={metrics} />}
+      {activeTab === 'overview' && !metricsLoading && (
+        <AdminOverviewTab metrics={metrics} error={metricsError} onRetry={fetchMetrics} />
+      )}
 
       {/* ── TAB 2: CUSTOMER CRM & TENANTS ───────────────────────────────── */}
       {activeTab === 'customers' && (
@@ -651,7 +462,7 @@ export function Admin() {
           copyToClipboard={copyToClipboard}
           copiedKey={copiedKey}
           handleChangeTenantTier={handleChangeTenantTier}
-          setCreditModalTenant={setCreditModalTenant}
+          setCreditModalTenant={openCreditModal}
           handleInspectDossier={handleInspectDossier}
           handleToggleTenantStatus={handleToggleTenantStatus}
         />
@@ -674,30 +485,6 @@ export function Admin() {
         />
       )}
 
-      {/* ── TAB 4: CREDIT ECONOMICS & STAGE COSTS ────────────────────────── */}
-      {activeTab === 'economics' && (
-        <AdminEconomicsTab
-          stageCostsForm={stageCostsForm}
-          setStageCostsForm={setStageCostsForm}
-          guestTrialForm={guestTrialForm}
-          setGuestTrialForm={setGuestTrialForm}
-          handleSaveStageCosts={handleSaveStageCosts}
-          settingsSaving={settingsSaving}
-        />
-      )}
-
-      {/* ── TAB 5: GOVERNANCE, FEATURE FLAGS & AI ROUTER ────────────────── */}
-      {activeTab === 'governance' && (
-        <AdminGovernanceTab
-          aiRoutingForm={aiRoutingForm}
-          setAiRoutingForm={setAiRoutingForm}
-          governanceForm={governanceForm}
-          setGovernanceForm={setGovernanceForm}
-          handleSaveGovernance={handleSaveGovernance}
-          settingsSaving={settingsSaving}
-        />
-      )}
-
       {/* ── TAB 6: AUDIT TRAIL & LOGS ───────────────────────────────────── */}
       {activeTab === 'logs' && (
         <AdminLogsTab
@@ -715,7 +502,7 @@ export function Admin() {
       {/* Shared Modals Sheet */}
       <AdminModals
         creditModalTenant={creditModalTenant}
-        setCreditModalTenant={setCreditModalTenant}
+        setCreditModalTenant={openCreditModal}
         creditDelta={creditDelta}
         setCreditDelta={setCreditDelta}
         creditReason={creditReason}

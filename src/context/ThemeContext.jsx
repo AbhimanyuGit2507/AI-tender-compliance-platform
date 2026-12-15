@@ -5,9 +5,9 @@ const ThemeContext = createContext(null);
 export function ThemeProvider({ children }) {
   const [themeSetting, setThemeSetting] = useState(() => {
     try {
-      return localStorage.getItem('bidkaro_theme') || 'dark';
+      return localStorage.getItem('bidkaro_theme') || 'light';
     } catch {
-      return 'dark';
+      return 'light';
     }
   });
 
@@ -19,7 +19,7 @@ export function ThemeProvider({ children }) {
     }
   });
 
-  const [resolvedTheme, setResolvedTheme] = useState('dark');
+  const [resolvedTheme, setResolvedTheme] = useState('light');
 
   useEffect(() => {
     const root = document.documentElement;
@@ -46,7 +46,7 @@ export function ThemeProvider({ children }) {
       const metaTheme = document.querySelector('meta[name="theme-color"]:not([media])')
         || document.querySelector('meta[name="theme-color"]');
       if (metaTheme) {
-        metaTheme.setAttribute('content', active === 'light' ? '#eef3fa' : '#060b18');
+        metaTheme.setAttribute('content', active === 'light' ? '#eef1f6' : '#0b1222');
       }
     };
 

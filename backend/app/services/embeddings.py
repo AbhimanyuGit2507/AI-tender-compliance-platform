@@ -5,6 +5,8 @@ Falls back to Gemini/OpenAI if configured.
 """
 from __future__ import annotations
 
+import os
+
 import asyncio
 from typing import List
 
@@ -30,9 +32,12 @@ class EmbeddingService:
             from fastembed import TextEmbedding  # type: ignore[import]
             logger.info("loading_fastembed_model", model=self._settings.embedding_model)
             # Limit threads=1 to keep memory footprint well below 512MB container ceiling
+            # Same cache dir as the Dockerfile pre-cache step, so the baked model is reused (no download)
+            cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or None
             self._fastembed_model = TextEmbedding(
                 model_name=self._settings.embedding_model,
                 threads=1,
+                cache_dir=cache_dir,
             )
             logger.info("fastembed_ready")
         return self._fastembed_model

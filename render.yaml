@@ -8,7 +8,7 @@ services:
     region: oregon
     healthCheckPath: /api/health
     envVars:
-      - key: ENVIRONMENT
+      - key: APP_ENV
         value: production
       - key: PORT
         value: 8000
@@ -16,7 +16,7 @@ services:
         sync: false
       - key: DATABASE_URL
         sync: false
-      - key: SECRET_KEY
+      - key: APP_SECRET_KEY
         generateValue: true
       - key: GROQ_API_KEY
         sync: false
@@ -27,3 +27,19 @@ services:
       - key: RAZORPAY_KEY_SECRET
         sync: false
 
+      - key: USE_CELERY_WORKER
+        value: "false"
+      - key: JOB_WORKER_CONCURRENCY
+        value: "2"
+      - key: ENABLE_EXPERIMENTAL_AI
+        value: "false"
+      - key: COMPANY_DOC_READS_PER_DAY
+        value: "30"
+      - key: SCHEDULER_ENABLED
+        value: "true"
+      - key: DIGEST_HOUR_IST
+        value: "07:30"
+      - key: REMINDER_HOUR_IST
+        value: "08:00"
+      - key: PUBLIC_APP_URL
+        value: "https://bidbharo.com"

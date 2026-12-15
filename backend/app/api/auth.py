@@ -8,6 +8,7 @@ GET  /api/auth/me         — Get current user info
 """
 from __future__ import annotations
 
+import secrets
 import uuid
 
 import structlog
@@ -27,14 +28,18 @@ from app.core.security import (
     verify_password,
 )
 from app.models import (
+    BOQItem,
     CompanyFact,
-    CreditLedgerEntry,
+    ComplianceResult,
+    GeneratedDocument,
+    KnowledgeChunk,
     Tenant,
     Tender,
     TenderDocument,
     TenderRequirement,
     User,
 )
+from app.services import credits as credits_svc
 from app.services.audit_service import get_tenant_audit_logs, log_audit_event
 from app.services.email_service import generate_otp_code, get_email_service
 from app.core.rate_limiter import get_client_ip, rate_limiter
@@ -49,7 +54,8 @@ class RegisterRequest(BaseModel):
     company_name: str = Field(..., min_length=2)
     name: str | None = None
     gstin: str | None = None
-    marketing_opt_in: bool = True
+    marketing_opt_in: bool = False  # product updates (marketing): off unless ticked
+    tender_alerts_opt_in: bool = True  # service alerts for searches the user sets up: on by default
 
 
 class LoginRequest(BaseModel):
@@ -60,7 +66,8 @@ class LoginRequest(BaseModel):
 class GoogleAuthRequest(BaseModel):
     credential: str = Field(..., min_length=5)
     company_name: str | None = None
-    marketing_opt_in: bool = True
+    marketing_opt_in: bool = False  # product updates (marketing): off unless ticked
+    tender_alerts_opt_in: bool = True  # service alerts for searches the user sets up: on by default
 
 
 class OtpSendRequest(BaseModel):
@@ -78,7 +85,8 @@ class OtpVerifyRequest(BaseModel):
     email: EmailStr
     otp: str = Field(..., min_length=4, max_length=8)
     company_name: str | None = None  # Optional company name if provisioning new account
-    marketing_opt_in: bool = True
+    marketing_opt_in: bool = False  # product updates (marketing): off unless ticked
+    tender_alerts_opt_in: bool = True  # service alerts for searches the user sets up: on by default
 
 
 class TokenResponse(BaseModel):
@@ -88,6 +96,7 @@ class TokenResponse(BaseModel):
     tenant_id: str
     is_anonymous: bool
     is_new_user: bool = False
+    anon_session_id: str | None = None  # only for anonymous sessions: secret needed by /api/auth/migrate
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -124,6 +133,26 @@ class MigrateSessionResponse(BaseModel):
 
 
 
+def _email_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={
+            "code": "email_unavailable",
+            "message": "Couldn't send the code. Use Google sign-in, or try again in a minute.",
+        },
+    )
+
+
+async def _otp_cooldown_or_429(email_service, email: str, purpose: str) -> None:
+    ok, wait = await email_service.otp_cooldown_ok(email, purpose)
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"code": "otp_cooldown", "retry_after": wait,
+                    "message": f"Please wait {wait} seconds before asking for another code."},
+        )
+
+
 @router.post(
     "/register",
     response_model=TokenResponse,
@@ -132,7 +161,6 @@ class MigrateSessionResponse(BaseModel):
 )
 async def register(body: RegisterRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """Create a new tenant + owner user. Awards free trial credits and dispatches welcome email."""
-    settings = get_settings()
     clean_email = body.email.strip().lower()
 
     # Check duplicate email (case-insensitive)
@@ -155,7 +183,7 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
         id=uuid.uuid4(),
         name=body.company_name.strip(),
         plan_tier="free",
-        credit_balance=settings.free_trial_credits,
+        credit_balance=0,
     )
     db.add(tenant)
     await db.flush()
@@ -170,20 +198,12 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
         role="owner",
         is_anonymous=False,
         marketing_opt_in=body.marketing_opt_in,
-        tender_alerts_opt_in=body.marketing_opt_in,
-        newsletter_opt_in=body.marketing_opt_in,
+        tender_alerts_opt_in=body.tender_alerts_opt_in,
+        newsletter_opt_in=False,  # newsletter needs its own double opt-in
     )
     db.add(user)
 
-    # Credit ledger: signup bonus
-    ledger_entry = CreditLedgerEntry(
-        id=uuid.uuid4(),
-        tenant_id=tenant.id,
-        operation_type="signup_bonus",
-        credits_delta=settings.free_trial_credits,
-        idempotency_key=f"signup-{tenant.id}",
-    )
-    db.add(ledger_entry)
+    # No signup bonus yet: it is granted once the email is verified (OTP sign-in, Google, password reset).
 
     if body.gstin:
         gstin_fact = CompanyFact(
@@ -199,7 +219,7 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
 
     await db.flush()
 
-    token = create_access_token(user.id, tenant.id, user.role)
+    token = create_access_token(user.id, tenant.id, user.role, token_version=user.token_version or 0)
     logger.info("user_registered", user_id=str(user.id), tenant=str(tenant.id))
 
     # Send Welcome Onboarding Email & Sync Brevo Opt-In
@@ -208,7 +228,7 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
         await email_svc.send_welcome_email(
             to_email=user.email,
             company_name=tenant.name,
-            trial_credits=settings.free_trial_credits,
+            trial_credits=credits_svc.SIGNUP_BONUS_CREDITS,
             tenant_id=tenant.id,
         )
         if body.marketing_opt_in:
@@ -304,7 +324,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             },
         )
 
-    token = create_access_token(user.id, user.tenant_id, user.role)
+    token = create_access_token(user.id, user.tenant_id, user.role, token_version=user.token_version or 0)
 
     await log_audit_event(
         action="auth.login",
@@ -349,24 +369,31 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
     Authenticate or register via Google OAuth2 Single Sign-On (SSO).
     Verifies ID token, provisions new tenant if user is new, or signs in existing contractor.
     """
-    settings = get_settings()
 
     # 1. Verify Google Token
     google_user = await verify_google_token(body.credential)
     clean_email = google_user.email.strip().lower()
 
     # 2. Check if user exists by google_id or email
-    user_res = await db.execute(
-        select(User).where((User.google_id == google_user.sub) | (User.email == clean_email))
-    )
-    user = user_res.scalar_one_or_none()
+    user = (await db.execute(select(User).where(User.google_id == google_user.sub))).scalars().first()
+    if user is None:
+        user = (await db.execute(
+            select(User).where(func.lower(User.email) == clean_email)
+        )).scalars().first()
 
     is_new = False
     if user:
-        # Link google_id if account was originally created via email/password
-        if not user.google_id:
+        # Link google_id to an existing password/OTP account only because Google has verified
+        # ownership of this email (verify_google_token rejects unverified emails and foreign audiences).
+        if not user.google_id and google_user.email_verified:
             user.google_id = google_user.sub
-            await db.flush()
+        elif user.google_id and user.google_id != google_user.sub:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail="This email is linked to a different Google account.")
+        if google_user.email_verified and not user.email_verified:
+            user.email_verified = True
+            await credits_svc.grant_signup_bonus(db, user.tenant_id)
+        await db.flush()
 
         tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
         tenant = tenant_res.scalar_one_or_none()
@@ -381,7 +408,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
             id=uuid.uuid4(),
             name=company_name,
             plan_tier="free",
-            credit_balance=settings.free_trial_credits,
+            credit_balance=0,
         )
         db.add(tenant)
         await db.flush()
@@ -395,21 +422,16 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
             display_name=google_user.name,
             role="owner",
             is_anonymous=False,
+            email_verified=bool(google_user.email_verified),
             marketing_opt_in=body.marketing_opt_in,
-            tender_alerts_opt_in=body.marketing_opt_in,
-            newsletter_opt_in=body.marketing_opt_in,
+            tender_alerts_opt_in=body.tender_alerts_opt_in,
+            newsletter_opt_in=False,  # newsletter needs its own double opt-in
         )
         db.add(user)
 
-        ledger_entry = CreditLedgerEntry(
-            id=uuid.uuid4(),
-            tenant_id=tenant.id,
-            operation_type="signup_bonus",
-            credits_delta=settings.free_trial_credits,
-            idempotency_key=f"signup-{tenant.id}",
-        )
-        db.add(ledger_entry)
         await db.flush()
+        if user.email_verified:
+            await credits_svc.grant_signup_bonus(db, tenant.id)
 
         # Send welcome email & Sync Brevo Opt-in
         try:
@@ -417,7 +439,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
             await email_svc.send_welcome_email(
                 to_email=clean_email,
                 company_name=company_name,
-                trial_credits=settings.free_trial_credits,
+                trial_credits=credits_svc.SIGNUP_BONUS_CREDITS,
                 tenant_id=tenant.id,
             )
             if body.marketing_opt_in:
@@ -430,7 +452,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
         except Exception as e:
             logger.warning("google_welcome_email_failed", error=str(e))
 
-    token = create_access_token(user.id, user.tenant_id, user.role)
+    token = create_access_token(user.id, user.tenant_id, user.role, token_version=user.token_version or 0)
 
     await log_audit_event(
         action="auth.google_register" if is_new else "auth.google_login",
@@ -464,21 +486,18 @@ async def send_otp(body: OtpSendRequest):
     If Brevo API key is not configured, logs code locally and returns dev fallback.
     """
     email_service = get_email_service()
+    await _otp_cooldown_or_429(email_service, body.email, "login")
     otp_code = generate_otp_code(6)
 
-    result = await email_service.send_otp_email(to_email=body.email, otp_code=otp_code)
-
+    result = await email_service.send_otp_email(to_email=body.email, otp_code=otp_code, purpose="login")
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=result.get("error", "Failed to dispatch email via Brevo. Please try again."),
-        )
+        raise _email_unavailable()
 
     return OtpSendResponse(
         success=True,
         message=f"A 6-digit verification code has been dispatched to {body.email}",
         expires_in_seconds=email_service.settings.otp_expire_seconds,
-        dev_otp=result.get("dev_otp"),
+        dev_otp=result.get("dev_otp") if get_settings().app_env == "development" else None,
     )
 
 
@@ -494,11 +513,10 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
     - If user already exists: authenticates and returns JWT.
     - If user does not exist: provisions a new tenant + user with welcome credits and returns JWT.
     """
-    settings = get_settings()
     email_service = get_email_service()
 
     # 1. Verify code
-    is_valid, msg = await email_service.verify_otp(email=body.email, code=body.otp)
+    is_valid, msg = await email_service.verify_otp(email=body.email, code=body.otp, purpose="login")
     if not is_valid:
         await log_audit_event(
             action="auth.otp_verify_failed",
@@ -525,7 +543,7 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
             id=uuid.uuid4(),
             name=company_name,
             plan_tier="free",
-            credit_balance=settings.free_trial_credits,
+            credit_balance=0,
         )
         db.add(tenant)
         await db.flush()
@@ -537,28 +555,22 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
             password_hash=None,  # Passwordless / OTP user
             role="owner",
             is_anonymous=False,
+            email_verified=True,
             marketing_opt_in=body.marketing_opt_in,
-            tender_alerts_opt_in=body.marketing_opt_in,
-            newsletter_opt_in=body.marketing_opt_in,
+            tender_alerts_opt_in=body.tender_alerts_opt_in,
+            newsletter_opt_in=False,  # newsletter needs its own double opt-in
         )
         db.add(user)
 
-        ledger_entry = CreditLedgerEntry(
-            id=uuid.uuid4(),
-            tenant_id=tenant.id,
-            operation_type="signup_bonus",
-            credits_delta=settings.free_trial_credits,
-            idempotency_key=f"signup-{tenant.id}",
-        )
-        db.add(ledger_entry)
         await db.flush()
+        await credits_svc.grant_signup_bonus(db, tenant.id)
 
         # Send welcome email via Brevo & Sync Opt-in
         try:
             await email_service.send_welcome_email(
                 to_email=clean_email,
                 company_name=company_name,
-                trial_credits=settings.free_trial_credits,
+                trial_credits=credits_svc.SIGNUP_BONUS_CREDITS,
                 tenant_id=tenant.id,
             )
             if body.marketing_opt_in:
@@ -571,8 +583,12 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
             logger.warning("welcome_email_failed_otp", error=str(e))
 
         logger.info("otp_user_provisioned", user_id=str(user.id), tenant_id=str(tenant.id), email=clean_email)
+    elif not user.email_verified:
+        user.email_verified = True  # OTP proves control of the mailbox
+        await credits_svc.grant_signup_bonus(db, user.tenant_id)
+        await db.flush()
 
-    token = create_access_token(user.id, user.tenant_id, user.role)
+    token = create_access_token(user.id, user.tenant_id, user.role, token_version=user.token_version or 0)
 
     await log_audit_event(
         action="auth.otp_register" if is_new else "auth.otp_login",
@@ -615,7 +631,7 @@ async def create_anonymous_session(db: AsyncSession = Depends(get_db)):
     Stage 0: Create a short-lived anonymous tenant + user for pre-signup uploads.
     The session_id is returned so it can be migrated after signup.
     """
-    session_id = uuid.uuid4().hex
+    session_id = secrets.token_hex(24)
 
     tenant = Tenant(id=uuid.uuid4(), name="Anonymous", plan_tier="free", credit_balance=0)
     db.add(tenant)
@@ -639,6 +655,7 @@ async def create_anonymous_session(db: AsyncSession = Depends(get_db)):
         user_id=str(user.id),
         tenant_id=str(tenant.id),
         is_anonymous=True,
+        anon_session_id=session_id,
     )
 
 
@@ -666,27 +683,37 @@ async def migrate_anonymous_session(
     primary_tender_id = None
     source_tenant_ids = set()
 
+    # The anon_session_id is the guest's secret (returned only to that guest by /api/trial/analyze or
+    # /api/auth/anonymous). It is REQUIRED: a bare guest_tender_id can never claim anything.
+    candidate_tenant_ids: set[uuid.UUID] = set()
     if body.anon_session_id:
         anon_users_res = await db.execute(
-            select(User).where(User.anon_session_id == body.anon_session_id, User.is_anonymous == True)
+            select(User.tenant_id).where(User.anon_session_id == body.anon_session_id, User.is_anonymous == True)  # noqa: E712
         )
-        for u in anon_users_res.scalars().all():
-            source_tenant_ids.add(u.tenant_id)
+        candidate_tenant_ids.update(anon_users_res.scalars().all())
 
-    if body.guest_tender_id:
+    guest_tender: Tender | None = None
+    if body.guest_tender_id and candidate_tenant_ids:
         try:
             tid = uuid.UUID(body.guest_tender_id)
-            t_res = await db.execute(select(Tender).where(Tender.id == tid))
-            t = t_res.scalar_one_or_none()
-            if t:
-                # Security check: verify source tenant is indeed anonymous
-                src_tenant_res = await db.execute(select(Tenant).where(Tenant.id == t.tenant_id))
-                src_tenant = src_tenant_res.scalar_one_or_none()
-                if src_tenant and (src_tenant.name == "Anonymous" or src_tenant.plan_tier == "free"):
-                    source_tenant_ids.add(t.tenant_id)
-                    primary_tender_id = str(t.id)
+            guest_tender = (await db.execute(
+                select(Tender).where(Tender.id == tid, Tender.tenant_id.in_(candidate_tenant_ids))
+            )).scalar_one_or_none()
         except ValueError:
             pass
+        # Only the guest tenant that owns this tender is migrated.
+        candidate_tenant_ids = {guest_tender.tenant_id} if guest_tender else set()
+
+    # Security: only migrate out of tenants that have at least one user and whose users are ALL
+    # anonymous guests. A tenant with any registered user (any plan tier) is never a source.
+    for cand in candidate_tenant_ids:
+        if cand == current_user.tenant_id:
+            continue
+        flags = (await db.execute(select(User.is_anonymous).where(User.tenant_id == cand))).scalars().all()
+        if flags and all(flags):
+            source_tenant_ids.add(cand)
+    if guest_tender and guest_tender.tenant_id in source_tenant_ids:
+        primary_tender_id = str(guest_tender.id)
 
     if not source_tenant_ids:
         return MigrateSessionResponse(
@@ -720,12 +747,13 @@ async def migrate_anonymous_session(
             .where(TenderRequirement.tenant_id == src_id)
             .values(tenant_id=current_user.tenant_id)
         )
-        # Update company facts
-        await db.execute(
-            update(CompanyFact)
-            .where(CompanyFact.tenant_id == src_id)
-            .values(tenant_id=current_user.tenant_id)
-        )
+        # Update company facts and the remaining tender-scoped tables
+        for model in (CompanyFact, KnowledgeChunk, BOQItem, ComplianceResult, GeneratedDocument):
+            await db.execute(
+                update(model)
+                .where(model.tenant_id == src_id)
+                .values(tenant_id=current_user.tenant_id)
+            )
 
     await db.flush()
 
@@ -754,31 +782,21 @@ async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depend
     Dispatch a 6-digit password reset OTP to user's email via Brevo transactional email.
     """
     clean_email = body.email.strip().lower()
+    email_service = get_email_service()
+    # Same cooldown and the same answer whether or not the account exists (no account enumeration).
+    await _otp_cooldown_or_429(email_service, clean_email, "reset")
     res = await db.execute(select(User).where(func.lower(User.email) == clean_email))
     user = res.scalar_one_or_none()
 
-    if not user:
-        # Avoid account enumeration
-        return ForgotPasswordResponse(
-            success=True,
-            message=f"If an account exists for {clean_email}, a 6-digit reset code has been sent.",
-        )
-
-    email_service = get_email_service()
-    otp_code = generate_otp_code(6)
-
-    result = await email_service.send_otp_email(to_email=clean_email, otp_code=otp_code)
-
-    if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to send reset code. Please try again later.",
-        )
+    if user is not None:
+        result = await email_service.send_otp_email(to_email=clean_email, otp_code=generate_otp_code(6),
+                                                    purpose="reset")
+        if not result.get("success"):
+            raise _email_unavailable()
 
     return ForgotPasswordResponse(
         success=True,
-        message=f"A 6-digit password reset code has been sent to {clean_email}.",
-        dev_otp=result.get("dev_otp"),
+        message="If an account exists for this email, a 6-digit reset code has been sent.",
     )
 
 
@@ -795,7 +813,7 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
     email_service = get_email_service()
 
     # 1. Verify OTP code
-    is_valid, msg = await email_service.verify_otp(email=clean_email, code=body.otp)
+    is_valid, msg = await email_service.verify_otp(email=clean_email, code=body.otp, purpose="reset")
     if not is_valid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -813,6 +831,11 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
         )
 
     user.password_hash = hash_password(body.new_password)
+    if not user.email_verified and not user.is_anonymous:
+        user.email_verified = True  # the reset code proves control of the mailbox
+        await credits_svc.grant_signup_bonus(db, user.tenant_id)
+    # Revoke every token issued before the reset (all devices must sign in again).
+    user.token_version = (user.token_version or 0) + 1
     await db.flush()
 
     logger.info("password_reset_successful", user_id=str(user.id), email=clean_email)
@@ -821,6 +844,20 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
         success=True,
         message="Your password has been successfully reset. You can now sign in.",
     )
+
+
+@router.post("/logout")
+async def logout(
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Server-side logout: increments users.token_version, which revokes this user's tokens on every device."""
+    await db.execute(
+        update(User).where(User.id == user.user_id).values(token_version=User.token_version + 1)
+    )
+    await db.commit()
+    logger.info("user_logged_out", user_id=str(user.user_id))
+    return {"success": True, "message": "Signed out on all devices."}
 
 
 @router.get("/me")

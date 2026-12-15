@@ -1,0 +1,60 @@
+import { useEffect, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Button, ErrorState, Sheet, Skeleton } from '../../ui';
+import api from '../../services/api';
+
+/** Side sheet that shows one tender page as an image, with the cited text highlighted. */
+export function PdfSheet({ tenderId, pageCount, state, onClose, onPage }) {
+  const open = Boolean(state);
+  const page = state?.page || 1;
+  const highlight = state?.highlight;
+  const [attempt, setAttempt] = useState(0);
+  const key = `${tenderId}|${page}|${highlight || ''}|${attempt}`;
+  const [result, setResult] = useState({ key: null, url: null, error: null });
+  const img = result.key === key ? { ...result, loading: false } : { url: null, error: null, loading: true };
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let url = null;
+    let cancelled = false;
+    api
+      .fetchPageImage(tenderId, page, { highlightText: highlight })
+      .then((u) => {
+        url = u;
+        if (!cancelled) setResult({ key, url: u, error: null });
+      })
+      .catch((error) => !cancelled && setResult({ key, url: null, error }));
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [open, key, tenderId, page, highlight]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => {
+      if (e.target.closest('input, textarea, select')) return;
+      if (e.key === 'ArrowRight' && (!pageCount || page < pageCount)) onPage(page + 1);
+      if (e.key === 'ArrowLeft' && page > 1) onPage(page - 1);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, page, pageCount, onPage]);
+
+  return (
+    <Sheet open={open} onClose={onClose} title={`Page ${page}${pageCount ? ` of ${pageCount}` : ''}`}>
+      <div className="stack">
+        <div className="pdf-nav">
+          <Button size="sm" icon={ChevronLeft} disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</Button>
+          {highlight && <span className="small muted">Cited text is highlighted</span>}
+          <Button size="sm" disabled={Boolean(pageCount) && page >= pageCount} onClick={() => onPage(page + 1)}>
+            Next <ChevronRight aria-hidden="true" />
+          </Button>
+        </div>
+        {img.loading && <Skeleton h={720} />}
+        {img.error && <ErrorState title="This page didn’t load." error={img.error} onRetry={() => setAttempt((n) => n + 1)} />}
+        {img.url && <img className="pdf-page" src={img.url} alt={`Tender page ${page}`} />}
+      </div>
+    </Sheet>
+  );
+}

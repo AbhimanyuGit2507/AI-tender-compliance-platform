@@ -10,6 +10,7 @@ Tests:
 7. Forgot password and reset password lifecycle via OTP
 8. Anonymous session / Guest tender migration to authenticated tenant
 """
+from app.core.config import get_settings
 import uuid
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
@@ -50,6 +51,7 @@ class TestAuthEdgeCases:
             "email": unique_email,
             "name": "Google Contractor",
             "email_verified": True,
+            "aud": get_settings().google_client_id,  # token must be issued for this app
         }
         mock_res = MagicMock()
         mock_res.status_code = 200

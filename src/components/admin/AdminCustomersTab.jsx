@@ -151,7 +151,7 @@ export function AdminCustomersTab({
                           cursor: 'pointer',
                         }}
                       >
-                        <option value="free">Free Trial (25 Cr)</option>
+                        <option value="free">Free Trial (25 credits)</option>
                         <option value="single_pack">Single Tender Pass</option>
                         <option value="growth_pack">Active Bidder 5-Pack</option>
                         <option value="pro_contractor">Enterprise EPC 15-Pack</option>
@@ -160,7 +160,7 @@ export function AdminCustomersTab({
 
                     <td style={{ padding: '14px 16px', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
                       <span style={{ color: t.credit_balance > 0 ? '#10b981' : 'var(--status-warn-text)' }}>
-                        {t.credit_balance} Cr
+                        {t.credit_balance} credits
                       </span>
                     </td>
 

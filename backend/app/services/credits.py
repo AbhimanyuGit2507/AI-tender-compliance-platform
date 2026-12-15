@@ -1,0 +1,584 @@
+"""
+BidBharo — Server-side credit metering.
+
+Every billable action is decided here, never by the client:
+  charge()          atomic debit + ledger row (idempotent per tender for one-time stages)
+  refund()          reverses one prior debit exactly once
+  unlocked_stages() which product stages are paid for each tender
+
+Ledger idempotency keys (unique column):
+  debit:{tenant}:{tender}:{stage}   one-time tender stage debit (same format as legacy /plans/consume)
+  daily-free:{tenant}:{YYYY-MM-DD}  daily free stage1 pass marker (IST day)
+  refunded:{ledger_id}              a debit row is re-keyed to this once refunded (re-opens the stage)
+  refund:{ledger_id}                the refund row itself (guarantees a single refund per debit)
+  signup-bonus:{tenant}             the one signup bonus, granted after email verification
+  adm:{tenant}:{client_key}         one admin adjustment (client-supplied key; a replay returns the original)
+"""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+import structlog
+from fastapi import HTTPException
+from sqlalchemy import delete, func, select, text, tuple_, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import CreditLedgerEntry, Tenant
+
+logger = structlog.get_logger(__name__)
+
+STAGE_CREDIT_COSTS: dict[str, int] = {
+    "stage1_screening": 15,
+    "stage2_eligibility": 25,
+    "stage3_compile": 60,
+    "rag_query": 1,
+    "audit_review": 5,
+    "boq_export": 5,
+}
+ONE_TIME_TENDER_STAGES = {"stage1_screening", "stage2_eligibility", "stage3_compile"}
+
+# Product-facing names used by the frontend.
+PRODUCT_STAGES: dict[str, str] = {
+    "read": "stage1_screening",
+    "eligibility": "stage2_eligibility",
+    "bid_file": "stage3_compile",
+    "question": "rag_query",
+}
+STAGE_TO_PRODUCT = {v: k for k, v in PRODUCT_STAGES.items()}
+PRODUCT_COSTS = {name: STAGE_CREDIT_COSTS[stage] for name, stage in PRODUCT_STAGES.items()}
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+@dataclass
+class ChargeResult:
+    stage: str
+    cost: int
+    balance: int
+    idempotent: bool = False
+    daily_pass_used: bool = False
+    ledger_id: uuid.UUID | None = None
+
+
+def _resolve_stage(stage_key: str) -> str:
+    key = (stage_key or "").strip().lower()
+    key = PRODUCT_STAGES.get(key, key)
+    if key not in STAGE_CREDIT_COSTS:
+        raise HTTPException(status_code=400, detail=f"Unknown billable stage: {stage_key}")
+    return key
+
+
+def _debit_key(tenant_id, tender_id, stage: str) -> str:
+    return f"debit:{tenant_id}:{tender_id}:{stage}"
+
+
+def _daily_key(tenant_id) -> str:
+    return f"daily-free:{tenant_id}:{datetime.now(IST).strftime('%Y-%m-%d')}"
+
+
+async def _balance(db: AsyncSession, tenant_id) -> int:
+    res = await db.execute(select(Tenant.credit_balance).where(Tenant.id == tenant_id))
+    bal = res.scalar_one_or_none()
+    if bal is None:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    return int(bal)
+
+
+async def _ledger_by_key(db: AsyncSession, key: str) -> CreditLedgerEntry | None:
+    res = await db.execute(select(CreditLedgerEntry).where(CreditLedgerEntry.idempotency_key == key))
+    return res.scalar_one_or_none()
+
+
+async def _already_paid(db: AsyncSession, tenant_id, tender_id, stage: str) -> bool:
+    if await _ledger_by_key(db, _debit_key(tenant_id, tender_id, stage)):
+        return True
+    if stage == "stage1_screening":
+        # Legacy /plans/consume daily pass wrote only the marker row (tender_id set).
+        res = await db.execute(
+            select(CreditLedgerEntry.id).where(
+                CreditLedgerEntry.tenant_id == tenant_id,
+                CreditLedgerEntry.tender_id == tender_id,
+                CreditLedgerEntry.operation_type == "daily_free_screening",
+                CreditLedgerEntry.idempotency_key.like("daily-free:%"),
+            ).limit(1)
+        )
+        return res.first() is not None
+    return False
+
+
+async def daily_free_available(db: AsyncSession, tenant_id) -> bool:
+    return await _ledger_by_key(db, _daily_key(tenant_id)) is None
+
+
+def insufficient(stage: str, required: int, available: int) -> HTTPException:
+    product = STAGE_TO_PRODUCT.get(stage, stage)
+    return HTTPException(
+        status_code=402,
+        detail={
+            "code": "insufficient_credits",
+            "message": f"Not enough credits for {product}: {required} required, {available} available. Please recharge.",
+            "required": required,
+            "available": available,
+            "stage": stage,
+        },
+    )
+
+
+async def charge(
+    db: AsyncSession,
+    tenant_id,
+    user_id,
+    stage_key: str,
+    tender_id=None,
+    use_daily_pass: bool = True,
+) -> ChargeResult:
+    """
+    Debit credits for one billable action. Does NOT commit; the caller commits.
+    Raises HTTPException(402) with a structured detail when the balance is short.
+    """
+    stage = _resolve_stage(stage_key)
+    cost = STAGE_CREDIT_COSTS[stage]
+    one_time = stage in ONE_TIME_TENDER_STAGES and tender_id is not None
+    idem_key = _debit_key(tenant_id, tender_id, stage) if one_time else None
+
+    if one_time and await _already_paid(db, tenant_id, tender_id, stage):
+        return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
+
+    daily_key = None
+    if stage == "stage1_screening" and use_daily_pass and await daily_free_available(db, tenant_id):
+        daily_key = _daily_key(tenant_id)
+        cost = 0
+
+    try:
+        async with db.begin_nested():
+            if cost > 0:
+                res = await db.execute(
+                    text(
+                        "UPDATE tenants SET credit_balance = credit_balance - :cost "
+                        "WHERE id = :id AND credit_balance >= :cost RETURNING credit_balance"
+                    ),
+                    {"cost": cost, "id": tenant_id},
+                )
+                row = res.first()
+                if row is None:
+                    raise insufficient(stage, cost, await _balance(db, tenant_id))
+                balance = int(row[0])
+            else:
+                balance = await _balance(db, tenant_id)
+
+            if daily_key:
+                db.add(CreditLedgerEntry(
+                    tenant_id=tenant_id, tender_id=tender_id, operation_type="daily_free_screening",
+                    credits_delta=0, idempotency_key=daily_key,
+                ))
+            entry = CreditLedgerEntry(
+                id=uuid.uuid4(), tenant_id=tenant_id, tender_id=tender_id, operation_type=stage,
+                credits_delta=-cost, idempotency_key=idem_key,
+            )
+            db.add(entry)
+            await db.flush()
+    except IntegrityError:
+        # Lost a race: a concurrent request already paid this tender stage (or took the daily pass).
+        if one_time and await _already_paid(db, tenant_id, tender_id, stage):
+            return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
+        if daily_key:
+            return await charge(db, tenant_id, user_id, stage, tender_id, use_daily_pass=False)
+        raise
+
+    logger.info("credits_charged", tenant_id=str(tenant_id), tender_id=str(tender_id) if tender_id else None,
+                stage=stage, cost=cost, balance=balance, daily_pass=bool(daily_key), user_id=str(user_id))
+    return ChargeResult(stage, cost, balance, daily_pass_used=bool(daily_key), ledger_id=entry.id)
+
+
+async def refund(
+    db: AsyncSession,
+    tenant_id,
+    tender_id,
+    stage_key: str,
+    reason: str,
+    ledger_id: uuid.UUID | None = None,
+) -> int:
+    """
+    Reverse one prior debit exactly once and re-open the stage (and the daily pass if it paid for it).
+    Pass ledger_id to refund a specific non-idempotent debit (e.g. a rag_query). Returns credits refunded.
+    Does NOT commit; the caller commits.
+    """
+    stage = _resolve_stage(stage_key)
+    q = select(CreditLedgerEntry).with_for_update()
+    if ledger_id is not None:
+        q = q.where(CreditLedgerEntry.id == ledger_id, CreditLedgerEntry.tenant_id == tenant_id)
+    else:
+        q = q.where(CreditLedgerEntry.idempotency_key == _debit_key(tenant_id, tender_id, stage))
+    debit = (await db.execute(q)).scalar_one_or_none()
+    if debit is None or debit.credits_delta > 0 or (debit.idempotency_key or "").startswith("refunded:"):
+        return 0
+
+    amount = -int(debit.credits_delta)
+    try:
+        async with db.begin_nested():
+            debit.idempotency_key = f"refunded:{debit.id}"
+            db.add(CreditLedgerEntry(
+                tenant_id=tenant_id, tender_id=debit.tender_id, operation_type=f"refund_{stage}"[:64],
+                credits_delta=amount, idempotency_key=f"refund:{debit.id}", model_id=(reason or "")[:128] or None,
+            ))
+            if amount > 0:
+                await db.execute(
+                    update(Tenant).where(Tenant.id == tenant_id)
+                    .values(credit_balance=Tenant.credit_balance + amount)
+                )
+            if stage == "stage1_screening" and amount == 0 and debit.tender_id is not None:
+                # The daily free pass paid for this read: give it back.
+                await db.execute(delete(CreditLedgerEntry).where(
+                    CreditLedgerEntry.tenant_id == tenant_id,
+                    CreditLedgerEntry.tender_id == debit.tender_id,
+                    CreditLedgerEntry.operation_type == "daily_free_screening",
+                ))
+            await db.flush()
+    except IntegrityError:
+        return 0  # already refunded concurrently
+    logger.info("credits_refunded", tenant_id=str(tenant_id), tender_id=str(tender_id), stage=stage,
+                amount=amount, reason=reason)
+    return amount
+
+
+async def unlocked_stages(db: AsyncSession, tenant_id, tender_ids) -> dict[uuid.UUID, list[str]]:
+    """Map tender_id -> paid product stages among read|eligibility|bid_file."""
+    ids = [t if isinstance(t, uuid.UUID) else uuid.UUID(str(t)) for t in tender_ids]
+    out: dict[uuid.UUID, list[str]] = {t: [] for t in ids}
+    if not ids:
+        return out
+    res = await db.execute(
+        select(CreditLedgerEntry.tender_id, CreditLedgerEntry.operation_type, CreditLedgerEntry.idempotency_key)
+        .where(CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.tender_id.in_(ids))
+    )
+    for tid, op, key in res.all():
+        key = key or ""
+        if key.startswith("debit:"):
+            stage = key.rsplit(":", 1)[-1]
+        elif key.startswith("daily-free:") and op == "daily_free_screening":
+            stage = "stage1_screening"
+        else:
+            continue
+        product = STAGE_TO_PRODUCT.get(stage)
+        if product and product != "question" and product not in out[tid]:
+            out[tid].append(product)
+    order = ["read", "eligibility", "bid_file"]
+    return {t: sorted(v, key=order.index) for t, v in out.items()}
+
+
+async def stage_billing(db: AsyncSession, tenant_id, tender_id) -> dict[str, dict]:
+    """
+    Per tender stage: {paid, credits, daily_free}. `paid` is taken from unlocked_stages() so it can never
+    disagree with the paywall; refunded debits (re-keyed to refunded:) are not paid.
+    """
+    tender_id = tender_id if isinstance(tender_id, uuid.UUID) else uuid.UUID(str(tender_id))
+    paid = (await unlocked_stages(db, tenant_id, [tender_id])).get(tender_id, [])
+    out = {p: {"paid": p in paid, "credits": 0, "daily_free": False} for p in ("read", "eligibility", "bid_file")}
+    rows = (await db.execute(
+        select(CreditLedgerEntry.idempotency_key, CreditLedgerEntry.credits_delta)
+        .where(CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.tender_id == tender_id,
+               CreditLedgerEntry.idempotency_key.like("debit:%"))
+    )).all()
+    for key, delta in rows:
+        product = STAGE_TO_PRODUCT.get(key.rsplit(":", 1)[-1])
+        if product in out and out[product]["paid"]:
+            out[product]["credits"] = -int(delta)
+    if out["read"]["paid"] and out["read"]["credits"] == 0:
+        out["read"]["daily_free"] = True  # a paid-for read that cost 0 used the daily free pass
+    return out
+
+
+# ── Admin adjustments: the only admin path that changes a wallet ──
+
+ADMIN_ADJUST_MAX = 100_000
+
+
+@dataclass
+class AdjustResult:
+    ledger_id: uuid.UUID
+    old_balance: int
+    new_balance: int
+    replayed: bool
+
+
+async def _balance_after(db: AsyncSession, row: CreditLedgerEntry) -> int:
+    """Wallet right after `row` (ledger == wallet, so the running ledger sum up to that row)."""
+    return int((await db.execute(
+        select(func.coalesce(func.sum(CreditLedgerEntry.credits_delta), 0)).where(
+            CreditLedgerEntry.tenant_id == row.tenant_id,
+            tuple_(CreditLedgerEntry.created_at, CreditLedgerEntry.id) <= tuple_(row.created_at, row.id),
+        )
+    )).scalar_one())
+
+
+async def _replay(db: AsyncSession, row: CreditLedgerEntry, delta: int) -> AdjustResult:
+    if int(row.credits_delta) != delta:
+        raise HTTPException(status_code=409, detail={"code": "idempotency_key_reused",
+                                                     "original_delta": int(row.credits_delta)})
+    new = await _balance_after(db, row)
+    return AdjustResult(row.id, new - delta, new, replayed=True)
+
+
+async def admin_adjust(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    delta: int,
+    reason: str,
+    client_key: str,
+) -> AdjustResult:
+    """
+    Add (delta > 0) or remove (delta < 0) credits on an admin's behalf. Does NOT commit; the caller commits.
+    Over-deduction is rejected (409 insufficient_balance), never clamped. The ledger row carries the applied
+    delta, the reason and the admin. A replay of client_key returns the original result.
+    """
+    delta = int(delta)
+    if delta == 0 or abs(delta) > ADMIN_ADJUST_MAX:
+        raise HTTPException(status_code=422, detail={"code": "invalid_delta"})
+    key = f"adm:{tenant_id}:{client_key}"
+    existing = await _ledger_by_key(db, key)
+    if existing is not None:
+        return await _replay(db, existing, delta)
+
+    try:
+        async with db.begin_nested():
+            row = (await db.execute(
+                text("UPDATE tenants SET credit_balance = credit_balance + :delta "
+                     "WHERE id = :id AND credit_balance + :delta >= 0 RETURNING credit_balance"),
+                {"delta": delta, "id": tenant_id},
+            )).first()
+            if row is None:
+                available = await _balance(db, tenant_id)  # 404 when the tenant does not exist
+                raise HTTPException(status_code=409, detail={
+                    "code": "insufficient_balance", "available": available, "requested": delta})
+            new_balance = int(row[0])
+            entry = CreditLedgerEntry(
+                id=uuid.uuid4(), tenant_id=tenant_id, operation_type="admin_grant" if delta > 0 else "admin_deduct",
+                credits_delta=delta, idempotency_key=key, reason=reason, actor_user_id=actor_user_id,
+            )
+            db.add(entry)
+            await db.flush()
+    except IntegrityError:
+        existing = await _ledger_by_key(db, key)  # a concurrent request with the same key won
+        if existing is None:
+            raise
+        return await _replay(db, existing, delta)
+
+    logger.info("credits_admin_adjusted", tenant_id=str(tenant_id), delta=delta, balance=new_balance,
+                actor_user_id=str(actor_user_id))
+    return AdjustResult(entry.id, new_balance - delta, new_balance, replayed=False)
+
+
+async def repair_ledger(db: AsyncSession, tenant_id, actor_user_id, reason: str, expected_diff: int) -> CreditLedgerEntry:
+    """
+    Align the ledger with the wallet (the wallet is what was enforced) with one `ledger_repair` row. The wallet
+    row is locked; if the live diff is not the one the admin saw, 409 diff_changed. Does NOT commit.
+    """
+    bal = (await db.execute(select(Tenant.credit_balance).where(Tenant.id == tenant_id).with_for_update())
+           ).scalar_one_or_none()
+    if bal is None:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    total = (await db.execute(select(func.coalesce(func.sum(CreditLedgerEntry.credits_delta), 0))
+                              .where(CreditLedgerEntry.tenant_id == tenant_id))).scalar_one()
+    diff = int(bal) - int(total)
+    if diff != int(expected_diff) or diff == 0:
+        raise HTTPException(status_code=409, detail={"code": "diff_changed", "diff": diff})
+    entry = CreditLedgerEntry(id=uuid.uuid4(), tenant_id=tenant_id, operation_type="ledger_repair",
+                              credits_delta=diff, idempotency_key=f"repair:{uuid.uuid4()}", reason=reason,
+                              actor_user_id=actor_user_id)
+    db.add(entry)
+    await db.flush()
+    logger.warning("ledger_repaired", tenant_id=str(tenant_id), diff=diff, actor_user_id=str(actor_user_id))
+    return entry
+
+
+# ── Signup bonus: granted once per tenant, only after the owner's email is verified ──
+
+SIGNUP_BONUS_CREDITS = 25  # becomes runtime config pricing.signup_bonus_credits (PLAN-5 B2)
+
+
+async def grant_signup_bonus(db: AsyncSession, tenant_id) -> bool:
+    """
+    Grant the signup bonus exactly once (key signup-bonus:{tenant}). Tenants that got the legacy bonus at
+    registration (key signup-{tenant}) get nothing more. Does NOT commit. Returns True when granted now.
+    """
+    legacy = await db.execute(select(CreditLedgerEntry.id).where(
+        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.operation_type == "signup_bonus").limit(1))
+    if legacy.first() is not None:
+        return False
+    try:
+        async with db.begin_nested():
+            db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type="signup_bonus",
+                                     credits_delta=SIGNUP_BONUS_CREDITS, idempotency_key=f"signup-bonus:{tenant_id}",
+                                     reason="Welcome credits after email verification"))
+            await db.flush()
+            await db.execute(update(Tenant).where(Tenant.id == tenant_id)
+                             .values(credit_balance=Tenant.credit_balance + SIGNUP_BONUS_CREDITS))
+    except IntegrityError:
+        return False
+    logger.info("signup_bonus_granted", tenant_id=str(tenant_id), credits=SIGNUP_BONUS_CREDITS)
+    return True
+
+
+# ── Credit ledger (history shown to the customer) ──
+
+LEDGER_HIDDEN_OPS = ("company_doc_read", "daily_free_screening")  # both always credits_delta=0
+TOPUP_OPS = {"plan_purchase", "razorpay_purchase", "razorpay_webhook"}
+ADJUSTMENT_OPS = {"admin_topup", "admin_grant", "admin_deduct"}
+
+
+def _ledger_kind(op: str, delta: int) -> str:
+    if op.startswith("refund"):
+        return "refund"
+    if op == "signup_bonus":
+        return "bonus"
+    if op in TOPUP_OPS:
+        return "topup"
+    if op in ADJUSTMENT_OPS:
+        return "adjustment"
+    if delta < 0:
+        return "charge"
+    return "free" if delta == 0 else "topup"
+
+
+def _ledger_stage(op: str) -> str | None:
+    base = op[len("refund_"):] if op.startswith("refund_") else op
+    return STAGE_TO_PRODUCT.get(base)
+
+
+async def ledger_page(db: AsyncSession, tenant_id, page: int = 1, page_size: int = 25) -> dict:
+    """
+    Newest-first credit history. balance_after is derived: current balance minus the deltas of every newer
+    row, where "newer" is ordered by (created_at, id) so rows sharing a timestamp still get a fixed order.
+    """
+    from app.models import Tender
+
+    page, page_size = max(1, page), max(1, min(page_size, 100))
+    visible = (CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.operation_type.not_in(LEDGER_HIDDEN_OPS))
+    total = (await db.execute(select(func.count()).select_from(CreditLedgerEntry).where(*visible))).scalar_one()
+    rows = (await db.execute(
+        select(CreditLedgerEntry, Tender.title)
+        .outerjoin(Tender, (Tender.id == CreditLedgerEntry.tender_id) & (Tender.tenant_id == tenant_id))
+        .where(*visible)
+        .order_by(CreditLedgerEntry.created_at.desc(), CreditLedgerEntry.id.desc())
+        .offset((page - 1) * page_size).limit(page_size)
+    )).all()
+
+    items = []
+    if rows:
+        first = rows[0][0]
+        newer = (await db.execute(
+            select(func.coalesce(func.sum(CreditLedgerEntry.credits_delta), 0)).where(
+                CreditLedgerEntry.tenant_id == tenant_id,
+                tuple_(CreditLedgerEntry.created_at, CreditLedgerEntry.id) > tuple_(first.created_at, first.id),
+            )
+        )).scalar_one()
+        running = await _balance(db, tenant_id) - int(newer)
+        for e, title in rows:
+            delta = int(e.credits_delta)
+            items.append({
+                "id": str(e.id),
+                "created_at": e.created_at.isoformat() if e.created_at else None,
+                "tender_id": str(e.tender_id) if e.tender_id else None,
+                "tender_title": title,
+                "operation_type": e.operation_type,
+                "stage": _ledger_stage(e.operation_type),
+                "kind": _ledger_kind(e.operation_type, delta),
+                "delta": delta,
+                "reason": e.reason or (e.model_id if e.operation_type.startswith("refund") else None),
+                "balance_after": running,
+            })
+            running -= delta  # hidden rows between page rows are all 0-delta, so this stays exact
+    return {"items": items, "total": int(total), "page": page, "page_size": page_size}
+
+
+# ── Paywall: results of a paid stage are never served before that stage is paid ──
+
+STAGE_LOCKED_MESSAGES = {
+    "eligibility": "Check eligibility to see this.",
+    "bid_file": "Make the bid file to see this.",
+}
+
+
+def stage_locked(product: str) -> HTTPException:
+    return HTTPException(
+        status_code=402,
+        detail={
+            "code": "stage_locked",
+            "stage": product,
+            "message": STAGE_LOCKED_MESSAGES.get(product, "Unlock this stage to see this."),
+            "required": PRODUCT_COSTS[product],
+        },
+    )
+
+
+async def require_stage(db: AsyncSession, tenant_id, tender_id, product: str) -> None:
+    """404 when the tender is not the tenant's; 402 stage_locked when `product` is not paid for it."""
+    from app.models import Tender
+
+    tender_id = tender_id if isinstance(tender_id, uuid.UUID) else uuid.UUID(str(tender_id))
+    owned = await db.execute(select(Tender.id).where(Tender.id == tender_id, Tender.tenant_id == tenant_id))
+    if owned.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Tender not found")
+    unlocked = await unlocked_stages(db, tenant_id, [tender_id])
+    if product not in unlocked.get(tender_id, []):
+        raise stage_locked(product)
+
+
+# ── Company document reads: free, but capped per tenant per IST day ──
+
+COMPANY_DOC_READ_OP = "company_doc_read"
+
+
+def _company_doc_prefix(tenant_id) -> str:
+    return f"company-doc:{tenant_id}:{datetime.now(IST).strftime('%Y-%m-%d')}:"
+
+
+async def company_doc_reads_used(db: AsyncSession, tenant_id) -> int:
+    """Today's (IST) company-document reads; same day key as the 429 cap in record_company_doc_read()."""
+    return int((await db.execute(
+        select(func.count()).select_from(CreditLedgerEntry).where(
+            CreditLedgerEntry.tenant_id == tenant_id,
+            CreditLedgerEntry.idempotency_key.like(_company_doc_prefix(tenant_id) + "%"),
+        )
+    )).scalar_one())
+
+
+async def record_company_doc_read(db: AsyncSession, tenant_id, limit: int, note: str | None = None) -> int:
+    """
+    Reserve one of the tenant's `limit` free company-document reads for today (IST) and record it in the
+    ledger (credits_delta=0) so the AI cost stays visible. Slots are unique idempotency keys, so concurrent
+    uploads can never exceed the cap. Raises 429 {code: daily_limit} when the cap is reached.
+    Commits the reservation. Returns the slot number (1..limit).
+    """
+    prefix = _company_doc_prefix(tenant_id)
+    for _ in range(5):
+        used = (await db.execute(
+            select(CreditLedgerEntry.idempotency_key)
+            .where(CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.idempotency_key.like(prefix + "%"))
+        )).scalars().all()
+        taken = {int(k.rsplit(":", 1)[-1]) for k in used if k.rsplit(":", 1)[-1].isdigit()}
+        free = next((n for n in range(1, limit + 1) if n not in taken), None)
+        if free is None:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "daily_limit",
+                    "message": f"You can add up to {limit} documents a day. Try again tomorrow.",
+                },
+            )
+        try:
+            async with db.begin_nested():
+                db.add(CreditLedgerEntry(
+                    tenant_id=tenant_id, operation_type=COMPANY_DOC_READ_OP, credits_delta=0,
+                    idempotency_key=f"{prefix}{free}", model_id=(note or "")[:128] or None,
+                ))
+                await db.flush()
+        except IntegrityError:
+            continue  # a concurrent upload took this slot; look again
+        await db.commit()
+        return free
+    raise HTTPException(status_code=409, detail="Too many concurrent uploads. Please retry.")

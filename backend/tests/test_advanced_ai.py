@@ -143,8 +143,9 @@ class TestMockCommitteeDefense:
 
 
 @pytest.mark.asyncio
-async def test_advanced_ai_api_endpoints():
-    """Integration test verifying /api/advanced/* endpoints."""
+async def test_advanced_ai_api_endpoints(monkeypatch):
+    """/api/advanced/* answer 410 feature_unavailable by default; they run only with ENABLE_EXPERIMENTAL_AI."""
+    from app.core.config import get_settings
     tenant_id = uuid.uuid4()
     user_id = uuid.uuid4()
     tender_id = uuid.uuid4()
@@ -179,6 +180,14 @@ async def test_advanced_ai_api_endpoints():
     auth_headers = {"Authorization": f"Bearer {token}"}
     transport = ASGITransport(app=app)
 
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        for method, path in (("post", "swarm-review"), ("post", "monte-carlo-ptw"), ("post", "mock-committee"),
+                             ("get", "voice-briefing"), ("get", "precedence-graph")):
+            gated = await getattr(client, method)(f"/api/advanced/{tender_id}/{path}", headers=auth_headers)
+            assert gated.status_code == 410, path
+            assert gated.json()["detail"]["code"] == "feature_unavailable"
+
+    monkeypatch.setattr(get_settings(), "enable_experimental_ai", True)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # 1. Test Monte Carlo PTW endpoint
         mc_res = await client.post(

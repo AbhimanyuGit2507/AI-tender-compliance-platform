@@ -153,7 +153,7 @@ async def test_pdf_page_image_renderer_and_interactive_compilation():
             id=tenant_id,
             name="Bharat Infrastructure Ltd",
             plan_tier="growth_pack",
-            credit_balance=10,
+            credit_balance=100,  # bid_file stage costs 60 (server-side metering)
         )
         user = User(
             id=user_id,
@@ -239,7 +239,7 @@ async def test_high_value_project_flips_similar_work_to_pass():
             id=tenant_id,
             name="Mega Buildcon Ltd",
             plan_tier="growth_pack",
-            credit_balance=20,
+            credit_balance=100,  # eligibility stage costs 25 (server-side metering)
         )
         user = User(
             id=user_id,

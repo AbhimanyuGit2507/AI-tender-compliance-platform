@@ -6,6 +6,7 @@ Tests full end-to-end workflow against /api/auth/google:
 3. Existing email/password user account linking via Google OAuth
 4. Security rejections: invalid tokens, unverified emails, malformed credentials
 """
+from app.core.config import get_settings
 import uuid
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
@@ -76,6 +77,7 @@ class TestGoogleSSOEndToEnd:
             "email": unique_email,
             "name": "Returning Contractor",
             "email_verified": True,
+            "aud": get_settings().google_client_id,  # token must be issued for this app
         }
 
         mock_res = MagicMock()
@@ -128,6 +130,7 @@ class TestGoogleSSOEndToEnd:
             "email": unique_email,
             "name": "Google User",
             "email_verified": True,
+            "aud": get_settings().google_client_id,  # token must be issued for this app
         }
         mock_res = MagicMock()
         mock_res.status_code = 200

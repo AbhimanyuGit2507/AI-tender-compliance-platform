@@ -10,6 +10,7 @@ Implements:
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, date
 from itertools import combinations
@@ -23,7 +24,7 @@ class Project:
     """A single completed project from the company's portfolio."""
     name: str
     value_inr: float         # Project value in INR
-    completion_year: int     # Financial year of completion (e.g. 2022 for FY 2021-22)
+    completion_year: int | None  # Financial year of completion (e.g. 2022 for FY 2021-22); None = not stated
     certificate_ref: str = ""
 
 
@@ -65,87 +66,52 @@ class CertificateStatus:
 def check_similar_work(
     projects: list[Project],
     tender_estimated_value_inr: float,
-    enhancement_rate: float = 0.10,  # 10% per year compound inflation
+    enhancement_rate: float = 0.07,  # 7% per year SIMPLE escalation (CPWD / DoE)
     evaluation_year: int | None = None,
+    authority: str | None = None,
+    bid_opening: date | None = None,
 ) -> SimilarWorkResult:
     """
-    Test if company qualifies via:
-      Rule 1x80: 1 project ≥ 80% of E
-      Rule 2x50: 2 projects each ≥ 50% of E
-      Rule 3x40: 3 projects each ≥ 40% of E
-
-    Projects are inflation-adjusted to the evaluation year before comparison.
+    Authority-default similar-work check, used only when no NIT threshold is available
+    (DoE: 3x40 / 2x50 / 1x80; CPWD: 3x40 / 2x60 / 1x80). Delegates to compliance_rules:
+    7% simple escalation to bid opening, 7-year window. A project's completion_year is read as the
+    financial year ending 31 March of that year.
     """
+    from app.services.compliance_rules import WorkRecord, default_similar_work_spec, evaluate_similar_work
+
     E = float(tender_estimated_value_inr)
-    current_year = evaluation_year or datetime.now().year
+    opening = bid_opening or date(evaluation_year or datetime.now().year, 12, 31)
+    spec = default_similar_work_spec(authority, int(E))
+    spec.escalation_pct = enhancement_rate * 100
+    records = {
+        id(p): WorkRecord(value_inr=int(p.value_inr), name=p.name,
+                          completed_on=date(int(p.completion_year), 3, 31) if p.completion_year else None)
+        for p in projects
+    }
+    out = evaluate_similar_work(list(records.values()), spec, opening)
+    by_record = {records[id(p)].id: p for p in projects}
 
-    def inflate(project: Project) -> float:
-        """Apply compound inflation to bring value to current year."""
-        years_old = max(0, current_year - project.completion_year)
-        return project.value_inr * ((1 + enhancement_rate) ** years_old)
+    if out.outcome == "meets" and out.option_used:
+        opt = out.option_used
+        return SimilarWorkResult(
+            passes=True,
+            rule_triggered=f"{opt.count}x{opt.pct:g}",
+            matching_projects=[by_record[w.id] for w in out.matched],
+            inflation_adjusted=True,
+            tender_value_inr=E,
+            threshold_inr=float(opt.threshold(spec.base_inr)),
+            company_value_inr=float(min(out.escalated[w.id] for w in out.matched)),
+        )
 
-    inflated: list[tuple[Project, float]] = [
-        (p, inflate(p)) for p in projects
-    ]
-
-    # Rule 1x80: Single project ≥ 0.80E
-    for proj, val in inflated:
-        if val >= 0.80 * E:
-            return SimilarWorkResult(
-                passes=True,
-                rule_triggered="1x80",
-                matching_projects=[proj],
-                inflation_adjusted=True,
-                tender_value_inr=E,
-                threshold_inr=0.80 * E,
-                company_value_inr=val,
-            )
-
-    # Rule 2x50: Any 2 projects each ≥ 0.50E
-    for combo in combinations(inflated, 2):
-        if all(v >= 0.50 * E for _, v in combo):
-            matching = [p for p, _ in combo]
-            vals = [v for _, v in combo]
-            return SimilarWorkResult(
-                passes=True,
-                rule_triggered="2x50",
-                matching_projects=matching,
-                inflation_adjusted=True,
-                tender_value_inr=E,
-                threshold_inr=0.50 * E,
-                company_value_inr=min(vals),
-            )
-
-    # Rule 3x40: Any 3 projects each ≥ 0.40E
-    for combo in combinations(inflated, 3):
-        if all(v >= 0.40 * E for _, v in combo):
-            matching = [p for p, _ in combo]
-            vals = [v for _, v in combo]
-            return SimilarWorkResult(
-                passes=True,
-                rule_triggered="3x40",
-                matching_projects=matching,
-                inflation_adjusted=True,
-                tender_value_inr=E,
-                threshold_inr=0.40 * E,
-                company_value_inr=min(vals),
-            )
-
-    # FAIL — best available project for display
-    best_project = max(projects, key=lambda p: p.value_inr) if projects else None
-    if best_project:
-        best_inflated_val = inflate(best_project)
-    else:
-        best_inflated_val = 0.0
-
+    best_id = max(out.escalated, key=out.escalated.get) if out.escalated else None
     return SimilarWorkResult(
         passes=False,
         rule_triggered="FAIL",
-        matching_projects=[best_project] if best_project else [],
+        matching_projects=[by_record[best_id]] if best_id else [],
         inflation_adjusted=True,
         tender_value_inr=E,
         threshold_inr=0.40 * E,
-        company_value_inr=best_inflated_val,
+        company_value_inr=float(out.escalated[best_id]) if best_id else 0.0,
     )
 
 
@@ -262,30 +228,36 @@ def calculate_average_turnover(
 # ── 5. MSME/Startup Exemption Checker ────────────────────────────────
 
 def check_msme_exemption(
-    contract_category: str,            # "works" | "goods" | "services"
+    contract_category: str | None,     # "works" | "goods" | "services"
     is_msme: bool,
     is_startup: bool,
     emd_amount_inr: float,
+    msme_category: str | None = None,  # "micro" | "small" | "medium"; None with is_msme=True -> not known
+    nit_relaxation=None,               # compliance_rules.Relaxation read from the NIT clause, if any
 ) -> dict:
     """
-    Check if MSME / Startup India exemptions apply.
-    Per GFR 2017 + DPIIT notifications:
-      - MSME: EMD fully waived for Works/Goods/Services if Udyam registered
-      - Startups: EMD fully waived for Goods/Services only (not Works)
+    MSE / Startup EMD exemption (one rule, shared with the eligibility matrix and the final check):
+      - Micro & small enterprises only (never medium). Goods / services: exempt. Works: only if the NIT grants it.
+      - DPIIT Startups: goods / services only.
     """
-    emd_exempt = False
+    from app.services.compliance_rules import mse_emd_outcome
+
+    kind = (contract_category or "").lower() or None
+    category = msme_category or ("unknown" if is_msme else None)
+    outcome = mse_emd_outcome(kind, category, nit_relaxation)
+    emd_exempt = outcome == "exempt"
     relaxations = []
     caveats = []
 
-    if is_msme:
-        emd_exempt = True
-        relaxations.append("EMD waived for MSME (Udyam Registration required)")
-        relaxations.append("Performance Security reduced to 3% (from 5-10%)")
-        if contract_category.lower() == "works":
-            relaxations.append("Similar work experience threshold may be relaxed per tender")
+    if emd_exempt:
+        relaxations.append("EMD waived for micro / small enterprise (Udyam Registration required)")
+    elif outcome == "not_stated":
+        caveats.append("Works contract: MSE EMD exemption applies only if the NIT grants it; this NIT does not say so")
+    elif outcome == "unknown" and is_msme:
+        caveats.append("Udyam category (micro / small / medium) not known: only micro and small enterprises are exempt")
 
     if is_startup:
-        if contract_category.lower() in ("goods", "services"):
+        if kind in ("goods", "services"):
             emd_exempt = True
             relaxations.append("EMD waived for DPIIT-recognised Startups (Goods/Services)")
             relaxations.append("Prior turnover / experience norms may be relaxed per DPIIT circular")
@@ -297,6 +269,7 @@ def check_msme_exemption(
         "emd_amount_inr": emd_amount_inr if not emd_exempt else 0.0,
         "relaxations": relaxations,
         "caveats": caveats,
+        "mse_outcome": outcome,
     }
 
 
@@ -452,11 +425,13 @@ def check_bank_guarantee_and_emd(
     is_msme: bool = False,
     is_startup: bool = False,
     has_sfms_confirmation: bool = False,
+    msme_category: str | None = None,
+    nit_relaxation=None,
 ) -> BGComplianceResult:
     """
     Audits Bank Guarantee & EMD against CPWD/NHAI/GeM procurement rules:
       1. BG Validity: Must be Bid Validity + 45 days minimum (e.g. 120 + 45 = 165 days).
-      2. Civil Works MSME Trap: GFR Rule 170 strictly DISALLOWS MSME EMD exemption on Works.
+      2. MSE EMD waiver: micro / small only; on Works only when the NIT grants it (compliance_rules).
       3. SFMS (Structured Financial Messaging System) requirement for central/PSU bids.
     """
     warnings = []
@@ -472,20 +447,27 @@ def check_bank_guarantee_and_emd(
             f"Bid Validity + 45 days requirement ({bid_validity_days} + 45 = {required_validity} days)."
         )
 
-    # 2. Civil Works MSME Exemption Trap Check
+    # 2. MSE EMD exemption (same rule as the eligibility matrix): micro / small only; works only if the NIT grants it
+    from app.services.compliance_rules import mse_emd_outcome
     is_civil_works_trap = False
     msme_valid = False
-    if is_msme or is_startup:
-        if is_works:
+    if is_msme:
+        outcome = mse_emd_outcome("works" if is_works else category_lower or None,
+                                  msme_category or "unknown", nit_relaxation)
+        msme_valid = outcome == "exempt"
+        if msme_valid:
+            warnings.append(f"✓ Valid MSE EMD waiver for {tender_category.title()} contract.")
+        elif is_works:
             is_civil_works_trap = True
             warnings.append(
-                "CRITICAL WARNING (CPWD Works Manual Sec 18.2 & GFR 170): MSME / Udyam EMD exemption does NOT apply "
-                f"to Civil Works / Construction contracts. You MUST deposit the full EMD of ₹{emd_amount_inr:,.2f} "
-                "or your technical bid will be rejected at envelope opening."
+                "CRITICAL WARNING: the NIT does not grant MSE EMD exemption for this Works contract. You MUST deposit "
+                f"the full EMD of ₹{emd_amount_inr:,.2f} or your technical bid will be rejected at envelope opening."
             )
         else:
-            msme_valid = True
-            warnings.append(f"✓ Valid MSME EMD waiver for {tender_category.title()} contract per Ministry of MSME circular.")
+            warnings.append("MSE EMD waiver applies only to micro / small enterprises; confirm your Udyam category.")
+    elif is_startup and is_works:
+        is_civil_works_trap = True
+        warnings.append("Startup EMD exemption does not apply to Works contracts: deposit the full EMD.")
 
     # 3. SFMS verification
     sfms_needed = is_works and emd_amount_inr >= 500000  # >= 5 Lakhs
@@ -524,37 +506,62 @@ class CommercialLeakResult:
     risk_level: str  # "CLEAN" | "CRITICAL_DISQUALIFICATION_RISK"
     recommendation: str
 
+    @property
+    def leak(self) -> bool:
+        return self.has_leak
 
-def audit_cover1_commercial_leak(text_content: str) -> CommercialLeakResult:
+
+@dataclass
+class NarrativeSection:
+    """One bid-pack section. `kind` is the section key (e.g. "tech_methodology", "experience_table")."""
+    kind: str
+    text: str
+
+
+# Tables whose rupee values are required content (past work values, turnover statements), never a price leak.
+NON_NARRATIVE_KINDS = frozenset({
+    "experience", "experience_table", "financial_statement", "turnover", "form_b_turnover", "form_b",
+    "form_c_past_works", "form_c", "past_works", "form_e_ongoing_works", "ongoing_works", "form_d_machinery",
+})
+_STAMP_PAPER_RE = re.compile(r"stamp\s*-?\s*paper|non[\s-]*judicial", re.I)
+_PRICE_PATTERNS = [
+    r"(?:₹|INR|Rs\.?)\s*\d+(?:,\d+)*(?:\.\d{2})?\s*(?:Cr|Lakhs?|Crores?|/-|per\s+\w+)?",
+    r"\bquoted\s+(?:rate|price|amount|percentage)\s+of\b",
+    r"\b(?:total|financial)\s+bid\s+(?:price|value)\s*(?:is|:|=)\b",
+    r"\b(?:discount|rebate)\s+of\s+\d+(?:\.\d+)?\s*%",
+    r"\b\d+(?:\.\d+)?\s*%\s*(?:above|below|at\s+par)\b",
+    r"\bL1\s+price\s+offered\b",
+]
+
+
+def audit_cover1_commercial_leak(sections: "list[NarrativeSection] | str") -> CommercialLeakResult:
     """
-    Scans Cover 1 (Technical & Qualification Proposal) documents for accidental price leaks.
+    Scans Cover 1 (Technical & Qualification Proposal) narrative sections for accidental price leaks.
     Under CPWD, NHAI, and GeM procurement rules, revealing any pricing or discount %
     in Cover 1 leads to IMMEDIATE SUMMARY DISQUALIFICATION and forfeiture of bid fees.
+    Only narrative / commercial-prose sections are scanned: experience and financial-statement tables
+    and stamp-paper lines carry rupee values by design.
     """
-    import re
-    # Patterns that represent financial rates, percentage quotes, or lump sum offers
-    PRICE_PATTERNS = [
-        r"(?:₹|INR|Rs\.?)\s*\d+(?:,\d+)*(?:\.\d{2})?\s*(?:Cr|Lakhs?|Crores?|/-|per\s+\w+)?",
-        r"\bquoted\s+(?:rate|price|amount|percentage)\s+of\b",
-        r"\b(?:total|financial)\s+bid\s+(?:price|value)\s*(?:is|:|=)\b",
-        r"\b(?:discount|rebate)\s+of\s+\d+(?:\.\d+)?\s*%",
-        r"\b\d+(?:\.\d+)?\s*%\s*(?:above|below|at\s+par)\b",
-        r"\bL1\s+price\s+offered\b",
-    ]
+    if isinstance(sections, str):
+        sections = [NarrativeSection("narrative", sections)]
 
     flagged = []
-    for pattern in PRICE_PATTERNS:
-        matches = re.finditer(pattern, text_content, re.IGNORECASE)
-        for m in matches:
-            # Grab context window around match
-            start = max(0, m.start() - 30)
-            end = min(len(text_content), m.end() + 30)
-            snippet = text_content[start:end].replace("\n", " ").strip()
-            # Ignore standard EMD / Turnover clauses
-            lower_snip = snippet.lower()
-            if any(term in lower_snip for term in ["emd", "turnover", "net worth", "solvency", "similar work of", "estimated cost"]):
+    for section in sections:
+        if (section.kind or "").lower() in NON_NARRATIVE_KINDS:
+            continue
+        for line in (section.text or "").splitlines():
+            if _STAMP_PAPER_RE.search(line):
                 continue
-            flagged.append(f"...{snippet}...")
+            for pattern in _PRICE_PATTERNS:
+                for m in re.finditer(pattern, line, re.IGNORECASE):
+                    start = max(0, m.start() - 30)
+                    end = min(len(line), m.end() + 30)
+                    snippet = line[start:end].strip()
+                    # Ignore standard EMD / Turnover clauses
+                    lower_snip = snippet.lower()
+                    if any(term in lower_snip for term in ["emd", "turnover", "net worth", "solvency", "similar work of", "estimated cost"]):
+                        continue
+                    flagged.append(f"...{snippet}...")
 
     has_leak = len(flagged) > 0
     return CommercialLeakResult(

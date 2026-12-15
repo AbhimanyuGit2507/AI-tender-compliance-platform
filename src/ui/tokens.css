@@ -1,0 +1,128 @@
+/* BidBharo design tokens: "Stamp and ledger". See docs/ux/UX_SPEC.md §5. */
+
+:root,
+[data-theme='light'] {
+  --ink: #13213f;
+  --ink-2: #4a5672;
+  --ink-3: #6e7991;
+  --paper: #ffffff;
+  --paper-2: #f7f9fc;
+  --canvas: #eef1f6;
+  --rule: #d9dee8;
+  --rule-strong: #b9c1d1;
+
+  --navy: #0e3a8a;
+  --navy-deep: #0a2a66;
+  --navy-wash: #e7eefb;
+  --on-navy: #ffffff;
+
+  --saffron: #c94a06;
+  --saffron-wash: #fdeee4;
+  --saffron-ink: #a33a04;
+  --navy-night: #071a3d;
+  --mist: #f4f7fb;
+
+  --pass: #1c7c47;
+  --pass-wash: #e6f4ec;
+  --fail: #b42318;
+  --fail-wash: #fdecea;
+  --warn: #9a5706;
+  --warn-wash: #fdf3e2;
+  --info-wash: #eef1f6;
+
+  --font-display: 'Anek Latin', 'IBM Plex Sans', system-ui, sans-serif;
+  --font-ui: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  /* 1.2 scale on 15px */
+  --t-xs: 0.8125rem;   /* 13 */
+  --t-sm: 0.875rem;    /* 14 */
+  --t-md: 0.9375rem;   /* 15 */
+  --t-lg: 1.125rem;    /* 18 */
+  --t-xl: 1.35rem;     /* 21.6 */
+  --t-2xl: 1.625rem;   /* 26 */
+  --t-3xl: 1.9375rem;  /* 31 */
+  --t-4xl: 2.3125rem;  /* 37 */
+  --t-hero: clamp(2.25rem, 1.4rem + 3.2vw, 3.6rem);
+
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-pill: 999px;
+
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-12: 48px;
+
+  --shadow-overlay: 0 18px 48px -12px rgba(10, 26, 60, 0.28), 0 2px 6px rgba(10, 26, 60, 0.08);
+  --focus: 0 0 0 2px var(--paper), 0 0 0 4px var(--navy);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --rail-w: 232px;
+  --topbar-h: 60px;
+
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --ink: #e6ebf5;
+  --ink-2: #a9b4cb;
+  --ink-3: #7f8aa3;
+  --paper: #121b30;
+  --paper-2: #17213a;
+  --canvas: #0b1222;
+  --rule: #26324d;
+  --rule-strong: #3a4867;
+
+  --navy: #7fa6ff;
+  --navy-deep: #a9c3ff;
+  --navy-wash: #1a2a52;
+  --on-navy: #0b1222;
+
+  --saffron: #ff8a47;
+  --saffron-wash: #3a2214;
+
+  --pass: #5fd08f;
+  --pass-wash: #12301f;
+  --fail: #ff8a80;
+  --fail-wash: #3a1614;
+  --warn: #f3b552;
+  --warn-wash: #33260f;
+  --info-wash: #17213a;
+
+  --shadow-overlay: 0 18px 48px -12px rgba(0, 0, 0, 0.6), 0 2px 6px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
+
+/* Compatibility aliases for components not yet rebuilt (admin). Remove when admin is redone. */
+:root,
+[data-theme='light'],
+[data-theme='dark'] {
+  --text-primary: var(--ink);
+  --text-secondary: var(--ink-2);
+  --text-tertiary: var(--ink-3);
+  --bg-elevated: var(--paper-2);
+  --bg-surface: var(--paper);
+  --border-subtle: var(--rule);
+  --border-strong: var(--rule-strong);
+  --accent-primary: var(--navy);
+  --accent-cyan: var(--navy);
+  --status-warn-text: var(--warn);
+  --color-blue: var(--navy);
+  --color-text-primary: var(--ink);
+  --color-text-secondary: var(--ink-2);
+  --color-text-tertiary: var(--ink-3);
+  --color-bg: var(--canvas);
+  --color-surface: var(--paper);
+  --color-surface-2: var(--paper-2);
+  --color-border: var(--rule);
+  --color-success: var(--pass);
+  --color-warning: var(--warn);
+  --color-critical: var(--fail);
+  --radius-md: var(--r-sm);
+  --radius-lg: var(--r-md);
+}

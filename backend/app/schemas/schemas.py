@@ -143,6 +143,8 @@ class TenderRequirementRead(BaseModel):
     is_mandatory: bool = True
     page_number: int | None = None
     clause_ref: str | None = None
+    # verified | relocated | unverified; None = legacy row never checked (services/citations.py)
+    citation_status: str | None = None
     cross_refs: list[str] = Field(default_factory=list, alias="cross_refs_jsonb")
     is_superseded: bool = False
     superseded_by_id: uuid.UUID | None = None
@@ -157,6 +159,16 @@ class TenderRequirementRead(BaseModel):
     @classmethod
     def set_exact_snippet(cls, v):
         return v or ""
+
+
+def coerce_evidence(v: Any) -> list[dict[str, Any]]:
+    """Evidence that satisfied a requirement ([{kind, label}]). Legacy rows hold NULL, ids or junk: render as []."""
+    if not isinstance(v, list):
+        return []
+    return [
+        {"kind": str(e.get("kind") or "other")[:32], "label": str(e["label"])[:200]}
+        for e in v if isinstance(e, dict) and e.get("label")
+    ]
 
 
 class PreBidQueryDraft(BaseModel):
@@ -176,7 +188,13 @@ class ComplianceResultRead(BaseModel):
     rationale: str | None = None
     pre_bid_query_draft: PreBidQueryDraft | None = None
     requirement: TenderRequirementRead | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def set_evidence(cls, v):
+        return coerce_evidence(v)
 
 
 class ComplianceMatrixResponse(BaseModel):
@@ -350,3 +368,27 @@ class CreditBalanceResponse(BaseModel):
     plan_tier: str
     available_credits: int
     total_ai_spend_inr: float
+    costs: dict[str, int] = {}
+    daily_free_available: bool = False
+    company_doc_reads_used: int = 0
+    company_doc_reads_limit: int = 0
+
+
+class LedgerItem(BaseModel):
+    id: str
+    created_at: str | None
+    tender_id: str | None
+    tender_title: str | None
+    operation_type: str
+    stage: str | None  # read | eligibility | bid_file | question
+    kind: str  # charge | free | refund | topup | bonus | adjustment
+    delta: int
+    reason: str | None
+    balance_after: int
+
+
+class LedgerPage(BaseModel):
+    items: list[LedgerItem]
+    total: int
+    page: int
+    page_size: int

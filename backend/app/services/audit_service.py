@@ -25,11 +25,8 @@ def extract_client_info(request: Request | None) -> tuple[str | None, str | None
         return None, None
 
     # Check forward headers if behind reverse proxy
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        ip = forwarded.split(",")[0].strip()
-    else:
-        ip = request.client.host if request.client else None
+    from app.core.rate_limiter import get_client_ip
+    ip = get_client_ip(request)[:45]
 
     user_agent = request.headers.get("user-agent", "")[:255] or None
     return ip, user_agent

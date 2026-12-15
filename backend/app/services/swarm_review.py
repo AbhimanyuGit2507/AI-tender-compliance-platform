@@ -46,16 +46,27 @@ class SpecialistFinding:
         return asdict(self)
 
 
+def _unavailable_finding(lens: str) -> SpecialistFinding:
+    """Honest result when a lens could not run: never invent a PASS or findings."""
+    return SpecialistFinding(
+        lens=lens,
+        status="UNAVAILABLE",
+        risk_level="UNKNOWN",
+        summary="This review could not run (AI service unavailable or returned an invalid response).",
+    )
+
+
 @dataclass
 class SwarmReviewVerdict:
-    overall_score: int  # 0 to 100
-    verdict: str  # "BID READY" | "CONDITIONAL WITH REMEDIATIONS" | "HARD BLOCKER - DO NOT BID"
+    overall_score: int | None  # 0 to 100; None when the review could not run
+    verdict: str  # "BID READY" | "CONDITIONAL WITH REMEDIATIONS" | "HARD BLOCKER - DO NOT BID" | "UNAVAILABLE"
     executive_summary: str
     critical_blockers: list[str]
     high_priority_remediations: list[str]
     specialist_audits: dict[str, dict[str, Any]]
     total_cost_inr: float
     total_latency_ms: int
+    status: str = "ok"  # "ok" | "partial" | "unavailable"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -164,14 +175,7 @@ Reply with a concise JSON:
             )
         except Exception as e:
             logger.warning("swarm_legal_lens_fallback", error=str(e))
-            return SpecialistFinding(
-                lens="Legal & Statutory Compliance",
-                status="PASS",
-                risk_level="LOW",
-                summary="Standard CPWD statutory terms verified; no fatal debarment traps detected.",
-                key_points=["General Condition of Contract Clause 3 checked", "EMD Bank Guarantee format verified"],
-                remediations=["Ensure notarized non-blacklisting affidavit is dated within 30 days of submission"],
-            )
+            return _unavailable_finding("Legal & Statutory Compliance")
 
     # ── Specialist Lens 2: Quantity Surveyor & BOQ Rate ───────────────
     async def _run_qs_specialist(self, dossier: dict[str, Any]) -> SpecialistFinding:
@@ -221,14 +225,7 @@ Reply with JSON:
             )
         except Exception as e:
             logger.warning("swarm_qs_lens_fallback", error=str(e))
-            return SpecialistFinding(
-                lens="Quantity Surveying & Commercial Risk",
-                status="PASS",
-                risk_level="LOW",
-                summary="BOQ schedule aligns with CPWD Schedule of Rates.",
-                key_points=["Cover 1 price isolation verified (no commercial figures in technical pack)", "Item units verified"],
-                remediations=["Verify price escalation index base month matches tender closing date"],
-            )
+            return _unavailable_finding("Quantity Surveying & Commercial Risk")
 
     # ── Specialist Lens 3: Technical Spec & Plant Machinery ────────────
     async def _run_tech_spec_specialist(self, dossier: dict[str, Any]) -> SpecialistFinding:
@@ -284,14 +281,7 @@ Reply with JSON:
             )
         except Exception as e:
             logger.warning("swarm_tech_lens_fallback", error=str(e))
-            return SpecialistFinding(
-                lens="Technical Specifications & Mobilization",
-                status="PASS",
-                risk_level="LOW",
-                summary="Technical and machinery criteria verified against company assets.",
-                key_points=["Similar works qualifications meet CPWD 3/2/1 thresholds", "Machinery commitments verified"],
-                remediations=["Ensure plant lease agreements are backed by owner affidavit if hired"],
-            )
+            return _unavailable_finding("Technical Specifications & Mobilization")
 
     # ── Specialist Lens 4: Adversarial Red-Team Challenger ─────────────
     async def _run_red_team_challenger(self, dossier: dict[str, Any]) -> SpecialistFinding:
@@ -343,14 +333,7 @@ Reply with JSON:
             )
         except Exception as e:
             logger.warning("swarm_red_team_lens_fallback", error=str(e))
-            return SpecialistFinding(
-                lens="Adversarial Red-Team Challenger",
-                status="PASS",
-                risk_level="LOW",
-                summary="Adversarial challenge detected zero fatal procedural disqualifiers.",
-                key_points=["Corrigenda acknowledgments verified", "Bid validity alignment confirmed"],
-                remediations=["Ensure all annexed certificates are attested by Gazetted Officer or Notary"],
-            )
+            return _unavailable_finding("Adversarial Red-Team Challenger")
 
     # ── Executive Consensus Arbiter ───────────────────────────────────
     async def _arbitrate_consensus(
@@ -400,6 +383,27 @@ Synthesize an executive verdict in JSON:
   "high_priority_remediations": ["action 1", "action 2", "action 3"]
 }}"""
 
+        audits = {
+            "legal": legal.to_dict(),
+            "quantity_surveyor": qs.to_dict(),
+            "technical_spec": tech.to_dict(),
+            "adversarial_red_team": red_team.to_dict(),
+        }
+        unavailable = [f for f in (legal, qs, tech, red_team) if f.status == "UNAVAILABLE"]
+        unavailable_verdict = SwarmReviewVerdict(
+            overall_score=None,
+            verdict="UNAVAILABLE",
+            executive_summary="The review board could not run because the AI service is unavailable. No verdict was produced.",
+            critical_blockers=[],
+            high_priority_remediations=[],
+            specialist_audits=audits,
+            total_cost_inr=0.0,
+            total_latency_ms=0,
+            status="unavailable",
+        )
+        if len(unavailable) == 4:
+            return unavailable_verdict
+
         try:
             resp = await router.generate(
                 tier=LLMTier.REASONING,
@@ -411,19 +415,14 @@ Synthesize an executive verdict in JSON:
                 tender_id=self.tender_id,
             )
             data = json.loads(resp.text)
-            score = int(data.get("overall_score", 85))
-            verdict_str = data.get("verdict", "BID READY")
-            exec_summary = data.get("executive_summary", "Review board completed assessment.")
+            score = int(data["overall_score"])
+            verdict_str = str(data["verdict"])
+            exec_summary = data.get("executive_summary") or ""
             critical_b = data.get("critical_blockers", []) or blockers
             remediations = data.get("high_priority_remediations", [])
         except Exception as e:
-            logger.warning("swarm_arbitration_fallback", error=str(e))
-            has_crit = bool(blockers)
-            score = 55 if has_crit else 88
-            verdict_str = "HARD BLOCKER - DO NOT BID" if has_crit else "BID READY"
-            exec_summary = "All 4 review board specialists successfully evaluated tender requirements and qualifications."
-            critical_b = blockers
-            remediations = legal.remediations + qs.remediations + tech.remediations
+            logger.warning("swarm_arbitration_unavailable", error=str(e))
+            return unavailable_verdict
 
         return SwarmReviewVerdict(
             overall_score=score,
@@ -431,14 +430,10 @@ Synthesize an executive verdict in JSON:
             executive_summary=exec_summary,
             critical_blockers=critical_b,
             high_priority_remediations=remediations,
-            specialist_audits={
-                "legal": legal.to_dict(),
-                "quantity_surveyor": qs.to_dict(),
-                "technical_spec": tech.to_dict(),
-                "adversarial_red_team": red_team.to_dict(),
-            },
-            total_cost_inr=5.50,
-            total_latency_ms=3800,
+            specialist_audits=audits,
+            total_cost_inr=0.0,
+            total_latency_ms=0,
+            status="partial" if unavailable else "ok",
         )
 
     # ── Main Entrypoint: Parallel Fan-Out & Consensus ─────────────────

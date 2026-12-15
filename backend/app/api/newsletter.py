@@ -1,5 +1,5 @@
 """
-BidKaro — Brevo Newsletter & Marketing Email Opt-In Endpoints
+BidBharo — Newsletter (double opt-in) and email preference endpoints
 Handles:
 1. Public lead capture subscription (e.g. Landing page footer)
 2. One-click CAN-SPAM / GDPR unsubscribe
@@ -7,17 +7,22 @@ Handles:
 """
 from datetime import UTC, datetime
 import uuid
-from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, EmailStr
+from fastapi import APIRouter, Depends, HTTPException, status
+from html import escape
+
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.rate_limiter import rate_limiter
 from app.core.security import CurrentUser, get_current_user
 from app.models import NewsletterSubscriber, User
+from app.services.email.tokens import InvalidToken, make_token, read_token
 from app.services.email_service import get_email_service
 
 logger = structlog.get_logger(__name__)
@@ -31,13 +36,13 @@ def _utc_now():
 
 class SubscribeRequest(BaseModel):
     email: EmailStr
-    name: str | None = None
-    company: str | None = None
-    source: str = "landing_page"
+    name: str | None = Field(None, max_length=255)
+    company: str | None = Field(None, max_length=255)
+    source: str = Field("landing_page", max_length=64)
 
 
 class UnsubscribeRequest(BaseModel):
-    email: EmailStr
+    token: str | None = None  # from the link in a newsletter email; an email address alone is refused
 
 
 class UpdatePreferencesRequest(BaseModel):
@@ -46,76 +51,99 @@ class UpdatePreferencesRequest(BaseModel):
     newsletter_opt_in: bool
 
 
-@router.post("/subscribe")
+CONFIRM_PURPOSE = "newsletter_confirm"
+UNSUBSCRIBE_PURPOSE = "newsletter_unsubscribe"
+
+
+def _no_salt(_subject: str) -> str:
+    return ""
+
+
+def _api_url(path: str) -> str:
+    return get_settings().public_app_url.rstrip("/") + path
+
+
+@router.post(
+    "/subscribe",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limiter(max_requests=3, window_seconds=3600, key_prefix="newsletter_sub"))],
+)
 async def subscribe_newsletter(
     body: SubscribeRequest,
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Public opt-in endpoint to subscribe to BidKaro government procurement circulars,
-    high-value tender alerts, and regulatory intelligence briefs via Brevo.
+    Double opt-in: record a pending subscriber and email a confirmation link. Nothing is subscribed (in our
+    table or in Brevo) until the link is clicked. 3 requests per hour per IP.
     """
     clean_email = body.email.strip().lower()
-    email_service = get_email_service()
-
-    # 1. Upsert into newsletter_subscribers table
-    res = await db.execute(
+    subscriber = (await db.execute(
         select(NewsletterSubscriber).where(NewsletterSubscriber.email == clean_email)
-    )
-    subscriber = res.scalar_one_or_none()
+    )).scalar_one_or_none()
 
-    if subscriber:
-        subscriber.is_active = True
-        subscriber.opt_in_source = body.source or subscriber.opt_in_source
-        if body.name:
-            subscriber.name = body.name.strip()
-        if body.company:
-            subscriber.company = body.company.strip()
-        subscriber.updated_at = _utc_now()
-    else:
+    if subscriber is None:
         subscriber = NewsletterSubscriber(
-            id=uuid.uuid4(),
-            email=clean_email,
+            id=uuid.uuid4(), email=clean_email, is_active=False,
             name=body.name.strip() if body.name else None,
             company=body.company.strip() if body.company else None,
-            is_active=True,
             opt_in_source=body.source or "landing_page",
         )
         db.add(subscriber)
+        await db.flush()
 
+    if not subscriber.is_active:
+        confirm_url = _api_url(f"/api/newsletter/confirm?token={make_token(clean_email, CONFIRM_PURPOSE, ttl_days=7)}")
+        try:
+            await get_email_service().send_opt_in_confirmation_email(
+                to_email=clean_email, name=body.name, company=body.company, confirm_url=confirm_url,
+            )
+        except Exception as e:
+            logger.warning("newsletter_confirmation_email_failed", email=clean_email, error=str(e))
+
+    # Same answer whether or not the address was already subscribed.
+    return {"success": True, "status": "pending_confirmation",
+            "message": "Check your inbox and click the link to confirm your subscription."}
+
+
+@router.get("/confirm", response_class=HTMLResponse)
+async def confirm_newsletter(token: str, db: AsyncSession = Depends(get_db)):
+    """Confirmation link from the email: activates the subscription and syncs the Brevo contact."""
+    try:
+        clean_email = read_token(token, CONFIRM_PURPOSE, _no_salt)
+    except InvalidToken:
+        raise HTTPException(status_code=400, detail={"code": "invalid_token"})
+
+    subscriber = (await db.execute(
+        select(NewsletterSubscriber).where(NewsletterSubscriber.email == clean_email)
+    )).scalar_one_or_none()
+    if subscriber is None:
+        subscriber = NewsletterSubscriber(id=uuid.uuid4(), email=clean_email, opt_in_source="confirm_link")
+        db.add(subscriber)
+    subscriber.is_active = True
+    subscriber.updated_at = _utc_now()
+    user = (await db.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
+    if user:
+        user.newsletter_opt_in = True
+        user.opt_in_updated_at = _utc_now()
     await db.flush()
 
-    # 2. Sync to Brevo Contacts API
     try:
-        brevo_res = await email_service.sync_brevo_contact(
-            email=clean_email,
-            name=body.name,
-            company=body.company,
-            marketing_opt_in=True,
-            tender_alerts_opt_in=True,
-            newsletter_opt_in=True,
+        res = await get_email_service().sync_brevo_contact(
+            email=clean_email, name=subscriber.name, company=subscriber.company,
+            marketing_opt_in=bool(user and user.marketing_opt_in), newsletter_opt_in=True,
+            tender_alerts_opt_in=bool(user.tender_alerts_opt_in) if user else False,
         )
-        if isinstance(brevo_res, dict) and brevo_res.get("contact_id"):
-            subscriber.brevo_contact_id = str(brevo_res["contact_id"])[:64]
-            await db.flush()
+        if isinstance(res, dict) and res.get("contact_id"):
+            subscriber.brevo_contact_id = str(res["contact_id"])[:64]
     except Exception as e:
         logger.warning("newsletter_brevo_sync_failed", email=clean_email, error=str(e))
 
-    # 3. Dispatch Opt-In Confirmation Email
-    try:
-        await email_service.send_opt_in_confirmation_email(
-            to_email=clean_email,
-            name=body.name,
-            company=body.company,
-        )
-    except Exception as e:
-        logger.warning("opt_in_confirmation_email_failed", email=clean_email, error=str(e))
-
-    return {
-        "success": True,
-        "email": clean_email,
-        "message": "Thank you for subscribing! A confirmation email with CPWD/NHAI procurement intelligence has been dispatched.",
-    }
+    return HTMLResponse(
+        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Subscribed</title></head>"
+        "<body style='font-family:sans-serif;padding:40px;'><h1>You are subscribed</h1>"
+        "<p>Thank you. You will get the BidBharo newsletter at this address.</p>"
+        f"<p><a href='{escape(_api_url('/'))}'>Go to BidBharo</a></p></body></html>"
+    )
 
 
 @router.post("/unsubscribe")
@@ -123,42 +151,33 @@ async def unsubscribe_newsletter(
     body: UnsubscribeRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Public 1-click unsubscribe endpoint complying with CAN-SPAM and GDPR requirements.
-    """
-    clean_email = body.email.strip().lower()
-    email_service = get_email_service()
+    """Unsubscribe with the signed token from a newsletter email. An email address alone is refused (400)."""
+    if not body.token:
+        raise HTTPException(status_code=400, detail={"code": "token_required"})
+    try:
+        clean_email = read_token(body.token, UNSUBSCRIBE_PURPOSE, _no_salt)
+    except InvalidToken:
+        raise HTTPException(status_code=400, detail={"code": "invalid_token"})
 
-    # 1. Update newsletter_subscribers table
-    res = await db.execute(
+    subscriber = (await db.execute(
         select(NewsletterSubscriber).where(NewsletterSubscriber.email == clean_email)
-    )
-    subscriber = res.scalar_one_or_none()
+    )).scalar_one_or_none()
     if subscriber:
         subscriber.is_active = False
         subscriber.updated_at = _utc_now()
-
-    # 2. Update user if registered
-    user_res = await db.execute(select(User).where(User.email == clean_email))
-    user = user_res.scalar_one_or_none()
+    user = (await db.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
     if user:
         user.marketing_opt_in = False
         user.newsletter_opt_in = False
         user.opt_in_updated_at = _utc_now()
-
     await db.flush()
 
-    # 3. Update Brevo contact
     try:
-        await email_service.unsubscribe_brevo_contact(clean_email)
+        await get_email_service().unsubscribe_brevo_contact(clean_email)
     except Exception as e:
         logger.warning("newsletter_brevo_unsub_failed", email=clean_email, error=str(e))
 
-    return {
-        "success": True,
-        "email": clean_email,
-        "message": "You have been successfully unsubscribed from BidKaro marketing and tender intelligence emails.",
-    }
+    return {"success": True, "message": "You have been unsubscribed from BidBharo newsletters and product updates."}
 
 
 @router.get("/preferences")

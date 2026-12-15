@@ -28,7 +28,25 @@ from app.services.swarm_review import ParallelSwarmReviewBoard
 from app.services.voice_briefing import PreBidVoiceBriefingService
 
 logger = structlog.get_logger(__name__)
-router = APIRouter(prefix="/api/advanced", tags=["advanced-ai"])
+
+
+def require_experimental_ai() -> None:
+    """
+    These services are unvalidated (heuristic or LLM role-play output presented as analysis).
+    They answer 410 {code: feature_unavailable} and run nothing unless ENABLE_EXPERIMENTAL_AI=true.
+    """
+    from app.core.config import get_settings
+
+    if not get_settings().enable_experimental_ai:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail={"code": "feature_unavailable", "message": "This feature is not available."},
+        )
+
+
+router = APIRouter(
+    prefix="/api/advanced", tags=["advanced-ai"], dependencies=[Depends(require_experimental_ai)]
+)
 
 
 # ── Schemas ──────────────────────────────────────────────────────────
@@ -63,7 +81,7 @@ async def run_swarm_review(
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         logger.error("swarm_review_failed", tender_id=str(tender_id), error=str(e))
-        raise HTTPException(status_code=500, detail=f"Swarm review failed: {e}")
+        raise HTTPException(status_code=500, detail="Swarm review failed")
 
 
 @router.post("/{tender_id}/monte-carlo-ptw")
@@ -141,7 +159,9 @@ async def get_voice_briefing(
         raise HTTPException(status_code=404, detail="Tender not found")
 
     corr_res = await db.execute(
-        select(CorrigendumChange).where(CorrigendumChange.tender_id == tender_id)
+        select(CorrigendumChange).where(
+            CorrigendumChange.tender_id == tender_id, CorrigendumChange.tenant_id == user.tenant_id
+        )
     )
     corrigenda = corr_res.scalars().all()
 
@@ -161,6 +181,11 @@ async def resolve_precedence(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Resolves conflicting clauses across Corrigenda > SCC > GCC hierarchy."""
-    engine = StatutoryClauseGraphEngine(db, tender_id)
+    owned = await db.execute(
+        select(Tender.id).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
+    )
+    if owned.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Tender not found")
+    engine = StatutoryClauseGraphEngine(db, tender_id, user.tenant_id)
     result = await engine.resolve_clause_conflict(topic)
     return result.to_dict()

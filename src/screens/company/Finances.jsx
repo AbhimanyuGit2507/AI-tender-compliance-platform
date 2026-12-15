@@ -1,0 +1,240 @@
+import { useMemo, useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
+import { Button, IconButton, Notice, Term, useToast } from '../../ui';
+import { useUpdateVault } from '../../data/hooks';
+import { formatINRShort, parseINR } from '../../lib/format';
+import {
+  amountError, amountPreview, amountText, currentFyEnd, fyLabel, useServerForm, useUnsavedWarning,
+} from './shared';
+import { MoneyField } from './MoneyField';
+
+const MIN_ROWS = 3;
+
+function toForm(v) {
+  const lastDone = currentFyEnd() - 1;
+  const saved = (v.turnovers || [])
+    .filter((t) => Number(t.value_inr) > 0 && Number(t.year))
+    .sort((a, b) => b.year - a.year)
+    .map((t) => ({ year: Number(t.year), amount: amountText(t.value_inr) }));
+  const rows = [...saved];
+  // Start with the last three completed financial years, so nobody has to guess the format.
+  for (let y = lastDone; rows.length < MIN_ROWS; y -= 1) {
+    if (!rows.some((r) => r.year === y)) rows.push({ year: y, amount: '' });
+  }
+  return {
+    rows,
+    net_worth: amountText(v.net_worth),
+    solvency_inr: amountText(v.solvency_inr),
+    active_commitments_b: amountText(v.active_commitments_b),
+    savedYears: saved.map((r) => r.year),
+  };
+}
+
+function validate(f) {
+  const e = { rows: {} };
+  const seen = new Set();
+  f.rows.forEach((r, i) => {
+    const err = amountError(r.amount);
+    if (err) e.rows[i] = err;
+    else if (seen.has(r.year)) e.rows[i] = `${fyLabel(r.year)} is listed twice. Choose a different year.`;
+    seen.add(r.year);
+  });
+  for (const k of ['net_worth', 'solvency_inr', 'active_commitments_b']) {
+    const err = amountError(f[k]);
+    if (err) e[k] = err;
+  }
+  const count = Object.keys(e.rows).length + Object.keys(e).length - 1;
+  return { e, ok: count === 0 };
+}
+
+function toPayload(f) {
+  const turnovers = f.rows
+    .map((r) => ({ year: r.year, value_inr: parseINR(r.amount) }))
+    .filter((t) => t.value_inr !== null);
+  // The API only upserts years. A saved year the user removed or cleared is sent as 0,
+  // which the API treats as "no turnover recorded".
+  for (const y of f.savedYears) {
+    if (!turnovers.some((t) => t.year === y)) turnovers.push({ year: y, value_inr: 0 });
+  }
+  const values = turnovers.map((t) => t.value_inr);
+  return {
+    turnovers,
+    max_turnover_a: values.length ? Math.max(...values) : 0,
+    net_worth: parseINR(f.net_worth) ?? 0,
+    solvency_inr: parseINR(f.solvency_inr) ?? 0,
+    active_commitments_b: parseINR(f.active_commitments_b) ?? 0,
+  };
+}
+
+export default function Finances({ vault }) {
+  const server = useMemo(() => toForm(vault), [vault]);
+  const { form, setForm, dirty, reset } = useServerForm(server);
+  const [tried, setTried] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  const save = useUpdateVault();
+  const { toast } = useToast();
+  useUnsavedWarning(dirty);
+
+  const fyEnd = currentFyEnd();
+  const years = Array.from({ length: 13 }, (_, i) => fyEnd - i);
+  const { e: errors, ok } = validate(form);
+  const showRow = (i) => (tried || form.rows[i].amount ? errors.rows[i] : undefined);
+  const show = (k) => (tried || form[k] ? errors[k] : undefined);
+
+  const filled = form.rows
+    .map((r) => ({ year: r.year, value: parseINR(r.amount) }))
+    .filter((r) => r.value !== null && r.value > 0);
+  const best = filled.reduce((m, r) => (!m || r.value > m.value ? r : m), null);
+  const latest3 = [...filled].sort((a, b) => b.year - a.year).slice(0, 3);
+  const avg3 = latest3.length === 3 ? latest3.reduce((s, r) => s + r.value, 0) / 3 : null;
+
+  const setRow = (i, patch) => setForm((f) => ({ ...f, rows: f.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
+  const addRow = () => setForm((f) => {
+    const used = new Set(f.rows.map((r) => r.year));
+    const next = years.find((y) => y < fyEnd && !used.has(y)) ?? years.find((y) => !used.has(y)) ?? fyEnd - 1;
+    return { ...f, rows: [...f.rows, { year: next, amount: '' }] };
+  });
+  const removeRow = (i) => setForm((f) => ({ ...f, rows: f.rows.filter((_, j) => j !== i) }));
+  const setField = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const onSubmit = async (e) => {
+    e.preventDefault();
+    setTried(true);
+    setSaveError(null);
+    if (!ok) return;
+    try {
+      await save.mutateAsync(toPayload(form));
+      setTried(false);
+      toast('Saved');
+    } catch (err) {
+      setSaveError(err?.message || 'The server didn’t respond.');
+    }
+  };
+
+  return (
+    <form className="stack" onSubmit={onSubmit} noValidate>
+      <div className="panel">
+        <div className="panel-head">
+          <h2><Term k="turnover">Turnover</Term> by financial year</h2>
+        </div>
+        <div className="panel-body stack">
+          <p className="small muted">
+            Enter each year as shown in your audited accounts or CA certificate. Type “4.85 cr”, “48.5 lakh” or the full amount.
+          </p>
+          <div className="co-fy-list">
+            <div className="co-fy-row co-fy-headrow" aria-hidden="true">
+              <span>Financial year</span>
+              <span>Turnover (₹)</span>
+              <span />
+            </div>
+            {form.rows.map((r, i) => {
+              const err = showRow(i);
+              const preview = amountPreview(r.amount);
+              const usedElsewhere = new Set(form.rows.filter((_, j) => j !== i).map((x) => x.year));
+              const errId = `fy-err-${i}`;
+              const prevId = `fy-prev-${i}`;
+              return (
+                <div className="co-fy-row" key={i}>
+                  <select
+                    className="select"
+                    aria-label={`Financial year, row ${i + 1}`}
+                    value={r.year}
+                    onChange={(e) => setRow(i, { year: Number(e.target.value) })}
+                  >
+                    {years.map((y) => (
+                      <option key={y} value={y} disabled={usedElsewhere.has(y)}>
+                        {fyLabel(y)}{y === fyEnd ? ' (current)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="stack-sm">
+                    <input
+                      className="input num"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      placeholder="e.g. 4.85 cr"
+                      aria-label={`Turnover for ${fyLabel(r.year)}`}
+                      aria-invalid={err ? true : undefined}
+                      aria-describedby={err ? errId : preview ? prevId : undefined}
+                      value={r.amount}
+                      onChange={(e) => setRow(i, { amount: e.target.value })}
+                    />
+                    {err
+                      ? <span id={errId} className="field-error" role="alert">{err}</span>
+                      : preview && <span id={prevId} className="field-hint">= {preview}</span>}
+                  </div>
+                  <IconButton
+                    label={`Remove ${fyLabel(r.year)}`}
+                    icon={Trash2}
+                    onClick={() => removeRow(i)}
+                    disabled={form.rows.length <= MIN_ROWS}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <div className="row-between">
+            <Button icon={Plus} size="sm" onClick={addRow} disabled={form.rows.length >= years.length}>Add a year</Button>
+            <span className="xsmall faint">At least {MIN_ROWS} years. Most tenders ask for the last 3.</span>
+          </div>
+          <dl className="co-derived">
+            <div>
+              <dt>Best yearly turnover</dt>
+              <dd className="money">{best ? `${formatINRShort(best.value)} (${fyLabel(best.year)})` : 'Add a year above'}</dd>
+            </div>
+            <div>
+              <dt>Average of the last 3 years entered</dt>
+              <dd className="money">{avg3 !== null ? formatINRShort(avg3) : 'Needs 3 years'}</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><h2>Financial strength</h2></div>
+        <div className="panel-body co-grid">
+          <MoneyField
+            label="Net worth"
+            term="netWorth"
+            value={form.net_worth}
+            onChange={setField('net_worth')}
+            error={show('net_worth')}
+            hint="From your latest audited balance sheet or CA certificate."
+          />
+          <MoneyField
+            label="Solvency certificate amount"
+            term="solvency"
+            value={form.solvency_inr}
+            onChange={setField('solvency_inr')}
+            error={show('solvency_inr')}
+            hint="The amount written on your bank’s solvency certificate."
+          />
+          <MoneyField
+            label="Works in hand"
+            term="worksInHand"
+            value={form.active_commitments_b}
+            onChange={setField('active_commitments_b')}
+            error={show('active_commitments_b')}
+            hint="Value of work you still have to finish on current contracts. Used for bid capacity."
+          />
+        </div>
+        <div className="panel-body co-note">
+          <p className="xsmall faint">
+            <Term k="bidCapacity">Bid capacity</Term> is worked out per tender from your best turnover, the tender’s period and works in hand.
+          </p>
+        </div>
+      </div>
+
+      {saveError && (
+        <Notice tone="fail">Your finances weren’t saved: {saveError} Your changes are still here. Try again.</Notice>
+      )}
+      {tried && !ok && <Notice tone="fail">Fix the highlighted amounts, then save.</Notice>}
+
+      <div className="co-savebar row">
+        <Button type="submit" variant="primary" disabled={!dirty} loading={save.isPending}>Save finances</Button>
+        {dirty && <Button variant="ghost" onClick={() => { reset(); setTried(false); }}>Discard changes</Button>}
+        <span className="small faint">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
+      </div>
+    </form>
+  );
+}

@@ -10,13 +10,16 @@ Tests the complete real-world pipeline against live database and ingestion engin
   7. Deterministic compliance check against verified company facts
   8. Bid document compilation (Cover Letter) verifying generated .docx binary
 """
+import asyncio
 import io
+import json
 import uuid
 import pytest
 import fitz  # PyMuPDF
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
+from app.services import jobs as jobs_svc
 from app.main import app
 from app.core.database import db_session
 from app.core.security import create_access_token, hash_password
@@ -29,7 +32,9 @@ from app.models import (
     TenderRequirement,
     User,
 )
+from app.api import tenders as tenders_api
 from app.services.ingestion import IngestionEngine
+from app.services.llm_router import LLMResponse, LLMRouter
 from app.services.storage import get_storage_backend
 
 
@@ -102,8 +107,42 @@ def generate_sample_tender_pdf() -> bytes:
     return pdf_bytes
 
 
+_EXTRACTION_JSON = json.dumps({
+    "title": "Augmentation of Rural Water Supply Scheme Phase-II",
+    "authority": "Maharashtra Jeevan Pradhikaran",
+    "reference_no": "MJP/2026/WTP/099",
+    "closing_at": "2026-11-30T15:00:00",
+    "estimated_value_inr": 450000000,
+    "emd_inr": 4500000,
+    "summary": "Rural water supply augmentation works.",
+    "raw_requirements": [
+        {"category": "financial", "title": "Minimum Average Annual Turnover",
+         "exact_snippet": "shall not be less than Rs. 15.00 Crore", "comparator": "gte",
+         "numeric_value": 150000000, "unit": "rupee", "is_mandatory": True, "clause_ref": "Clause 3.1"},
+    ],
+})
+
+
+@pytest.fixture
+def fake_llm(monkeypatch):
+    """Deterministic LLM: the pipeline must not depend on live provider quotas."""
+    async def _complete(self, tier, messages, **kw):
+        content = _EXTRACTION_JSON if kw.get("operation_type") == "extraction" else (
+            "The average annual turnover must be at least Rs. 15.00 Crore [Source 1]."
+        )
+        return LLMResponse(content=content, model_id="fake", tier=tier, input_tokens=10,
+                           output_tokens=10, latency_ms=1, cost_inr=0.0, provider="fake")
+
+    async def _generate(self, tier, prompt, **kw):
+        return await _complete(self, tier, [{"role": "user", "content": prompt}], **kw)
+
+    monkeypatch.setattr(LLMRouter, "complete", _complete)
+    monkeypatch.setattr(LLMRouter, "generate", _generate)
+    monkeypatch.setattr("app.services.redis_events.is_redis_available", lambda: False)
+
+
 @pytest.mark.asyncio
-async def test_complete_e2e_bidding_pipeline():
+async def test_complete_e2e_bidding_pipeline(fake_llm):
     """
     Executes the complete real-world pipeline:
     Upload -> Ingestion -> Knowledge Chunks -> RAG -> Compliance -> Docx Compilation.
@@ -118,7 +157,7 @@ async def test_complete_e2e_bidding_pipeline():
             id=tenant_id,
             name="E2E Pipeline Test EPC Ltd",
             plan_tier="growth_pack",
-            credit_balance=10,
+            credit_balance=200,  # read (daily pass) + question 1 + eligibility 25 + bid_file 60
         )
         user = User(
             id=user_id,
@@ -178,6 +217,9 @@ async def test_complete_e2e_bidding_pipeline():
         assert "tender_id" in upload_data
         tender_id = uuid.UUID(upload_data["tender_id"])
         doc_id = uuid.UUID(upload_data["documents"][0]["doc_id"])
+
+        # Let the upload's own background ingestion finish first
+        await jobs_svc.drain(tender_id)
 
         # 3. Execute live ingestion pipeline
         async with db_session() as db:

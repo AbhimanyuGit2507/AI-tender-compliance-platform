@@ -1,0 +1,493 @@
+import { useCallback, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { FileText, Printer, Receipt, Wallet } from 'lucide-react';
+import { Badge, Button, Dialog, EmptyState, ErrorState, Notice, SkeletonList, useToast } from '../ui';
+import { DEFAULT_COSTS, invalidateBilling, useCredits, useLedger, usePlans, useTender, useVault, useWallet } from '../data/hooks';
+import { useInvoice } from '../data/company';
+import { useAuth } from '../context/AuthContext';
+import { startRazorpayCheckout } from '../services/razorpay';
+import { formatCredits, formatDate, formatDateTime, formatINR } from '../lib/format';
+import { useTitle } from '../lib/useTitle';
+import { SITE } from '../lib/site';
+import { ACTION_LABELS, parseResume } from '../lib/resume';
+import './billing/billing.css';
+
+const SUPPORT = SITE.supportEmail;
+
+const USES = [
+  { key: 'read', label: 'Read a tender', what: 'Dates, money, scope and the documents you must submit, with page numbers.' },
+  { key: 'eligibility', label: 'Check eligibility', what: 'Every rule checked against your company papers, with the clause it came from.' },
+  { key: 'bid_file', label: 'Make bid file', what: 'Filled forms, cover letter and document checklist, ready to sign.' },
+  { key: 'question', label: 'Ask a question', what: 'One answer about the tender, with page references.' },
+];
+
+const OPERATION_LABEL = {
+  stage1_screening: 'Read a tender',
+  stage2_eligibility: 'Checked eligibility',
+  stage3_compile: 'Made bid file',
+  rag_query: 'Asked a question',
+  audit_review: 'Checked bid file before submitting',
+  boq_export: 'Downloaded BOQ',
+  daily_free_screening: 'Free daily read',
+  refund: 'Refund: document couldn’t be read',
+  refund_stage1_screening: 'Refund: document couldn’t be read',
+  refund_stage2_eligibility: 'Refund: eligibility check didn’t finish',
+  refund_stage3_compile: 'Refund: bid file wasn’t made',
+  refund_rag_query: 'Refund: question wasn’t answered',
+  signup_bonus: 'Welcome credits',
+  plan_purchase: 'Bought credits',
+  razorpay_purchase: 'Bought credits',
+  razorpay_webhook: 'Bought credits',
+  admin_topup: 'Credits added by BidBharo',
+  admin_grant: 'Credits added by BidBharo',
+  admin_deduct: 'Credits removed by BidBharo',
+};
+
+function operationLabel(op) {
+  if (OPERATION_LABEL[op]) return OPERATION_LABEL[op];
+  if (String(op).startsWith('refund')) return 'Refund';
+  const t = String(op || 'Credits').replace(/_/g, ' ');
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+const per = (credits, cost) => (cost > 0 ? Math.floor(credits / cost) : 0);
+
+/* ── Balance ─────────────────────────────────────────── */
+function Balance({ credits }) {
+  if (credits.isLoading) return <SkeletonList rows={1} h={120} />;
+  if (credits.isError) return <ErrorState title="Your balance didn’t load." error={credits.error} onRetry={credits.refetch} />;
+  const { balance, costs, dailyFreeAvailable, expiresAt } = credits.data;
+  return (
+    <div className="panel panel-pad bl-balance">
+      <div className="stack-sm">
+        <span className="small muted">Balance</span>
+        <span className="bl-balance-num num">{formatCredits(balance)}</span>
+        <span className="small muted">≈ {per(balance, costs.read)} {per(balance, costs.read) === 1 ? 'tender' : 'tenders'} read at {costs.read} credits each</span>
+      </div>
+      <div className="stack-sm bl-balance-side">
+        {dailyFreeAvailable && <Badge tone="pass">Today’s free read is available</Badge>}
+        {expiresAt && <span className="small muted">Oldest credits expire on {formatDate(expiresAt)}</span>}
+      </div>
+    </div>
+  );
+}
+
+/* ── What credits buy ────────────────────────────────── */
+function CreditUses({ costs }) {
+  return (
+    <section className="panel" aria-labelledby="bl-uses">
+      <div className="panel-head"><h2 id="bl-uses">What credits buy</h2></div>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">Action</th>
+              <th scope="col">What you get</th>
+              <th scope="col" className="right">Credits</th>
+            </tr>
+          </thead>
+          <tbody>
+            {USES.map((u) => (
+              <tr key={u.key}>
+                <td className="strong nowrap">{u.label}</td>
+                <td className="small muted">{u.what}</td>
+                <td className="right num nowrap">{costs[u.key]}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="panel-body small muted bl-uses-note">
+        Your first tender read each day is free. If we can’t read your document, the credits come back automatically.
+      </p>
+    </section>
+  );
+}
+
+/* ── Packs ───────────────────────────────────────────── */
+function Packs({ plans, costs, payingId, onPay }) {
+  if (plans.isLoading) return <SkeletonList rows={1} h={200} />;
+  if (plans.isError) return <ErrorState title="Credit packs didn’t load." error={plans.error} onRetry={plans.refetch} />;
+  const list = Array.isArray(plans.data) ? plans.data : [];
+  if (!list.length) {
+    return (
+      <EmptyState
+        icon={Wallet}
+        title="No credit packs on sale right now"
+        actions={<Button as="a" href={`mailto:${SUPPORT}?subject=Buy%20credits`}>Email {SUPPORT}</Button>}
+      >
+        Write to us and we’ll add credits to your account.
+      </EmptyState>
+    );
+  }
+  const fullRun = (costs.read || 0) + (costs.eligibility || 0) + (costs.bid_file || 0);
+  return (
+    <div className="bl-packs">
+      {list.map((p) => {
+        const credits = Number(p.credits) || (Number(p.tender_credits) || 0) * 100;
+        const price = Number(p.price_inr) || 0;
+        const id = p.tier_id || p.id;
+        return (
+          <article key={id} className={`panel bl-pack${p.is_popular ? ' bl-pack-popular' : ''}`} aria-labelledby={`pack-${id}`}>
+            <div className="stack-sm">
+              <div className="row-between">
+                <h3 id={`pack-${id}`} className="bl-pack-name">{p.name}</h3>
+                {p.is_popular && <Badge tone="navy">Recommended</Badge>}
+              </div>
+              <div className="bl-price money">{formatINR(price)}</div>
+              <span className="xsmall faint">{p.gst_included === false ? '+18% GST' : 'Includes 18% GST'}</span>
+            </div>
+            <ul className="bl-pack-facts">
+              <li><span className="strong num">{formatCredits(credits)}</span></li>
+              <li>≈ {per(credits, costs.read)} {per(credits, costs.read) === 1 ? 'tender' : 'tenders'} read</li>
+              {fullRun > 0 && <li>or ≈ {per(credits, fullRun)} from read to bid file</li>}
+              {p.validity_days ? <li>Valid for {p.validity_days} days</li> : null}
+            </ul>
+            <Button
+              variant={p.is_popular ? 'primary' : 'secondary'}
+              block
+              loading={payingId === id}
+              disabled={Boolean(payingId)}
+              onClick={() => onPay(p, id, credits, price)}
+            >
+              Pay {formatINR(price)}
+            </Button>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ── Credit ledger ───────────────────────────────────── */
+const STAGE_NAME = { read: 'Read', eligibility: 'Eligibility', bid_file: 'Bid file', question: 'Question' };
+const KIND = {
+  charge: { label: 'Charge' },
+  free: { label: 'Free', tone: 'pass' },
+  refund: { label: 'Refund', tone: 'navy' },
+  topup: { label: 'Top-up', tone: 'pass' },
+  bonus: { label: 'Bonus', tone: 'pass' },
+  adjustment: { label: 'Adjustment', tone: 'warn' },
+};
+const REFUND_REASON = {
+  invalid_document: 'The file wasn’t a readable tender',
+  eligibility_failed: 'The check didn’t finish',
+  compile_failed: 'The bid file wasn’t made',
+  ai_unavailable: 'The AI service was down',
+  rag_failed: 'The question wasn’t answered',
+};
+const refundReason = (r) => REFUND_REASON[String(r || '').split(':')[0]] || 'Returned automatically';
+const PAGE_SIZE = 25;
+
+function Ledger() {
+  const [page, setPage] = useState(1);
+  const ledger = useLedger(page);
+  if (ledger.isLoading) return <SkeletonList rows={4} h={40} />;
+  if (ledger.isError) return <ErrorState title="Your history didn’t load." error={ledger.error} onRetry={ledger.refetch} />;
+  const { items = [], total = 0 } = ledger.data || {};
+  if (!total) {
+    return (
+      <EmptyState icon={Receipt} title="No credits used yet" actions={<Button as={Link} to="/tenders">Go to my tenders</Button>}>
+        Each time you read a tender, check eligibility or make a bid file, it shows here.
+      </EmptyState>
+    );
+  }
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  return (
+    <>
+      <div className="table-wrap">
+        <table className="table bl-ledger">
+          <thead>
+            <tr>
+              <th scope="col">Date</th>
+              <th scope="col">What</th>
+              <th scope="col">Stage</th>
+              <th scope="col">Type</th>
+              <th scope="col" className="right">Credits</th>
+              <th scope="col" className="right">Balance after</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((r) => {
+              const d = Number(r.delta) || 0;
+              const kind = KIND[r.kind] || KIND.charge;
+              return (
+                <tr key={r.id}>
+                  <td className="nowrap small">{formatDateTime(r.created_at)}</td>
+                  <td>
+                    <span className="bl-what">
+                      <span>{r.kind === 'free' && r.stage === 'read' ? 'Free daily read' : operationLabel(r.operation_type)}</span>
+                      {r.tender_id && (
+                        <Link className="small" to={`/tenders/${r.tender_id}/overview`}>{r.tender_title || 'Open tender'}</Link>
+                      )}
+                      {r.kind === 'refund' && <span className="xsmall faint">{refundReason(r.reason)}</span>}
+                    </span>
+                  </td>
+                  <td className="small">{STAGE_NAME[r.stage] || '—'}</td>
+                  <td><Badge tone={kind.tone}>{kind.label}</Badge></td>
+                  <td className={`right num nowrap ${d > 0 ? 'bl-plus' : ''}`}>{d > 0 ? `+${d}` : d < 0 ? `−${Math.abs(d)}` : '0'}</td>
+                  <td className="right num nowrap">{formatCredits(r.balance_after)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {pages > 1 && (
+        <div className="row-between bl-pager">
+          <span className="small muted">Page {page} of {pages} · {total} entries</span>
+          <div className="row">
+            <Button size="sm" disabled={page <= 1 || ledger.isFetching} onClick={() => setPage((p) => p - 1)}>Newer</Button>
+            <Button size="sm" disabled={page >= pages || ledger.isFetching} onClick={() => setPage((p) => p + 1)}>Older</Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/* ── Invoices ────────────────────────────────────────── */
+function InvoiceDialog({ invoiceNo, onClose }) {
+  const q = useInvoice(invoiceNo);
+  const inv = q.data;
+  const fin = inv?.financials || {};
+  return (
+    <Dialog
+      open
+      wide
+      onClose={onClose}
+      title={`Tax invoice ${invoiceNo}`}
+      footer={(
+        <>
+          <Button variant="ghost" onClick={onClose}>Close</Button>
+          <Button variant="primary" icon={Printer} onClick={() => window.print()} disabled={!inv}>Print invoice</Button>
+        </>
+      )}
+    >
+      {q.isLoading ? (
+        <SkeletonList rows={4} h={32} />
+      ) : q.isError ? (
+        <ErrorState title="This invoice didn’t load." error={q.error} onRetry={q.refetch} />
+      ) : (
+        <div className="bl-invoice stack">
+          <div className="bl-inv-parties">
+            <div className="stack-sm">
+              <span className="xsmall faint">From</span>
+              <span className="strong">{inv.seller?.name}</span>
+              <span className="small">{inv.seller?.address}</span>
+              <span className="small">GSTIN {inv.seller?.gstin}</span>
+            </div>
+            <div className="stack-sm">
+              <span className="xsmall faint">Billed to</span>
+              <span className="strong">{inv.buyer?.name}</span>
+              {inv.buyer?.email && <span className="small">{inv.buyer.email}</span>}
+              <span className="small">GSTIN {inv.buyer?.gstin}</span>
+            </div>
+          </div>
+          <dl className="bl-inv-meta">
+            <div><dt>Invoice no.</dt><dd>{inv.invoice_no}</dd></div>
+            <div><dt>Date</dt><dd>{inv.invoice_date}</dd></div>
+            <div><dt>Place of supply</dt><dd>{inv.place_of_supply}</dd></div>
+            <div><dt>SAC</dt><dd>{inv.sac_code}</dd></div>
+            {inv.payment_id && <div><dt>Payment reference</dt><dd className="bl-break">{inv.payment_id}</dd></div>}
+            <div><dt>Status</dt><dd>{inv.payment_status === 'PAID' ? 'Paid' : inv.payment_status}</dd></div>
+          </dl>
+          <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">Description</th>
+                <th scope="col" className="right">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  {inv.service_description}
+                  {inv.credits_added ? <span className="small muted"> · {formatCredits(inv.credits_added)}</span> : null}
+                </td>
+                <td className="right money">{formatINR(fin.taxable_amount)}</td>
+              </tr>
+              <tr>
+                <td className="muted">CGST {fin.cgst_rate_pct}%</td>
+                <td className="right money">{formatINR(fin.cgst_amount)}</td>
+              </tr>
+              <tr>
+                <td className="muted">SGST {fin.sgst_rate_pct}%</td>
+                <td className="right money">{formatINR(fin.sgst_amount)}</td>
+              </tr>
+              <tr className="bl-inv-total">
+                <td className="strong">Total paid</td>
+                <td className="right money strong">{formatINR(fin.total_invoice_amount)}</td>
+              </tr>
+            </tbody>
+          </table>
+          {inv.reverse_charge_applicable === false && <p className="xsmall faint">Tax is not payable on reverse charge.</p>}
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+function Invoices({ wallet, onView }) {
+  if (wallet.isLoading) return <SkeletonList rows={2} h={40} />;
+  if (wallet.isError) return <ErrorState title="Your invoices didn’t load." error={wallet.error} onRetry={wallet.refetch} />;
+  const list = wallet.data?.invoices || [];
+  if (!list.length) {
+    return (
+      <EmptyState icon={FileText} title="No invoices yet">
+        A GST invoice appears here after each payment.
+      </EmptyState>
+    );
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">Date</th>
+            <th scope="col">Pack</th>
+            <th scope="col" className="right">Credits</th>
+            <th scope="col" className="right">Paid</th>
+            <th scope="col"><span className="visually-hidden">Invoice</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {list.map((o) => (
+            <tr key={o.invoice_no || o.order_id}>
+              <td className="nowrap small">{formatDate(o.paid_at)}</td>
+              <td>{o.plan_name}</td>
+              <td className="right num">{o.credits_added ?? '—'}</td>
+              <td className="right money nowrap">{formatINR(o.amount_inr)}</td>
+              <td className="right">
+                {o.invoice_no
+                  ? <Button size="sm" variant="ghost" onClick={() => onView(o.invoice_no)}>View invoice</Button>
+                  : <span className="xsmall faint">Invoice pending</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* ── Page ────────────────────────────────────────────── */
+export default function Billing() {
+  useTitle('Billing');
+  const credits = useCredits();
+  const plans = usePlans();
+  const wallet = useWallet();
+  const vault = useVault();
+  const { user, refreshUser } = useAuth();
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [payingId, setPayingId] = useState(null);
+  const [result, setResult] = useState(null);
+  const [invoiceNo, setInvoiceNo] = useState(null);
+  const closeInvoice = useCallback(() => setInvoiceNo(null), []);
+  const costs = credits.data?.costs || DEFAULT_COSTS;
+  // Came here from a 402: say what the credits are for, then offer the way back. Never re-run the action here.
+  const resume = parseResume(useLocation().search);
+  const resumeTender = useTender(resume?.next.split('/')[2]);
+  const resumeName = resumeTender.data?.title || 'tender';
+  const resumeLabel = resume && ACTION_LABELS[resume.action];
+
+  const onPay = (plan, id, packCredits, price) => {
+    const v = vault.data || {};
+    setResult(null);
+    startRazorpayCheckout({
+      planId: id,
+      planTitle: plan.name,
+      priceInr: price,
+      credits: packCredits,
+      user: user || {},
+      companyVault: { gstin: v.gstin, officeEmail: v.office_email, officePhone: v.office_phone, companyName: v.company_name },
+      onStart: () => setPayingId(id),
+      onSuccess: (res) => {
+        setPayingId(null);
+        invalidateBilling(qc);
+        refreshUser?.();
+        const added = Number(res?.creditsAdded) || 0;
+        toast(added ? `Paid. ${formatCredits(added)} added.` : 'Paid. Your balance is updating.');
+        setResult({ tone: 'pass', added, invoiceNo: res?.invoiceNo || null });
+      },
+      onError: (msg) => {
+        setPayingId(null);
+        setResult({ tone: 'fail', message: msg });
+      },
+      onDismiss: () => {
+        setPayingId(null);
+        setResult({ tone: 'info', message: 'Payment cancelled. You weren’t charged.' });
+      },
+    });
+  };
+
+  return (
+    <div className="page bl-page">
+      <div className="page-head">
+        <div className="stack-sm grow">
+          <p>Pay per tender with credits. See what you spent and download GST invoices.</p>
+        </div>
+      </div>
+
+      <div className="stack">
+        <Balance credits={credits} />
+
+        {resume && result?.tone !== 'pass' && (
+          <Notice>
+            {typeof costs[resume.action] === 'number'
+              ? `You need ${costs[resume.action]} credits to ${resumeLabel}.`
+              : `Buy credits to ${resumeLabel}.`}{' '}
+            After paying, you can go back to the tender and continue.
+          </Notice>
+        )}
+
+        {result?.tone === 'pass' && (
+          <Notice
+            tone="pass"
+            action={result.invoiceNo && <Button size="sm" onClick={() => setInvoiceNo(result.invoiceNo)}>View invoice</Button>}
+          >
+            Payment received. {result.added ? `${formatCredits(result.added)} added to your balance.` : 'Your balance is updating.'}
+            {resume && (
+              <>
+                {' '}
+                <Link to={`${resume.next}?run=${resume.action}`}>
+                  Back to {resumeName}: {resumeLabel}
+                </Link>
+              </>
+            )}
+          </Notice>
+        )}
+        {result?.tone === 'fail' && (
+          <Notice tone="fail">
+            <strong>Payment didn’t go through.</strong> {result.message}{' '}
+            If money left your account, the credits are added once the bank confirms the payment. If they don’t show within an
+            hour, email <a href={`mailto:${SUPPORT}`}>{SUPPORT}</a> with your payment reference.
+          </Notice>
+        )}
+        {result?.tone === 'info' && <Notice>{result.message}</Notice>}
+
+        <section className="stack" aria-labelledby="bl-buy">
+          <div className="section-title"><h2 id="bl-buy">Buy credits</h2></div>
+          <Packs plans={plans} costs={costs} payingId={payingId} onPay={onPay} />
+          <p className="xsmall faint">Pay with UPI, card or net banking through Razorpay. A GST invoice is made for every payment.</p>
+        </section>
+
+        <CreditUses costs={costs} />
+
+        <section className="panel" aria-labelledby="bl-history">
+          <div className="panel-head"><h2 id="bl-history">Credit history</h2></div>
+          <Ledger />
+        </section>
+
+        <section className="panel" aria-labelledby="bl-invoices">
+          <div className="panel-head"><h2 id="bl-invoices">Invoices</h2></div>
+          <Invoices wallet={wallet} onView={setInvoiceNo} />
+        </section>
+      </div>
+
+      {invoiceNo && <InvoiceDialog invoiceNo={invoiceNo} onClose={closeInvoice} />}
+    </div>
+  );
+}

@@ -27,6 +27,24 @@ from app.core.config import get_settings
 logger = structlog.get_logger(__name__)
 
 
+AI_UNAVAILABLE_DETAIL = {
+    "code": "ai_unavailable",
+    "message": "The AI service is temporarily unavailable. No credits were charged. Please try again shortly.",
+}
+
+
+class LLMUnavailableError(RuntimeError):
+    """Raised when every configured LLM provider failed (or none is configured)."""
+
+    def __init__(self, tier: "LLMTier | str", message: str = "All AI providers are unavailable"):
+        super().__init__(message)
+        self.tier = tier
+
+
+class LLMTruncatedError(RuntimeError):
+    """The model stopped at its output-token limit (finish_reason == "length"): the answer is incomplete."""
+
+
 class LLMTier(str, Enum):
     DETERMINISTIC = "tier0"   # No LLM call; deterministic code path
     FAST_TEXT = "tier1"       # Groq fast text (extraction, RAG Q&A)
@@ -50,6 +68,8 @@ class LLMResponse:
     latency_ms: int
     cost_inr: float
     provider: str = "unknown"
+    # "stop" | "length" (cut at max_tokens) | provider-specific; None when the provider does not say
+    finish_reason: str | None = None
 
     @property
     def text(self) -> str:
@@ -219,7 +239,7 @@ class LLMRouter:
 
             # Option B / Circuit Breaker Step: Direct Groq (Fast Text)
             if settings.groq_api_key:
-                groq_model = settings.model_fast_text or "qwen/qwen3.8-27b"
+                groq_model = settings.model_fast_text or settings.model_fallback_groq
                 try:
                     return await self._call_openai_compatible(
                         client=self._groq(),
@@ -234,12 +254,12 @@ class LLMRouter:
                         output_cost=settings.cost_tier1_output_inr,
                     )
                 except httpx.HTTPStatusError as e:
-                    if e.response.status_code in (400, 404) and "qwen/qwen3.8-27b" not in groq_model:
+                    if e.response.status_code in (400, 404) and groq_model != settings.model_fallback_groq:
                         logger.warning("groq_model_fallback_to_qwen", from_model=groq_model)
                         try:
                             return await self._call_openai_compatible(
                                 client=self._groq(),
-                                model="qwen/qwen3.8-27b",
+                                model=settings.model_fallback_groq,
                                 messages=messages,
                                 max_tokens=max_tokens,
                                 temperature=temperature,
@@ -260,7 +280,7 @@ class LLMRouter:
             if settings.gemini_api_key:
                 try:
                     return await self._call_gemini(
-                        model=getattr(settings, "model_multimodal_ocr", "gemini-2.0-flash"),
+                        model=settings.model_multimodal_ocr,
                         messages=messages,
                         max_tokens=max_tokens,
                         temperature=temperature,
@@ -434,7 +454,7 @@ class LLMRouter:
                         in_cost = 45.65   # $0.55/1M
                         out_cost = 181.77 # $2.19/1M
                         p_name = "openrouter_deepseek_r1"
-                    elif "gemini-1.5-pro" in reasoning_model or "gemini-pro" in reasoning_model:
+                    elif "gemini" in reasoning_model and "pro" in reasoning_model:
                         in_cost = 103.75  # $1.25/1M
                         out_cost = 415.0  # $5.00/1M
                         p_name = "openrouter_gemini_pro"
@@ -464,7 +484,7 @@ class LLMRouter:
 
             # Groq Reasoning (Tier 3)
             if settings.groq_api_key:
-                groq_reasoning_model = settings.model_reasoning or "qwen/qwen3.8-27b"
+                groq_reasoning_model = settings.model_reasoning or settings.model_fallback_groq
                 try:
                     return await self._call_openai_compatible(
                         client=self._groq(),
@@ -479,12 +499,12 @@ class LLMRouter:
                         output_cost=settings.cost_tier3_output_inr,
                     )
                 except httpx.HTTPStatusError as e:
-                    if e.response.status_code in (400, 404) and "qwen/qwen3.8-27b" not in groq_reasoning_model:
+                    if e.response.status_code in (400, 404) and groq_reasoning_model != settings.model_fallback_groq:
                         logger.warning("groq_reasoning_fallback_to_qwen", from_model=groq_reasoning_model)
                         try:
                             return await self._call_openai_compatible(
                                 client=self._groq(),
-                                model="qwen/qwen3.8-27b",
+                                model=settings.model_fallback_groq,
                                 messages=messages,
                                 max_tokens=max_tokens,
                                 temperature=temperature,
@@ -505,7 +525,7 @@ class LLMRouter:
             if settings.gemini_api_key:
                 try:
                     return await self._call_gemini(
-                        model="gemini-1.5-pro",
+                        model=settings.model_fallback_gemini,
                         messages=messages,
                         max_tokens=max_tokens,
                         temperature=temperature,
@@ -670,15 +690,10 @@ class LLMRouter:
         output_cost: float,
         response_format: dict | None = None,
     ) -> LLMResponse:
-        # Guard Groq free on-demand tier OTPM limits
-        effective_max_tokens = max_tokens
-        if "groq" in provider_name.lower():
-            effective_max_tokens = min(max_tokens, 2048)
-
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "max_tokens": effective_max_tokens,
+            "max_tokens": max_tokens,
             "temperature": temperature,
         }
         if response_format:
@@ -694,9 +709,7 @@ class LLMRouter:
                     retry_header = resp.headers.get("retry-after")
                     wait_sec = float(retry_header) if retry_header else (3.0 * (attempt + 1))
                     wait_sec = min(max(wait_sec, 6.0), 20.0)
-                    if "groq" in provider_name.lower() and payload.get("max_tokens", 0) > 1200:
-                        payload["max_tokens"] = max(1200, int(payload["max_tokens"] * 0.8))
-                    logger.warning("llm_call_rate_limited_retrying", provider=provider_name, model=model, wait_sec=wait_sec, attempt=attempt + 1, adjusted_max_tokens=payload.get("max_tokens"))
+                    logger.warning("llm_call_rate_limited_retrying", provider=provider_name, model=model, wait_sec=wait_sec, attempt=attempt + 1)
                     await asyncio.sleep(wait_sec)
                     continue
                 resp.raise_for_status()
@@ -705,9 +718,7 @@ class LLMRouter:
                 if e.response.status_code == 429 and attempt < max_attempts - 1:
                     wait_sec = float(e.response.headers.get("retry-after", 6.0))
                     wait_sec = min(max(wait_sec, 6.0), 20.0)
-                    if "groq" in provider_name.lower() and payload.get("max_tokens", 0) > 1200:
-                        payload["max_tokens"] = max(1200, int(payload["max_tokens"] * 0.8))
-                    logger.warning("llm_call_rate_limited_retrying", provider=provider_name, model=model, wait_sec=wait_sec, attempt=attempt + 1, adjusted_max_tokens=payload.get("max_tokens"))
+                    logger.warning("llm_call_rate_limited_retrying", provider=provider_name, model=model, wait_sec=wait_sec, attempt=attempt + 1)
                     await asyncio.sleep(wait_sec)
                     continue
                 logger.error("llm_call_failed", tier=tier.value, model=model,
@@ -726,11 +737,13 @@ class LLMRouter:
         input_tok = usage.get("prompt_tokens", 0)
         output_tok = usage.get("completion_tokens", 0)
         cost = self._calc_cost(input_tok, output_tok, input_cost, output_cost)
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
+        finish_reason = choice.get("finish_reason")
 
         logger.info("llm_call_ok", tier=tier.value, model=model, provider=provider_name,
                     input_tokens=input_tok, output_tokens=output_tok,
-                    cost_inr=cost, latency_ms=latency_ms)
+                    cost_inr=cost, latency_ms=latency_ms, finish_reason=finish_reason)
 
         return LLMResponse(
             content=content,
@@ -741,6 +754,7 @@ class LLMRouter:
             latency_ms=latency_ms,
             cost_inr=cost,
             provider=provider_name,
+            finish_reason=finish_reason,
         )
 
     # ── Gemini Native Engine ─────────────────────────────────────────
@@ -775,6 +789,13 @@ class LLMRouter:
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         content = response.text
+        finish_reason = None
+        try:
+            raw_finish = response.candidates[0].finish_reason
+            name = getattr(raw_finish, "name", str(raw_finish)).upper()
+            finish_reason = "length" if "MAX_TOKENS" in name else ("stop" if "STOP" in name else name.lower())
+        except Exception:
+            pass
         input_tok = len(prompt) // 4
         output_tok = len(content) // 4
         cost = self._calc_cost(input_tok, output_tok, input_cost, output_cost)
@@ -791,6 +812,7 @@ class LLMRouter:
             latency_ms=latency_ms,
             cost_inr=cost,
             provider="gemini",
+            finish_reason=finish_reason,
         )
 
     async def _call_gemini_vision(self, image_bytes: bytes, prompt: str) -> str:
@@ -820,16 +842,9 @@ class LLMRouter:
 
     @staticmethod
     def _stub_response(tier: LLMTier, model: str) -> LLMResponse:
-        return LLMResponse(
-            content="[BidKaro AI Stub — Configure GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY in .env]",
-            model_id=model,
-            tier=tier,
-            input_tokens=0,
-            output_tokens=0,
-            latency_ms=0,
-            cost_inr=0.0,
-            provider="stub",
-        )
+        """Never fabricate output: every provider failed, so fail loudly."""
+        logger.error("llm_all_providers_failed", tier=str(tier), model=model)
+        raise LLMUnavailableError(tier)
 
     async def close(self):
         if self._groq_client:
