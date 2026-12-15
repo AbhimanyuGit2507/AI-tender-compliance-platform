@@ -48,6 +48,18 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+
+def _drop_unverified_credentials(user: User) -> None:
+    """First proof of mailbox control on an account that was created unverified.
+
+    Whoever registered it may not own the mailbox (pre-hijack: attacker registers a victim's email with their
+    own password). Drop that password and revoke every token issued before now; the owner signs in again
+    with the code or Google, and can set a new password through "forgot password".
+    """
+    user.password_hash = None
+    user.token_version = (user.token_version or 0) + 1
+
+
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8)
@@ -391,6 +403,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                 detail="This email is linked to a different Google account.")
         if google_user.email_verified and not user.email_verified:
+            _drop_unverified_credentials(user)
             user.email_verified = True
             await credits_svc.grant_signup_bonus(db, user.tenant_id)
         await db.flush()
@@ -584,6 +597,7 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
 
         logger.info("otp_user_provisioned", user_id=str(user.id), tenant_id=str(tenant.id), email=clean_email)
     elif not user.email_verified:
+        _drop_unverified_credentials(user)
         user.email_verified = True  # OTP proves control of the mailbox
         await credits_svc.grant_signup_bonus(db, user.tenant_id)
         await db.flush()

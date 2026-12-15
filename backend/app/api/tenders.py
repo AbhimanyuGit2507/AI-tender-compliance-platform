@@ -265,10 +265,11 @@ async def attach_tender_documents(
 ):
     """
     Attach more files (BOQ, corrigendum, ...) to an EXISTING tender and ingest only those.
-    No credits are charged: the tender's "read" stage is already paid. Corrigendum files also
+    No credits are charged here, but the tender's "read" stage must already be paid (a refunded or
+    unpaid read is locked, so attachments cannot be ingested for free). Corrigendum files also
     run change detection, so GET /api/corrigendum/{tender_id} lists the changes once processed.
     """
-    await _owned_tender(db, tender_id, user)
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "read")  # 404 if not owned, 402 if unpaid
     payloads = await _read_and_validate(files)
     stored = await _store_documents(db, user.tenant_id, tender_id, payloads, forced_category=category)
     results = await _dispatch_ingestion(db, user.tenant_id, tender_id, stored)

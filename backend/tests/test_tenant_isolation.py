@@ -46,6 +46,15 @@ async def _tender(tenant_id: uuid.UUID) -> uuid.UUID:
     return tid
 
 
+async def _pay_read(tenant_id: uuid.UUID, tid: uuid.UUID) -> None:
+    """Pay the tender's read stage the normal way (ledger debit), as an upload would have."""
+    from app.services import credits as credits_svc
+    async with db_session() as db:
+        user_id = (await db.execute(select(User.id).where(User.tenant_id == tenant_id))).scalars().first()
+        await credits_svc.charge(db, tenant_id, user_id, "read", tender_id=tid, use_daily_pass=False)
+        await db.commit()
+
+
 @pytest.mark.asyncio
 async def test_user_b_cannot_read_change_or_delete_user_a_tender():
     a_tenant, a_auth = await _user()
@@ -109,8 +118,9 @@ async def test_patch_bid_pipeline_fields():
 @pytest.mark.asyncio
 async def test_attach_boq_to_existing_tender_is_free_and_ingests_only_new_doc(monkeypatch):
     monkeypatch.setattr("app.services.redis_events.is_redis_available", lambda: False)
-    a_tenant, a_auth = await _user(balance=7)
+    a_tenant, a_auth = await _user(balance=40)
     tid = await _tender(a_tenant)
+    await _pay_read(a_tenant, tid)
 
     wb = Workbook()
     ws = wb.active
@@ -136,7 +146,7 @@ async def test_attach_boq_to_existing_tender_is_free_and_ingests_only_new_doc(mo
         tenant = await db.get(Tenant, a_tenant)
         tender = await db.get(Tender, tid)
     assert [i.description for i in items] == ["Earthwork in excavation"]
-    assert tenant.credit_balance == 7  # no charge for attachments
+    assert tenant.credit_balance == 25  # 40 - 15 for the read; attaching charged nothing
     assert tender.status == "ready"
 
 
@@ -205,6 +215,7 @@ async def test_attach_corrigendum_detects_grounded_changes(monkeypatch):
 
     a_tenant, a_auth = await _user()
     tid = await _tender(a_tenant)
+    await _pay_read(a_tenant, tid)
     doc = fitz.open()
     doc.new_page().insert_text((50, 100), "CORRIGENDUM No. 1\nThe last date of bid submission is extended to "
                                           "15-Dec-2026 15:00 hrs.\nAll other terms and conditions of the NIT remain "
@@ -218,3 +229,23 @@ async def test_attach_corrigendum_detects_grounded_changes(monkeypatch):
 
     assert [d["field_name"] for d in diffs] == ["Bid submission end date"]  # ungrounded change dropped
     assert diffs[0]["impact_type"] == "deadline_extension"
+
+
+@pytest.mark.asyncio
+async def test_attach_requires_the_read_stage_to_be_paid(monkeypatch):
+    """A tender whose read was refunded (or never paid) must not ingest new files for free."""
+    monkeypatch.setattr("app.services.redis_events.is_redis_available", lambda: False)
+    a_tenant, a_auth = await _user(balance=40)
+    tid = await _tender(a_tenant)
+    import fitz
+    doc = fitz.open()
+    doc.new_page().insert_text((50, 100), "Addendum text for the tender.")
+    files = {"files": ("addendum.pdf", doc.tobytes(), "application/pdf")}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        locked = await c.post(f"/api/tenders/{tid}/documents", headers=a_auth, data={"category": "corrigendum"}, files=files)
+        assert locked.status_code == 402 and locked.json()["detail"]["code"] == "stage_locked"
+        assert locked.json()["detail"]["stage"] == "read"
+        await _pay_read(a_tenant, tid)
+        ok = await c.post(f"/api/tenders/{tid}/documents", headers=a_auth, data={"category": "corrigendum"}, files=files)
+        assert ok.status_code == 202
+        await jobs_svc.drain(tid)
