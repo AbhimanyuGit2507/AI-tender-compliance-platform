@@ -102,8 +102,17 @@
 .pub[data-theme='light'] .pub-footer .logo .logo-dark { display: block; }
 
 .pub-footer-slim { margin-top: 0; padding: var(--s-4) 0; }
-.pub-footer-slim .pub-footer-note { margin-top: var(--s-6); color: #9db0d6; max-width: 110ch; }
+.pub-footer-slim .pub-footer-note { margin-top: var(--s-6); }
 .pub-footer-note a { color: #c4d1ec; text-decoration: underline; }
+.pub-footer-note {
+  margin: var(--s-8) 0 0;
+  padding-top: var(--s-5);
+  border-top: 1px solid rgb(255 255 255 / 0.14);
+  color: #9db0d6;
+  max-width: none;
+  line-height: 1.6;
+}
+.pub-wrap:has(> .pub-footer-note) + .pub-footer-base { margin-top: var(--s-4); padding-top: 0; border-top: 0; }
 
 .pub-footer-base { margin-top: 0; padding-top: 0; border-top: 0; }
 
