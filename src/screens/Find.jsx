@@ -10,10 +10,12 @@ import { useTitle } from '../lib/useTitle';
 import './screens.css';
 
 const STATES = [
-  'andhra-pradesh', 'assam', 'bihar', 'chhattisgarh', 'delhi', 'goa', 'gujarat', 'haryana',
-  'himachal-pradesh', 'jammu-and-kashmir', 'jharkhand', 'karnataka', 'kerala', 'madhya-pradesh',
-  'maharashtra', 'odisha', 'punjab', 'rajasthan', 'tamil-nadu', 'telangana', 'uttar-pradesh',
-  'uttarakhand', 'west-bengal',
+  'andaman-and-nicobar-islands', 'andhra-pradesh', 'arunachal-pradesh', 'assam', 'bihar', 'chandigarh',
+  'chhattisgarh', 'dadra-and-nagar-haveli-and-daman-and-diu', 'delhi', 'goa', 'gujarat', 'haryana',
+  'himachal-pradesh', 'jammu-and-kashmir', 'jharkhand', 'karnataka', 'kerala', 'ladakh', 'lakshadweep',
+  'madhya-pradesh', 'maharashtra', 'manipur', 'meghalaya', 'mizoram', 'nagaland', 'odisha', 'puducherry',
+  'punjab', 'rajasthan', 'sikkim', 'tamil-nadu', 'telangana', 'tripura', 'uttar-pradesh', 'uttarakhand',
+  'west-bengal',
 ];
 const CATEGORIES = [
   ['', 'All types'],
@@ -170,6 +172,10 @@ export default function Find() {
             <div className="panel ledger">
               {items.map((t) => <FeedRow key={t.external_id} t={t} />)}
             </div>
+            <p className="small faint">
+              Tender listings from <a href="https://indiatendersregister.com" target="_blank" rel="noreferrer">India Tenders Register</a>.
+              Always confirm dates, fees and EMD on the tender portal before you bid.
+            </p>
             {feed.hasNextPage && (
               <div className="row row-center">
                 <Button onClick={() => feed.fetchNextPage()} loading={feed.isFetchingNextPage}>Show more tenders</Button>
@@ -235,7 +241,7 @@ function FeedRow({ t }) {
         )}
         <div className="row">
           {t.source_url && (
-            <a className="icon-btn" href={t.source_url} target="_blank" rel="noreferrer" aria-label="Open on the tender portal">
+            <a className="icon-btn" href={t.source_url} target="_blank" rel="noreferrer" aria-label="View this tender on India Tenders Register">
               <ExternalLink aria-hidden="true" />
             </a>
           )}

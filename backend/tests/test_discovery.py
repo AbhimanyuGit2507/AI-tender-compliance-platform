@@ -154,3 +154,55 @@ async def test_import_creates_tender_once(monkeypatch):
     async with db_session() as db:  # do not leave a runnable job in the shared dev database
         await db.delete(await db.get(Job, jobs[0].id))
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_feed_needs_a_registered_account(monkeypatch):
+    """A guest token must not be able to spend the paid ITR wallet."""
+    monkeypatch.setattr(discovery, "get_tender_feed", lambda: _mock_itr([]))
+    tenant_id, user_id = uuid.uuid4(), uuid.uuid4()
+    async with db_session() as db:
+        db.add(Tenant(id=tenant_id, name="Anonymous", plan_tier="free", credit_balance=0))
+        await db.flush()
+        db.add(User(id=user_id, tenant_id=tenant_id, role="owner", is_anonymous=True, anon_session_id="s" * 48))
+        await db.commit()
+    guest = create_access_token(user_id, tenant_id, "owner", is_anonymous=True)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.get("/api/discovery/feed", headers={"Authorization": f"Bearer {guest}"})
+    assert r.status_code in (401, 403)
+
+
+@pytest.mark.asyncio
+async def test_import_job_downloads_with_the_live_api_shape(monkeypatch):
+    """ITR names the signed link `url`; the job must store the file and queue its ingestion."""
+    from app.models import Job, Tender, TenderDocument
+
+    def handler(req: httpx.Request):
+        if req.url.path.endswith("/account"):
+            return httpx.Response(200, json={"balance_inr": 50})
+        return httpx.Response(200, json={"status": "ready", "url": "https://blob.example/n.pdf",
+                                         "charged_inr": 0.5, "document": {"id": 11, "name": "nit.pdf"}})
+
+    feed = ITRClient("k", transport=httpx.MockTransport(handler))
+
+    async def fake_fetch(url: str) -> bytes:
+        assert url == "https://blob.example/n.pdf"
+        return b"%PDF-1.4 fake"
+
+    monkeypatch.setattr(feed, "fetch_file", fake_fetch)
+    monkeypatch.setattr(discovery, "get_tender_feed", lambda: feed)
+    _, tenant_id = await _make_user(with_vault=False)
+    tid = uuid.uuid4()
+    async with db_session() as db:
+        db.add(Tender(id=tid, tenant_id=tenant_id, title="Road", status="processing"))
+        await db.commit()
+    await discovery.import_documents_job({"tenant_id": str(tenant_id), "tender_id": str(tid),
+                                          "irn": "T1", "docs": [{"id": 11, "name": "nit.pdf", "kind": "nit"}]})
+    async with db_session() as db:
+        docs = (await db.execute(select(TenderDocument).where(TenderDocument.tender_id == tid))).scalars().all()
+        jobs = (await db.execute(select(Job).where(Job.payload["tender_id"].astext == str(tid)))).scalars().all()
+        assert len(docs) == 1 and docs[0].doc_category == "nit" and docs[0].processing_status == "queued"
+        assert len(jobs) == 1 and jobs[0].kind == "ingest_document"
+        for j in jobs:  # keep the shared dev database free of runnable jobs
+            await db.delete(j)
+        await db.commit()

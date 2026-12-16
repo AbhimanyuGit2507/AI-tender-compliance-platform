@@ -25,8 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db, get_session_factory
-from app.core.security import CurrentUser, get_current_user, get_registered_user
-from app.models import CompanyFact, Tender, TenderDocument
+from app.core.security import CurrentUser, get_registered_user
+from app.models import CompanyFact, Tenant, Tender, TenderDocument
 from app.services.procurement_math import Project, check_msme_exemption, check_similar_work
 from app.services.storage import get_storage_backend, make_storage_key
 from app.services import credits as credits_svc
@@ -104,6 +104,13 @@ class VaultProfile:
     @property
     def complete(self) -> bool:
         return self.avg_turnover_inr is not None and bool(self.projects)
+
+
+async def _browse_cap(db: AsyncSession, tenant_id: uuid.UUID) -> int:
+    """Billed browse calls per day: a tenant that has never bought credits gets the smaller allowance."""
+    settings = get_settings()
+    tier = (await db.execute(select(Tenant.plan_tier).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    return settings.itr_tenant_daily_calls if tier and tier != "free" else settings.itr_free_tenant_daily_calls
 
 
 async def _load_vault_profile(db: AsyncSession, tenant_id: uuid.UUID) -> VaultProfile:
@@ -214,7 +221,7 @@ async def get_discovery_feed(
     page: int = Query(1, ge=1, le=500),
     qualified_only: bool = Query(False),
     db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(get_registered_user),  # guests cannot spend our paid calls
 ):
     """Live tenders from 200+ Indian portals, each scored against the tenant's Company Vault."""
     feed = _require_feed()
@@ -223,7 +230,8 @@ async def get_discovery_feed(
             q=q, state=state, district=district, category=category, sector=sector, dept=dept,
             source=source, min_value=min_value, max_value=max_value,
             closing_within_days=closing_within_days, mse=mse, emd_exempt=emd_exempt,
-            sort=sort, page=page, status="active",
+            sort=sort, page=page, status="active", tenant=str(user.tenant_id),
+            tenant_cap=await _browse_cap(db, user.tenant_id),
         )
     except TenderFeedError as exc:
         raise _feed_http_error(exc) from exc
@@ -267,11 +275,12 @@ async def get_discovery_feed(
 
 
 @router.get("/tender/{irn}")
-async def get_discovery_tender(irn: str, user: CurrentUser = Depends(get_current_user)):
+async def get_discovery_tender(irn: str, db: AsyncSession = Depends(get_db),
+                               user: CurrentUser = Depends(get_registered_user)):
     """Full listing detail: dates, documents (names/kinds only), corrigenda, flags."""
     feed = _require_feed()
     try:
-        t = await feed.tender(irn)
+        t = await feed.tender(irn, tenant=str(user.tenant_id), tenant_cap=await _browse_cap(db, user.tenant_id))
     except TenderFeedError as exc:
         raise _feed_http_error(exc) from exc
     keep = ("irn", "title", "description", "ref_no", "buyer", "source", "category", "tender_type",
@@ -300,7 +309,7 @@ async def import_discovery_tender(
     )).scalars().first()
     if existing:
         return {"tender_id": str(existing.id), "title": existing.title, "status": existing.status,
-                "message": "Tender already in your workspace.", "redirect_url": f"/workspace/{existing.id}"}
+                "message": "Tender already in your workspace.", "redirect_url": f"/tenders/{existing.id}/overview"}
 
     try:
         t = await feed.tender(irn)
@@ -354,7 +363,28 @@ async def import_discovery_tender(
             "credits_charged": charge.cost, "daily_pass_used": charge.daily_pass_used,
             "available_credits": charge.balance,
             "message": f"Importing '{tender.title}' with {len(docs)} document(s).",
-            "redirect_url": f"/workspace/{tender.id}"}
+            "redirect_url": f"/tenders/{tender.id}/overview"}
+
+
+async def _store_provider_ocr(feed: ITRClient, storage, irn: str | None, d: dict[str, Any], storage_key: str) -> None:
+    """Scanned PDFs have no text layer. The provider already OCR'd them (page-split), so fetch that text
+    (one billed call) and keep it beside the file for ingestion. Never fails the import: without it the
+    pipeline falls back to its own OCR."""
+    import json
+    from app.services.ingestion import EXTERNAL_PAGES_SUFFIX
+    if not irn or d.get("text_status") != "ocr" or not d.get("has_text") or d.get("kind") == "boq":
+        return
+    try:
+        text = await feed.document_text(irn, int(d["id"]))
+    except (TenderFeedError, KeyError, ValueError) as exc:
+        logger.warning("discovery_ocr_text_failed", irn=irn, doc=d.get("id"), error=str(exc))
+        return
+    pages = text.split("\f")
+    while pages and not pages[-1].strip():
+        pages.pop()
+    if pages:
+        await storage.put(storage_key + EXTERNAL_PAGES_SUFFIX,
+                          json.dumps({"source": "itr_ocr", "pages": pages}).encode("utf-8"), "application/json")
 
 
 async def import_documents_job(payload: dict[str, Any]) -> None:
@@ -397,6 +427,7 @@ async def import_documents_job(payload: dict[str, Any]) -> None:
         category = DOC_KIND_TO_CATEGORY.get(d.get("kind"), "tender")
         storage_key = make_storage_key(tenant_id, tender_id, name)
         await storage.put(storage_key, content, "application/octet-stream")
+        await _store_provider_ocr(feed, storage, payload.get("irn"), d, storage_key)
         async with session_factory() as db:
             db.add(TenderDocument(
                 id=doc_id, tenant_id=tenant_id, tender_id=tender_id, filename=name[:512],

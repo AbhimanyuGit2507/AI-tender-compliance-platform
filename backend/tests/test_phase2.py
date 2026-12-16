@@ -139,8 +139,9 @@ async def test_new_count_is_cached_per_search(monkeypatch):
         first = (await c.get("/api/alerts/searches", headers=h)).json()
         second = (await c.get("/api/alerts/searches", headers=h)).json()
     assert first[0]["new_count"] == 1 and second[0]["new_count"] == 1
-    assert len(calls) == 1  # one billed ITR call for two list views
-    assert calls[0]["sort"] == "newest" and calls[0]["status"] == "active" and "published_after" in calls[0]
+    searches = [c for c in calls if c]  # the free /account wallet check carries no params
+    assert len(searches) == 1  # one billed ITR call for two list views
+    assert searches[0]["sort"] == "newest" and searches[0]["status"] == "active" and "published_after" in searches[0]
 
 
 @pytest.mark.asyncio

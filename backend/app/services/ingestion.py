@@ -266,6 +266,40 @@ def sha256_file(content: bytes) -> str:
 
 # ── Main Ingestion Engine ────────────────────────────────────────────
 
+
+# ── Page text supplied by the tender listing provider (scanned PDFs) ─────────
+EXTERNAL_PAGES_SUFFIX = ".pagetext.json"
+_EMPTY_PAGE_CHARS = 30
+
+
+def apply_external_pages(page_irs: list["PageIR"], pages: list[str] | None) -> list["PageIR"]:
+    """Fill pages with (almost) no text from per-page provider OCR text.
+
+    Only used when the provider's page count equals ours: a mismatch would put text on the wrong page
+    and break every citation, so it is ignored instead.
+    """
+    if not pages or len(pages) != len(page_irs):
+        if pages:
+            logger.warning("external_pages_count_mismatch", ours=len(page_irs), theirs=len(pages))
+        return page_irs
+    for i, ir in enumerate(page_irs):
+        text = (pages[i] or "").strip()
+        if len((ir.text or "").strip()) < _EMPTY_PAGE_CHARS and text:
+            page_irs[i] = PageIR(page_number=ir.page_number, text=text, char_count=len(text), tables=ir.tables,
+                                 images=ir.images, extraction_method="itr_ocr")
+    return page_irs
+
+
+async def load_external_pages(storage, storage_key: str) -> list[str] | None:
+    """The sidecar written at import time, or None (a plain upload has none)."""
+    import json as _json
+    try:
+        raw = await storage.get(storage_key + EXTERNAL_PAGES_SUFFIX)
+        pages = _json.loads(raw).get("pages")
+        return [str(p) for p in pages] if isinstance(pages, list) else None
+    except Exception:
+        return None
+
 class IngestionEngine:
     """
     Called by Celery worker-fast after upload. Fully async except PyMuPDF
@@ -295,9 +329,11 @@ class IngestionEngine:
         doc_category: str,
         is_corrigendum: bool = False,
         on_progress: Any = None,
+        external_pages: list[str] | None = None,
     ) -> dict[str, Any]:
         """
         Full ingestion pipeline for one uploaded document.
+        `external_pages`: per-page OCR text from the listing provider; fills scanned pages that have no text.
         Returns a summary dict suitable for the API response.
         Publishes real-time progress callbacks at 10%, 30%, 50%, 75%, 100%.
         """
@@ -388,6 +424,7 @@ class IngestionEngine:
             zip_kind = self._zip_kind(file_content) if fmt == "zip" else None
             if fmt == "pdf":
                 page_irs = await asyncio.to_thread(self._extract_pdf, file_content)
+                page_irs = apply_external_pages(page_irs, external_pages)
             elif zip_kind == "docx":
                 page_irs = await asyncio.to_thread(self._extract_docx, file_content)
             elif zip_kind == "xlsx" or (fmt == "ole" and ext != ".doc"):
@@ -708,10 +745,15 @@ class IngestionEngine:
         raw_pdf_bytes: bytes,
     ) -> list[PageIR]:
         """Replace scanned pages with multimodal OCR text via LLM router."""
-        has_ocr_key = bool(self.settings.openrouter_api_key or self.settings.gemini_api_key)
+        has_ocr_key = bool(self.settings.openrouter_api_key or self.settings.gemini_api_key
+                           or self.settings.groq_api_key)
         if not has_ocr_key:
             logger.warning("ocr_skipped_no_key")
             return page_irs
+        cap = self.settings.ocr_max_pages
+        if len(scanned_page_numbers) > cap:
+            logger.warning("ocr_page_cap", scanned=len(scanned_page_numbers), cap=cap)
+            scanned_page_numbers = scanned_page_numbers[:cap]
 
         import fitz
         doc = fitz.open(stream=raw_pdf_bytes, filetype="pdf")
@@ -1252,6 +1294,7 @@ async def run_direct_ingestion(
     try:
         storage = get_storage_backend()
         file_content = await storage.get(storage_key)
+        external_pages = await load_external_pages(storage, storage_key)
 
         async with db_session() as db:
             engine = IngestionEngine(db)
@@ -1264,6 +1307,7 @@ async def run_direct_ingestion(
                 doc_category=doc_category,
                 is_corrigendum=is_corrigendum,
                 on_progress=_progress_cb,
+                external_pages=external_pages,
             )
 
             # Eligibility is a paid stage: it runs only via POST /api/compliance/{id}/check. A new document

@@ -638,6 +638,29 @@ class LLMRouter:
             except Exception as e:
                 logger.warning("direct_gemini_ocr_page_failed_cascading", error=str(e))
 
+        # 2b. Groq vision (qwen): the one provider every deployment has a key for
+        if getattr(settings, "groq_api_key", ""):
+            try:
+                b64_img = base64.b64encode(image_bytes).decode("utf-8")
+                resp = await self._call_openai_compatible(
+                    client=self._groq(),
+                    model=settings.model_ocr_groq,
+                    messages=[{"role": "user", "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
+                    ]}],
+                    max_tokens=4096,
+                    temperature=0.1,
+                    tier=LLMTier.MULTIMODAL_OCR,
+                    provider_name="groq_vision",
+                    input_cost=settings.cost_tier1_input_inr,
+                    output_cost=settings.cost_tier1_output_inr,
+                )
+                if resp.content and resp.content.strip():
+                    return resp.content
+            except Exception as e:
+                logger.warning("groq_ocr_page_failed_cascading", error=str(e))
+
         # 3. Secondary Fallback: OpenRouter if not tried initially
         if not use_openrouter_ocr and openrouter_key:
             try:

@@ -97,6 +97,8 @@ class Settings(BaseSettings):
     model_fallback_groq: str = "qwen/qwen3.8-27b"
 
     model_multimodal_ocr: str = "gemini-3.5-flash-lite"
+    model_ocr_groq: str = "qwen/qwen3.8-27b"  # Groq vision: reads scanned (incl. Hindi) pages with the key prod already has
+    ocr_max_pages: int = 30                    # per document; scanned pages beyond this are left unread (cost cap)
     gemini_api_key: str = ""
     # Direct-Gemini model used when every reasoning provider before it failed.
     model_fallback_gemini: str = "gemini-3.5-flash-lite"
@@ -159,7 +161,12 @@ class Settings(BaseSettings):
     # ── Live Tender Listings Feed (India Tenders Register API) ───────
     itr_api_key: str = ""
     itr_base_url: str = "https://indiatendersregister.com/api/v1"
-    itr_cache_ttl_seconds: int = 600
+    itr_cache_ttl_seconds: int = 900            # searches
+    itr_detail_cache_ttl_seconds: int = 3600    # tender detail (already lists its documents)
+    itr_tenant_daily_calls: int = 60            # billed (uncached) browse calls per tenant per IST day
+    itr_free_tenant_daily_calls: int = 15       # same, for tenants that have never bought credits (Rs 7.50/day)
+    itr_global_daily_calls: int = 600           # all tenants + digests; Rs 0.50 each, so Rs 300/day at most
+    itr_min_wallet_inr: float = 5.0             # stop spending below this wallet balance
     itr_max_import_docs: int = 6
 
     # ── Google OAuth2 SSO ─────────────────────────────────────────────
