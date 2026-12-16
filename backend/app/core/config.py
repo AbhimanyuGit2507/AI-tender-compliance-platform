@@ -80,14 +80,10 @@ class Settings(BaseSettings):
     # ── OpenRouter Unified Provider (Tiers 1, 2 & 3 via 1 wallet) ────
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    # Tier 1: Frontier Extraction & RAG (Gemini 2.0 Flash 1M context, state-of-the-art JSON)
-    openrouter_model_fast_text: str = "google/gemini-2.0-flash-001"
-    # Tier 2: Multimodal OCR (Gemini 2.0 Flash Vision for scanned pages and tables)
-    openrouter_model_ocr: str = "google/gemini-2.0-flash-001"
-    # Tier 3: Gold Standard Technical Methodology (Claude 3.5 Sonnet — #1 model in the world for engineering prose)
-    openrouter_model_reasoning: str = "anthropic/claude-3.5-sonnet"
-    # Tier 4: Forensic Pre-Flight Submission Audit (OpenAI o3-mini / Claude 3.5 Sonnet / DeepSeek-R1)
-    openrouter_model_audit: str = "openai/o3-mini"
+    openrouter_model_fast_text: str = "google/gemini-3.5-flash-lite"  # Tier 1: extraction & RAG
+    openrouter_model_ocr: str = "google/gemini-3.5-flash-lite"        # Tier 2: scanned pages and tables
+    openrouter_model_reasoning: str = "google/gemini-3.6-flash"       # Tier 3: methodology & bid synthesis
+    openrouter_model_audit: str = "google/gemini-3.6-flash"           # Tier 3: pre-flight submission audit
 
     # ── Direct Multi-Provider Keys (Option B / Fallbacks) ────────────
     model_fast_text: str = "openai/gpt-oss-120b"  # Groq self-serve; see app/core/retired_models.py
@@ -122,12 +118,7 @@ class Settings(BaseSettings):
 
     # ── Token / Cost Budget Controls ──────────────────────────────────
     max_extraction_tokens: int = 32_000
-    cost_tier1_input_inr: float = 8.30   # Gemini 2.0 Flash (~$0.10/1M)
-    cost_tier1_output_inr: float = 33.20 # Gemini 2.0 Flash (~$0.40/1M)
-    cost_tier2_input_inr: float = 8.30   # Gemini 2.0 Flash Vision
-    cost_tier2_output_inr: float = 33.20
-    cost_tier3_input_inr: float = 11.62  # DeepSeek-V3 671B (~$0.14/1M)
-    cost_tier3_output_inr: float = 23.24 # DeepSeek-V3 671B (~$0.28/1M)
+    usd_to_inr: float = 90.0  # AI prices are in USD; rates per model are in core/model_rates.py
 
     @model_validator(mode="after")
     def _require_brevo_key_in_production(self) -> "Settings":

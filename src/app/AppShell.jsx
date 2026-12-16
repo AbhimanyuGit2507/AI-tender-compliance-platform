@@ -345,7 +345,7 @@ export function NotEnoughCreditsDialog({ need, onClose }) {
     <Dialog
       open
       onClose={onClose}
-      title="Not enough credits"
+      title={need.code === 'import_trial_used' ? 'Free imports used up' : 'Not enough credits'}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>Not now</Button>

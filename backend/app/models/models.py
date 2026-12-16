@@ -795,6 +795,8 @@ class SavedSearch(Base):
     filters: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
     email_digest: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true", default=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Matches the last digest found; served as the "N new" badge so listing searches costs no feed call.
+    new_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # IRNs already sent in a digest (last 500)
     seen_irns: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]", default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)

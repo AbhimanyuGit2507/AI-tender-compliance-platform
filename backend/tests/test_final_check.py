@@ -91,7 +91,8 @@ async def test_rate_in_methodology_triggers_leak_finding():
 
 
 @pytest.mark.asyncio
-async def test_final_check_uses_company_msme_and_tender_kind():
+async def test_final_check_uses_company_msme_and_tender_kind(monkeypatch):
+    monkeypatch.setattr(bc, "get_llm_router", lambda: _Router('{"findings": []}'))
     sections = {**CLEAN, "cover_letter": CLEAN["cover_letter"] + " We claim MSME exemption from EMD."}
     micro = [_fact("registration", "udyam", "UDYAM-MH-01-0000001 (Micro)")]
     # goods tender, company not MSE, no waiver claimed -> no MSE finding (old code assumed is_msme=True)

@@ -1,6 +1,7 @@
 """
 BidBharo — Saved searches (Find-page filters) with a daily email digest.
-GET    /api/alerts/searches        — list, with lazy `new_count` (null when the feed is unavailable)
+GET    /api/alerts/searches        — list; `new_count` is what the last digest found (null if none ran lately).
+                                     Never calls the billed tender feed.
 POST   /api/alerts/searches        — create (max 10 per tenant: 422 {code: limit_reached})
 PATCH  /api/alerts/searches/{id}   — rename / change filters / toggle the digest
 DELETE /api/alerts/searches/{id}
@@ -8,7 +9,7 @@ DELETE /api/alerts/searches/{id}
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -24,6 +25,7 @@ from app.services import alerts as alerts_svc
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
 MAX_SEARCHES_PER_TENANT = 10
+NEW_COUNT_FRESH_FOR = timedelta(days=2)  # an older digest result (emails off, opted out) is not "new"
 
 
 def iso_z(dt: datetime | None) -> str | None:
@@ -50,10 +52,11 @@ class SavedSearchPatch(BaseModel):
     _filters = field_validator("filters")(_check_filters)
 
 
-def _item(s: SavedSearch, new_count: int | None = None) -> dict[str, Any]:
+def _item(s: SavedSearch) -> dict[str, Any]:
+    fresh = s.last_run_at is not None and datetime.utcnow() - s.last_run_at < NEW_COUNT_FRESH_FOR
     return {
         "id": str(s.id), "name": s.name, "filters": s.filters or {}, "email_digest": s.email_digest,
-        "last_run_at": iso_z(s.last_run_at), "new_count": new_count, "created_at": iso_z(s.created_at),
+        "last_run_at": iso_z(s.last_run_at), "new_count": s.new_count if fresh else None, "created_at": iso_z(s.created_at),
     }
 
 
@@ -67,21 +70,9 @@ async def _owned(db: AsyncSession, search_id: uuid.UUID, user: CurrentUser) -> S
 
 @router.get("/searches")
 async def list_saved_searches(db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    from app.api.discovery import _load_vault_profile
-    from app.services.tender_feed import get_tender_feed
-
     searches = (await db.execute(select(SavedSearch).where(SavedSearch.tenant_id == user.tenant_id)
                                  .order_by(SavedSearch.created_at))).scalars().all()
-    feed = get_tender_feed()
-    profile = None
-
-    async def load_profile():
-        nonlocal profile
-        if profile is None:
-            profile = await _load_vault_profile(db, user.tenant_id)
-        return profile
-
-    return [_item(s, await alerts_svc.new_count(feed, s, load_profile)) for s in searches]
+    return [_item(s) for s in searches]
 
 
 @router.post("/searches", status_code=201)
@@ -109,8 +100,8 @@ async def update_saved_search(search_id: uuid.UUID, body: SavedSearchPatch, db: 
     fields = body.model_fields_set
     if "name" in fields and body.name:
         s.name = body.name.strip()
-    if "filters" in fields and body.filters is not None:
-        s.filters = body.filters
+    if "filters" in fields and body.filters is not None and body.filters != s.filters:
+        s.filters, s.new_count = body.filters, None
     if "email_digest" in fields and body.email_digest is not None:
         s.email_digest = body.email_digest
     await db.commit()

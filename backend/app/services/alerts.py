@@ -1,5 +1,6 @@
 """
-BidBharo — Saved searches: Find-page filters -> ITR feed params, lazy `new_count`, and the daily digest job.
+BidBharo — Saved searches: Find-page filters -> ITR feed params, and the daily digest job (which also stores
+each search's `new_count`: listing searches never calls the billed feed).
 
 Filters are the Find page's URL keys (all strings): q, state, category, closing (days), value ("min-max",
 either side optional), fit ("1" = qualified only), sort. They map to the same feed params the Find page
@@ -7,7 +8,6 @@ sends to GET /api/discovery/feed.
 """
 from __future__ import annotations
 
-import json
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -19,17 +19,15 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.models import SavedSearch, User
-from app.services.scheduler import ist_date, now_ist
-from app.services.tender_feed import ITRClient, TenderFeedError, _TTLCache, get_tender_feed
+from app.services import credits as credits_svc
+from app.services.scheduler import now_ist
+from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
 
 logger = structlog.get_logger(__name__)
 
 FILTER_KEYS = ("q", "state", "category", "closing", "value", "fit", "sort")
 SEEN_CAP = 500
 DIGEST_MAX_PER_SEARCH = 10
-NEW_COUNT_TTL_SECONDS = 600
-
-_new_count_cache = _TTLCache(NEW_COUNT_TTL_SECONDS, max_entries=2048)
 
 
 def _num(v: str) -> float | None:
@@ -80,43 +78,10 @@ def _parse_dt(value: str | None) -> datetime | None:
     return parse(value)
 
 
-async def _search_newest(feed: ITRClient, filters: dict[str, Any], **extra: Any) -> tuple[dict[str, Any], bool]:
+async def _search_newest(feed: ITRClient, filters: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     params, qualified_only = feed_params(filters)
-    params.update(sort="newest", status="active", **extra)
+    params.update(sort="newest", status="active")
     return await feed.search(**params), qualified_only
-
-
-async def new_count(feed: ITRClient | None, search: SavedSearch, profile_loader) -> int | None:
-    """Matches published since last_run_at (or creation). One cached feed call per search per 10 minutes."""
-    if feed is None:
-        return None
-    since = search.last_run_at or search.created_at
-    key = f"{search.id}|{json.dumps(search.filters, sort_keys=True)}|{since.isoformat()}|{len(search.seen_irns or [])}"
-    cached = _new_count_cache.get(key)
-    if cached is not None:
-        return cached
-    try:
-        data, qualified_only = await _search_newest(feed, search.filters,
-                                                    published_after=ist_date(since).isoformat())
-    except (TenderFeedError, ValueError) as exc:
-        logger.info("saved_search_new_count_unavailable", search_id=str(search.id), error=str(exc)[:200])
-        return None
-    seen = set(search.seen_irns or [])
-    tenders = data.get("tenders", [])
-    new = [t for t in tenders if t.get("irn") not in seen
-           and (_parse_dt(t.get("published_at")) or since) > since]
-    if qualified_only:
-        from app.api.discovery import _prequalify
-        profile = await profile_loader()
-        new = [t for t in new
-               if _prequalify(profile, t.get("value_inr"), t.get("emd_inr"), t.get("category")).verdict == "QUALIFIED"]
-        count = len(new)
-    else:
-        count = len(new)
-        if tenders and count == len(tenders) and data.get("has_more"):
-            count = max(count, int(data.get("total") or 0))
-    _new_count_cache.set(key, count)
-    return count
 
 
 # ── Daily digest job ────────────────────────────────────────────────
@@ -170,7 +135,8 @@ async def select_new_matches(feed: ITRClient, search: SavedSearch, profile) -> l
 
 
 async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> dict[str, int]:
-    """For every user with digest searches: one email listing all new matches, then mark them seen."""
+    """For every user of a paying tenant with digest searches: one email listing all new matches, then mark
+    them seen. Each search is a billed ITR call, so tenants that never bought credits are skipped."""
     from app.api.discovery import _load_vault_profile
     from app.services.email_service import get_email_service
     from app.services.jobs import _session
@@ -185,7 +151,8 @@ async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> d
             select(SavedSearch.id, SavedSearch.user_id)
             .join(User, User.id == SavedSearch.user_id)
             .where(SavedSearch.email_digest.is_(True), User.email.is_not(None), User.is_anonymous.is_(False),
-                   User.tender_alerts_opt_in.is_(True))
+                   User.tender_alerts_opt_in.is_(True),
+                   SavedSearch.tenant_id.in_(credits_svc.paid_tenant_ids()))
             .order_by(SavedSearch.created_at)
         )).all()
     by_user: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
@@ -229,6 +196,7 @@ async def _digest_for_user(feed, user_id, search_ids, load_profile, email_svc) -
             sent = 1
         now = datetime.utcnow()
         for s, items in ran:
+            s.new_count = len(items)
             if items:
                 s.seen_irns = ((s.seen_irns or []) + [i["irn"] for i in items])[-SEEN_CAP:]
             s.last_run_at = now

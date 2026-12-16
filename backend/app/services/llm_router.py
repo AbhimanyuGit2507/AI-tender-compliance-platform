@@ -3,7 +3,7 @@ BidKaro — LLM Router Service (10/10 Resilient Multi-Provider Circuit Breaker)
 Unified routing across:
   - Tier 0: Deterministic (₹0.00 / $0.00 — Lexical Sieve, Combinatorial Procurement Math)
   - Tier 1: Fast Text & Extraction (Groq Llama 3.1 8B, 800+ tok/s)
-  - Tier 2: Multimodal OCR (Google Gemini 2.0 / 1.5 Flash)
+  - Tier 2: Multimodal OCR (Google Gemini Flash-Lite)
   - Tier 3: Legal & Technical Reasoning (DeepSeek-V3/R1 via OpenRouter, Groq Llama 3.3 70B, or Gemini Pro)
 
 Features automatic circuit-breaker fallback:
@@ -23,6 +23,7 @@ import httpx
 import structlog
 
 from app.core.config import get_settings
+from app.core.model_rates import estimate_cost_inr
 
 logger = structlog.get_logger(__name__)
 
@@ -206,8 +207,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="ollama_local",
-                        input_cost=0.0,
-                        output_cost=0.0,
                     )
                 except Exception as e:
                     logger.warning("tier1_primary_ollama_failed_cascading", error=str(e))
@@ -221,7 +220,7 @@ class LLMRouter:
 
             if use_openrouter_primary and openrouter_key:
                 try:
-                    fast_model = getattr(settings, "openrouter_model_fast_text", "google/gemini-2.0-flash-001")
+                    fast_model = settings.openrouter_model_fast_text
                     return await self._call_openai_compatible(
                         client=self._openrouter(),
                         model=fast_model,
@@ -231,8 +230,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="openrouter_fast_text",
-                        input_cost=settings.cost_tier1_input_inr,
-                        output_cost=settings.cost_tier1_output_inr,
                     )
                 except Exception as e:
                     logger.warning("tier1_primary_openrouter_failed_cascading", error=str(e))
@@ -250,8 +247,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="groq",
-                        input_cost=settings.cost_tier1_input_inr,
-                        output_cost=settings.cost_tier1_output_inr,
                     )
                 except httpx.HTTPStatusError as e:
                     if e.response.status_code in (400, 404) and groq_model != settings.model_fallback_groq:
@@ -266,8 +261,6 @@ class LLMRouter:
                                 response_format=response_format,
                                 tier=tier,
                                 provider_name="groq_qwen_fallback",
-                                input_cost=settings.cost_tier1_input_inr,
-                                output_cost=settings.cost_tier1_output_inr,
                             )
                         except Exception as e2:
                             logger.warning("tier1_groq_fallback_failed", error=str(e2))
@@ -285,8 +278,6 @@ class LLMRouter:
                         max_tokens=max_tokens,
                         temperature=temperature,
                         tier=tier,
-                        input_cost=settings.cost_tier2_input_inr,
-                        output_cost=settings.cost_tier2_output_inr,
                     )
                 except Exception as e:
                     logger.warning("tier1_fallback_gemini_failed_cascading", error=str(e))
@@ -294,7 +285,7 @@ class LLMRouter:
             # Circuit Breaker Step: OpenRouter as secondary fallback (if not tried first)
             if not use_openrouter_primary and openrouter_key:
                 try:
-                    fast_model = getattr(settings, "openrouter_model_fast_text", "google/gemini-2.0-flash-001")
+                    fast_model = settings.openrouter_model_fast_text
                     return await self._call_openai_compatible(
                         client=self._openrouter(),
                         model=fast_model,
@@ -304,8 +295,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="openrouter_fast_text",
-                        input_cost=settings.cost_tier1_input_inr,
-                        output_cost=settings.cost_tier1_output_inr,
                     )
                 except Exception as e:
                     logger.warning("tier1_fallback_openrouter_failed", error=str(e))
@@ -322,8 +311,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="ollama_local",
-                        input_cost=0.0,
-                        output_cost=0.0,
                     )
                 except Exception:
                     pass
@@ -339,10 +326,10 @@ class LLMRouter:
                 or (bool(openrouter_key) and not bool(settings.gemini_api_key))
             )
 
-            # Option A Primary: OpenRouter Vision (Gemini 2.0 Flash)
+            # Option A Primary: OpenRouter Vision (settings.openrouter_model_ocr)
             if use_openrouter_ocr and openrouter_key:
                 try:
-                    ocr_model = getattr(settings, "openrouter_model_ocr", "google/gemini-2.0-flash-001")
+                    ocr_model = settings.openrouter_model_ocr
                     return await self._call_openai_compatible(
                         client=self._openrouter(),
                         model=ocr_model,
@@ -352,13 +339,11 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="openrouter_vision",
-                        input_cost=8.30,   # ~$0.10/1M in INR
-                        output_cost=33.20, # ~$0.40/1M in INR
                     )
                 except Exception as e:
                     logger.warning("tier2_primary_openrouter_ocr_failed_cascading", error=str(e))
 
-            # Option B / Fallback: Direct Gemini 2.0 Flash / 1.5 Flash
+            # Option B / Fallback: Direct Gemini Flash-Lite
             if settings.gemini_api_key:
                 try:
                     return await self._call_gemini(
@@ -367,8 +352,6 @@ class LLMRouter:
                         max_tokens=max_tokens,
                         temperature=temperature,
                         tier=tier,
-                        input_cost=settings.cost_tier2_input_inr,
-                        output_cost=settings.cost_tier2_output_inr,
                     )
                 except Exception as e:
                     logger.warning("tier2_gemini_ocr_failed_cascading", error=str(e))
@@ -376,7 +359,7 @@ class LLMRouter:
             # Secondary Fallback: OpenRouter if not tried initially
             if not use_openrouter_ocr and openrouter_key:
                 try:
-                    ocr_model = getattr(settings, "openrouter_model_ocr", "google/gemini-2.0-flash-001")
+                    ocr_model = settings.openrouter_model_ocr
                     return await self._call_openai_compatible(
                         client=self._openrouter(),
                         model=ocr_model,
@@ -386,8 +369,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="openrouter_vision",
-                        input_cost=8.30,
-                        output_cost=33.20,
                     )
                 except Exception as e:
                     logger.warning("tier2_fallback_openrouter_ocr_failed", error=str(e))
@@ -421,13 +402,11 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="ollama_local",
-                        input_cost=0.0,
-                        output_cost=0.0,
                     )
                 except Exception as e:
                     logger.warning("tier3_ollama_failed_cascading", error=str(e))
 
-            # Option A Primary: OpenRouter DeepSeek V3 / R1
+            # Option A Primary: OpenRouter (settings.openrouter_model_reasoning / _audit)
             use_openrouter_reasoning = (
                 settings.llm_provider == "openrouter"
                 or provider == "openrouter"
@@ -437,34 +416,21 @@ class LLMRouter:
             if use_openrouter_reasoning and openrouter_key:
                 try:
                     if operation_type in ("audit", "pre_flight_audit"):
-                        reasoning_model = getattr(settings, "openrouter_model_audit", getattr(settings, "openrouter_model_reasoning", "openai/o3-mini"))
+                        reasoning_model = getattr(settings, "openrouter_model_audit", settings.openrouter_model_reasoning)
                     else:
-                        reasoning_model = getattr(settings, "openrouter_model_reasoning", "anthropic/claude-3.5-sonnet")
+                        reasoning_model = settings.openrouter_model_reasoning
 
-                    # Dynamic cost accounting per model
                     if "claude-3.5-sonnet" in reasoning_model or "claude-3.7-sonnet" in reasoning_model:
-                        in_cost = 249.0   # $3.00/1M in INR (~83 INR/$)
-                        out_cost = 1245.0 # $15.00/1M in INR
                         p_name = "openrouter_claude_sonnet"
                     elif "o3-mini" in reasoning_model:
-                        in_cost = 91.3    # $1.10/1M
-                        out_cost = 365.2  # $4.40/1M
                         p_name = "openrouter_o3_mini"
                     elif "deepseek-r1" in reasoning_model:
-                        in_cost = 45.65   # $0.55/1M
-                        out_cost = 181.77 # $2.19/1M
                         p_name = "openrouter_deepseek_r1"
                     elif "gemini" in reasoning_model and "pro" in reasoning_model:
-                        in_cost = 103.75  # $1.25/1M
-                        out_cost = 415.0  # $5.00/1M
                         p_name = "openrouter_gemini_pro"
                     elif "deepseek" in reasoning_model:
-                        in_cost = 11.62   # $0.14/1M
-                        out_cost = 23.24  # $0.28/1M
                         p_name = "openrouter_deepseek"
                     else:
-                        in_cost = settings.cost_tier3_input_inr
-                        out_cost = settings.cost_tier3_output_inr
                         p_name = "openrouter_reasoning"
 
                     return await self._call_openai_compatible(
@@ -476,8 +442,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name=p_name,
-                        input_cost=in_cost,
-                        output_cost=out_cost,
                     )
                 except Exception as e:
                     logger.warning("tier3_openrouter_failed_cascading", error=str(e))
@@ -495,8 +459,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="groq_reasoning",
-                        input_cost=settings.cost_tier3_input_inr,
-                        output_cost=settings.cost_tier3_output_inr,
                     )
                 except httpx.HTTPStatusError as e:
                     if e.response.status_code in (400, 404) and groq_reasoning_model != settings.model_fallback_groq:
@@ -511,8 +473,6 @@ class LLMRouter:
                                 response_format=response_format,
                                 tier=tier,
                                 provider_name="groq_qwen_fallback",
-                                input_cost=settings.cost_tier3_input_inr,
-                                output_cost=settings.cost_tier3_output_inr,
                             )
                         except Exception as e2:
                             logger.warning("tier3_groq_fallback_failed", error=str(e2))
@@ -530,8 +490,6 @@ class LLMRouter:
                         max_tokens=max_tokens,
                         temperature=temperature,
                         tier=tier,
-                        input_cost=settings.cost_tier3_input_inr,
-                        output_cost=settings.cost_tier3_output_inr,
                     )
                 except Exception as e:
                     logger.warning("tier3_gemini_pro_failed", error=str(e))
@@ -539,7 +497,7 @@ class LLMRouter:
             # Secondary OpenRouter fallback if not tried first
             if not use_openrouter_reasoning and openrouter_key:
                 try:
-                    reasoning_model = getattr(settings, "openrouter_model_reasoning", "deepseek/deepseek-chat")
+                    reasoning_model = settings.openrouter_model_reasoning
                     return await self._call_openai_compatible(
                         client=self._openrouter(),
                         model=reasoning_model,
@@ -549,8 +507,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="openrouter_deepseek",
-                        input_cost=11.6,
-                        output_cost=23.2,
                     )
                 except Exception as e:
                     logger.warning("tier3_fallback_openrouter_failed", error=str(e))
@@ -567,8 +523,6 @@ class LLMRouter:
                         response_format=response_format,
                         tier=tier,
                         provider_name="ollama_local",
-                        input_cost=0.0,
-                        output_cost=0.0,
                     )
                 except Exception:
                     pass
@@ -586,7 +540,7 @@ class LLMRouter:
     ) -> str:
         """
         Extract text from scanned page bytes using multimodal vision.
-        Cascades: OpenRouter Vision (Gemini 2.0 Flash) -> Direct Gemini SDK -> empty string.
+        Cascades: OpenRouter Vision -> Direct Gemini SDK -> empty string.
         """
         import base64
 
@@ -615,7 +569,7 @@ class LLMRouter:
                         ],
                     }
                 ]
-                ocr_model = getattr(settings, "openrouter_model_ocr", "google/gemini-2.0-flash-001")
+                ocr_model = settings.openrouter_model_ocr
                 resp = await self._call_openai_compatible(
                     client=self._openrouter(),
                     model=ocr_model,
@@ -624,8 +578,6 @@ class LLMRouter:
                     temperature=0.1,
                     tier=LLMTier.MULTIMODAL_OCR,
                     provider_name="openrouter_vision",
-                    input_cost=8.30,   # ~$0.10/1M in INR
-                    output_cost=33.20, # ~$0.40/1M in INR
                 )
                 return resp.content
             except Exception as e:
@@ -653,8 +605,6 @@ class LLMRouter:
                     temperature=0.1,
                     tier=LLMTier.MULTIMODAL_OCR,
                     provider_name="groq_vision",
-                    input_cost=settings.cost_tier1_input_inr,
-                    output_cost=settings.cost_tier1_output_inr,
                 )
                 if resp.content and resp.content.strip():
                     return resp.content
@@ -679,7 +629,7 @@ class LLMRouter:
                         ],
                     }
                 ]
-                ocr_model = getattr(settings, "openrouter_model_ocr", "google/gemini-2.0-flash-001")
+                ocr_model = settings.openrouter_model_ocr
                 resp = await self._call_openai_compatible(
                     client=self._openrouter(),
                     model=ocr_model,
@@ -688,8 +638,6 @@ class LLMRouter:
                     temperature=0.1,
                     tier=LLMTier.MULTIMODAL_OCR,
                     provider_name="openrouter_vision",
-                    input_cost=8.30,
-                    output_cost=33.20,
                 )
                 return resp.content
             except Exception as e:
@@ -709,8 +657,6 @@ class LLMRouter:
         temperature: float,
         tier: LLMTier,
         provider_name: str,
-        input_cost: float,
-        output_cost: float,
         response_format: dict | None = None,
     ) -> LLMResponse:
         payload: dict[str, Any] = {
@@ -759,7 +705,8 @@ class LLMRouter:
         usage = data.get("usage", {})
         input_tok = usage.get("prompt_tokens", 0)
         output_tok = usage.get("completion_tokens", 0)
-        cost = self._calc_cost(input_tok, output_tok, input_cost, output_cost)
+        cached_tok = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+        cost = 0.0 if provider_name == "ollama_local" else estimate_cost_inr(model, input_tok, output_tok, cached_tok)
         choice = data["choices"][0]
         content = choice["message"]["content"]
         finish_reason = choice.get("finish_reason")
@@ -789,8 +736,6 @@ class LLMRouter:
         max_tokens: int,
         temperature: float,
         tier: LLMTier,
-        input_cost: float,
-        output_cost: float,
     ) -> LLMResponse:
         """Call Gemini via google.generativeai SDK."""
         import google.generativeai as genai
@@ -821,7 +766,7 @@ class LLMRouter:
             pass
         input_tok = len(prompt) // 4
         output_tok = len(content) // 4
-        cost = self._calc_cost(input_tok, output_tok, input_cost, output_cost)
+        cost = estimate_cost_inr(model, input_tok, output_tok)
 
         logger.info("gemini_call_ok", tier=tier.value, model=model, provider="gemini",
                     latency_ms=latency_ms, cost_inr=cost)
@@ -857,11 +802,6 @@ class LLMRouter:
         return resp.text
 
     # ── Helpers ──────────────────────────────────────────────────────
-
-    @staticmethod
-    def _calc_cost(in_tok: int, out_tok: int, in_rate: float, out_rate: float) -> float:
-        """Cost in INR given per-1M-token rates."""
-        return (in_tok * in_rate + out_tok * out_rate) / 1_000_000
 
     @staticmethod
     def _stub_response(tier: LLMTier, model: str) -> LLMResponse:

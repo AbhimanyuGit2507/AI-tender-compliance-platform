@@ -80,7 +80,7 @@ async def test_groq_cap_removed_and_finish_reason_exposed():
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://groq.test")
     resp = await LLMRouter()._call_openai_compatible(
         client=client, model="openai/gpt-oss-120b", messages=[{"role": "user", "content": "x"}], max_tokens=6144,
-        temperature=0.0, tier=LLMTier.FAST_TEXT, provider_name="groq", input_cost=0.0, output_cost=0.0)
+        temperature=0.0, tier=LLMTier.FAST_TEXT, provider_name="groq")
     assert sent[0]["max_tokens"] == 6144
     assert resp.finish_reason == "length"
 
@@ -103,7 +103,7 @@ async def test_rate_limit_retry_does_not_shrink_max_tokens(monkeypatch):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://groq.test")
     resp = await LLMRouter()._call_openai_compatible(
         client=client, model="m", messages=[{"role": "user", "content": "x"}], max_tokens=6144,
-        temperature=0.0, tier=LLMTier.FAST_TEXT, provider_name="groq", input_cost=0.0, output_cost=0.0)
+        temperature=0.0, tier=LLMTier.FAST_TEXT, provider_name="groq")
     assert [p["max_tokens"] for p in sent] == [6144, 6144]
     assert resp.finish_reason == "stop"
 
@@ -157,7 +157,11 @@ async def run_failing_ingestion(monkeypatch, complete_fn):
     async def _complete(self, tier, messages, **kw):
         return await complete_fn(tier, messages, **kw)
 
+    async def _no_ocr(self, image_bytes, prompt=""):
+        return ""  # the test PDF's pages are short enough to be treated as scans
+
     monkeypatch.setattr(LLMRouter, "complete", _complete)
+    monkeypatch.setattr(LLMRouter, "ocr_page", _no_ocr)
     monkeypatch.setattr("app.services.redis_events.is_redis_available", lambda: False)
 
     tenant_id, user_id, tid = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()

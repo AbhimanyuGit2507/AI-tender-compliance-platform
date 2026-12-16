@@ -142,7 +142,7 @@ class ApiService {
         }
         if (typeof window !== 'undefined') {
           // stage_locked is also 402, but it means "not unlocked yet", not "out of credits".
-          if (response.status === 402 && err.code === 'insufficient_credits') {
+          if (response.status === 402 && ['insufficient_credits', 'import_trial_used'].includes(err.code)) {
             window.dispatchEvent(new CustomEvent('bidbharo:insufficient-credits', { detail: err.detail }));
           }
           if (response.status === 403 && err.code === 'account_suspended') {

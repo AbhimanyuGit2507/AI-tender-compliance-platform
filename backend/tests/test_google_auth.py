@@ -22,7 +22,8 @@ async def test_empty_credential_rejected():
 @pytest.mark.asyncio
 async def test_legacy_dev_google_mock_rejected():
     """Verify that 'dev-google:...' is no longer treated as a mock bypass."""
-    with pytest.raises(HTTPException) as exc_info:
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get, pytest.raises(HTTPException) as exc_info:
+        mock_get.return_value = MagicMock(status_code=400)  # Google's answer to a token it did not issue
         await verify_google_token("dev-google:test@contractor.in:Test Contractor")
     assert exc_info.value.status_code == 401
 

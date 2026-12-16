@@ -13,6 +13,7 @@ Ledger idempotency keys (unique column):
   refund:{ledger_id}                the refund row itself (guarantees a single refund per debit)
   signup-bonus:{tenant}             the one signup bonus, granted after email verification
   adm:{tenant}:{client_key}         one admin adjustment (client-supplied key; a replay returns the original)
+  itr-trial:{tenant}:{n}            one of the lifetime free ITR imports of a tenant that never bought credits
 """
 from __future__ import annotations
 
@@ -236,6 +237,13 @@ async def refund(
                     CreditLedgerEntry.tender_id == debit.tender_id,
                     CreditLedgerEntry.operation_type == "daily_free_screening",
                 ))
+            if stage == "stage1_screening" and debit.tender_id is not None:
+                # A failed import does not use up one of the free ITR imports.
+                await db.execute(delete(CreditLedgerEntry).where(
+                    CreditLedgerEntry.tenant_id == tenant_id,
+                    CreditLedgerEntry.tender_id == debit.tender_id,
+                    CreditLedgerEntry.operation_type == ITR_TRIAL_OP,
+                ))
             await db.flush()
     except IntegrityError:
         return 0  # already refunded concurrently
@@ -423,9 +431,74 @@ async def grant_signup_bonus(db: AsyncSession, tenant_id) -> bool:
     return True
 
 
+# ── Paid tenants, and the free ITR imports of everyone else ──
+# An ITR import costs us real money (about Rs 6); a self-uploaded PDF does not.
+
+ITR_TRIAL_IMPORTS = 3
+ITR_TRIAL_OP = "itr_trial_import"
+
+
+def paid_tenant_ids():
+    """Tenants with at least one completed credit purchase. Signup bonus and admin grants do not count."""
+    return select(CreditLedgerEntry.tenant_id).where(
+        CreditLedgerEntry.operation_type.in_(TOPUP_OPS), CreditLedgerEntry.credits_delta > 0)
+
+
+async def has_purchased(db: AsyncSession, tenant_id) -> bool:
+    res = await db.execute(paid_tenant_ids().where(CreditLedgerEntry.tenant_id == tenant_id).limit(1))
+    return res.first() is not None
+
+
+def import_trial_used() -> HTTPException:
+    return HTTPException(
+        status_code=402,
+        detail={
+            "code": "import_trial_used",
+            "message": (f"You have used your {ITR_TRIAL_IMPORTS} free imports from live tenders. Buy any credit "
+                        "pack to import more. You can still upload a tender PDF yourself."),
+            "limit": ITR_TRIAL_IMPORTS,
+        },
+    )
+
+
+async def _trial_slots_taken(db: AsyncSession, tenant_id) -> set[str]:
+    res = await db.execute(select(CreditLedgerEntry.idempotency_key).where(
+        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.operation_type == ITR_TRIAL_OP))
+    return set(res.scalars().all())
+
+
+async def require_import_allowance(db: AsyncSession, tenant_id) -> None:
+    """Cheap pre-check, run before any billed ITR call. reserve_trial_import() is the race-safe gate."""
+    if await has_purchased(db, tenant_id):
+        return
+    if len(await _trial_slots_taken(db, tenant_id)) >= ITR_TRIAL_IMPORTS:
+        raise import_trial_used()
+
+
+async def reserve_trial_import(db: AsyncSession, tenant_id, tender_id) -> None:
+    """Record one free ITR import for an unpaid tenant (no-op for paid ones). Does NOT commit."""
+    if await has_purchased(db, tenant_id):
+        return
+    for _ in range(ITR_TRIAL_IMPORTS + 1):
+        taken = await _trial_slots_taken(db, tenant_id)
+        key = next((k for n in range(1, ITR_TRIAL_IMPORTS + 1)
+                    if (k := f"itr-trial:{tenant_id}:{n}") not in taken), None)
+        if key is None:
+            break
+        try:
+            async with db.begin_nested():
+                db.add(CreditLedgerEntry(tenant_id=tenant_id, tender_id=tender_id, operation_type=ITR_TRIAL_OP,
+                                         credits_delta=0, idempotency_key=key))
+                await db.flush()
+            return
+        except IntegrityError:
+            continue  # a concurrent import took this slot; look again
+    raise import_trial_used()
+
+
 # ── Credit ledger (history shown to the customer) ──
 
-LEDGER_HIDDEN_OPS = ("company_doc_read", "daily_free_screening")  # both always credits_delta=0
+LEDGER_HIDDEN_OPS = ("company_doc_read", "daily_free_screening", "itr_trial_import")  # all always credits_delta=0
 TOPUP_OPS = {"plan_purchase", "razorpay_purchase", "razorpay_webhook"}
 ADJUSTMENT_OPS = {"admin_topup", "admin_grant", "admin_deduct"}
 

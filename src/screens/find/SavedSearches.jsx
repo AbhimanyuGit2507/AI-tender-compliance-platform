@@ -55,7 +55,7 @@ export function SaveSearchDialog({ filters, onClose }) {
       open
       onClose={onClose}
       title="Save this search"
-      description="Come back to these filters in one click, and get new matching tenders by email."
+      description="Come back to these filters in one click."
       footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" loading={save.isPending} onClick={submit}>Save search</Button></>}
     >
       <div className="stack">
@@ -64,7 +64,7 @@ export function SaveSearchDialog({ filters, onClose }) {
         </Field>
         <label className="check">
           <input type="checkbox" checked={email} onChange={(e) => setEmail(e.target.checked)} />
-          <span>Email me new matches every morning<span className="block xsmall muted">Sent around 7:30 am, only when something new is published.</span></span>
+          <span>Morning email digest (included with any credit pack)<span className="block xsmall muted">Sent around 7:30 am, only when something new is published.</span></span>
         </label>
         {error && <Notice tone="fail">{error}</Notice>}
       </div>
@@ -77,7 +77,7 @@ function ManageDialog({ items, onClose }) {
   const del = useDeleteSearch();
   const { toast } = useToast();
   return (
-    <Dialog open onClose={onClose} title="Saved searches" footer={<Button onClick={onClose}>Done</Button>}>
+    <Dialog open onClose={onClose} title="Saved searches" description="Morning email digest (included with any credit pack). Use the envelope to turn it on or off for each search." footer={<Button onClick={onClose}>Done</Button>}>
       <ul className="manage-list">
         {items.map((s) => (
           <li key={s.id}>

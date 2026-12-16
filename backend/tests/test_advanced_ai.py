@@ -9,6 +9,7 @@ Tests:
   6. Advanced AI API Endpoints (/api/advanced/*)
 """
 import io
+import json
 import uuid
 from datetime import datetime
 import fitz  # PyMuPDF
@@ -116,7 +117,7 @@ class TestPreBidVoiceBriefing:
 
 class TestMockCommitteeDefense:
     @pytest.mark.asyncio
-    async def test_committee_interrogation_turn(self, test_tender):
+    async def test_committee_interrogation_turn(self, fake_llm, test_tender):
         facts = [
             CompanyFact(
                 id=uuid.uuid4(),
@@ -131,11 +132,16 @@ class TestMockCommitteeDefense:
             tender=test_tender,
             company_facts=facts,
         )
+        fake_llm.content = json.dumps({"committee_persona": "Er. A", "interrogation_question": "Span length?",
+                                       "disqualification_risk_level": "CRITICAL",
+                                       "suggested_contractor_remediation": "Affidavit"})
         turn = await room.conduct_interrogation(
             contractor_response="Our NH-24 project had similar span lengths.",
             chat_history=[],
         )
 
+        assert turn.interrogation_question == "Span length?"  # parsed from the model, not the fallback
+        assert "NH-24" in fake_llm.prompts[0]
         assert turn.committee_persona != ""
         assert turn.interrogation_question != ""
         assert turn.disqualification_risk_level in ("LOW", "MODERATE", "CRITICAL")
@@ -143,7 +149,7 @@ class TestMockCommitteeDefense:
 
 
 @pytest.mark.asyncio
-async def test_advanced_ai_api_endpoints(monkeypatch):
+async def test_advanced_ai_api_endpoints(monkeypatch, fake_llm):
     """/api/advanced/* answer 410 feature_unavailable by default; they run only with ENABLE_EXPERIMENTAL_AI."""
     from app.core.config import get_settings
     tenant_id = uuid.uuid4()

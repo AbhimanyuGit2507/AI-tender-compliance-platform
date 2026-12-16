@@ -150,10 +150,12 @@ class TestGoogleSSOEndToEnd:
 
     def test_google_invalid_token_returns_401(self, client):
         """Verify invalid or unverified credentials return 401."""
-        res = client.post(
-            "/api/auth/google",
-            json={"credential": "totally-invalid-credential-string"},
-        )
+        with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
+            mock_get.return_value = MagicMock(status_code=400)  # Google's answer to a bad token
+            res = client.post(
+                "/api/auth/google",
+                json={"credential": "totally-invalid-credential-string"},
+            )
         assert res.status_code == 401
         assert "Invalid or expired" in res.json()["detail"]
 

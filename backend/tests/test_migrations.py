@@ -20,7 +20,7 @@ from app.core.database import Base
 from app.core.migrations import migrate_database
 from app.core.schema_patches import ensure_extensions
 
-HEAD = "0005_ledger_integrity"
+HEAD = "0006_saved_search_new_count"
 
 
 async def _admin(sql: str) -> None:

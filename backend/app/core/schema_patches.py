@@ -28,10 +28,11 @@ SCHEMA_PATCHES: list[str] = [
     "CREATE INDEX IF NOT EXISTS ix_ledger_tenant_tender ON credit_ledger_and_ai_runs (tenant_id, tender_id)",
 ]
 
-# Dev/test only (create_all path). Production applies these through Alembic revisions 0002, 0004 and 0005.
+# Dev/test only (create_all path). Production applies these through Alembic revisions 0002, 0004, 0005 and 0006.
 DEV_SCHEMA_PATCHES: list[str] = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE tender_requirements ADD COLUMN IF NOT EXISTS citation_status VARCHAR(16) NULL",
+    "ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS new_count INTEGER NULL",  # 0006
     # 0005_ledger_integrity. The repair runs once, together with adding the CHECK (repair BEFORE the CHECK),
     # so a dev boot never writes repair rows for tenants other code is mid-way through creating.
     "ALTER TABLE credit_ledger_and_ai_runs ADD COLUMN IF NOT EXISTS reason TEXT NULL",

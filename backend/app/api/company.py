@@ -646,6 +646,7 @@ _LEDGER_OP_LABELS = {
     "razorpay_webhook": "Razorpay Webhook Captured Recharge",
     "admin_topup": "Admin Manual Credit Adjustment",
     "daily_free_screening": "Daily Free Stage 1 Screening Pass",
+    "itr_trial_import": "Free Live Tender Import",
     "stage1_screening": "Stage 1: NIT Extraction & Summary",
     "stage2_eligibility": "Stage 2: Vault Compliance & Eligibility Audit",
     "stage3_compile": "Stage 3: Full Bid Document Compilation (.DOCX)",

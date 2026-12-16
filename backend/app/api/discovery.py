@@ -311,8 +311,9 @@ async def import_discovery_tender(
         return {"tender_id": str(existing.id), "title": existing.title, "status": existing.status,
                 "message": "Tender already in your workspace.", "redirect_url": f"/tenders/{existing.id}/overview"}
 
+    await credits_svc.require_import_allowance(db, user.tenant_id)
     try:
-        t = await feed.tender(irn)
+        t = await feed.tender(irn, tenant=str(user.tenant_id), tenant_cap=await _browse_cap(db, user.tenant_id))
     except TenderFeedError as exc:
         raise _feed_http_error(exc) from exc
 
@@ -344,6 +345,7 @@ async def import_discovery_tender(
     )
     db.add(tender)
     await db.flush()
+    await credits_svc.reserve_trial_import(db, user.tenant_id, tender.id)
     # Server-side metering: importing = reading the tender ("read" stage, daily free pass applies).
     # Raises 402 (and rolls back the tender) when credits are short.
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "read", tender.id)

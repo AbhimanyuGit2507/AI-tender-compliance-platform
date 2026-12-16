@@ -334,7 +334,7 @@ async def test_manual_email_trigger_routes_removed():
 async def test_digest_sent_when_marketing_off(monkeypatch):
     from datetime import datetime, timedelta
 
-    from app.models import SavedSearch
+    from app.models import CreditLedgerEntry, SavedSearch
     from app.services import alerts as alerts_svc
     from tests.test_phase2 import FakeEmail, _listing, _make_user, _mock_feed
 
@@ -346,6 +346,8 @@ async def test_digest_sent_when_marketing_off(monkeypatch):
     async with db_session() as db:
         u = await db.get(User, user_id)
         u.marketing_opt_in, u.tender_alerts_opt_in = False, True
+        db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type="razorpay_purchase", credits_delta=100,
+                                 idempotency_key=f"rzp-{uuid.uuid4().hex}"))  # the digest is paid-only
         db.add(SavedSearch(tenant_id=tenant_id, user_id=user_id, name="Roads", filters={"q": "road"}, seen_irns=[]))
         await db.commit()
     await alerts_svc.run_daily_digest({"date": "2097-01-01"})

@@ -25,6 +25,14 @@ def test_no_retired_model_defaults():
     assert s.model_fallback_groq == "qwen/qwen3.8-27b"
 
 
+def test_openrouter_defaults_are_active_models(monkeypatch):
+    for k in ("FAST_TEXT", "OCR", "REASONING", "AUDIT"):
+        monkeypatch.delenv(f"OPENROUTER_MODEL_{k}", raising=False)
+    s = Settings(_env_file=None)
+    assert s.openrouter_model_fast_text == s.openrouter_model_ocr == "google/gemini-3.5-flash-lite"
+    assert s.openrouter_model_reasoning == s.openrouter_model_audit == "google/gemini-3.6-flash"
+
+
 def test_production_refuses_retired_model(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("MODEL_FAST_TEXT", "llama-3.3-70b-versatile")
@@ -40,4 +48,5 @@ def test_development_tolerates_retired_model(monkeypatch):
 
 def test_no_hardcoded_fallback_model_ids():
     src = ROUTER_SRC.read_text()
-    assert "qwen/qwen3.8-27b" not in src and "gemini-1.5-pro" not in src
+    assert "qwen/qwen3.8-27b" not in src
+    assert not [m for m in RETIRED_MODELS if m in src]

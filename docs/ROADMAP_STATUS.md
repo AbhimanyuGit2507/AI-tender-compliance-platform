@@ -12,7 +12,10 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-15.
 | Company setup is free, including document reading (capped at 30 documents a day) | A complete profile is what makes the eligibility verdict useful, so setup must not cost anything. The cap bounds AI cost. |
 | Paid results are never shown before payment (enforced on the server) | The verdict is the product. Leaking it free removes the reason to pay. |
 | A failed stage is never charged. Credits come back automatically | Trust is the main barrier for first-time buyers. |
+| Listing saved searches never calls the tender feed; the "N new" badge is what the last morning digest found | A badge must not cost a billed call on every page load. Opening a search runs Find, under the daily cap. |
 | Discovery pre-qualification stays free, labelled as an estimate | It is the hook that turns browsing into a paid read. |
+| A tenant that has never bought credits gets 3 lifetime imports from live tenders, then 402 `import_trial_used`. Self-uploaded PDFs keep the daily free read | An import costs real money (about Rs 6); an upload does not. A failed, refunded import does not count. |
+| The morning saved-search digest runs only for tenants with a completed credit purchase (signup bonus and admin grants do not count) | Each saved search is a billed tender-feed call every day (about Rs 18 a month). Saving and browsing searches stays free. |
 | Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |
 
 ## Week 0: emergency (ops, owner: you)
@@ -57,7 +60,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-15.
 
 | Item | Status |
 |---|---|
-| Saved searches on Find tenders, with a daily email digest of new matches and their estimated verdict | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
+| Saved searches on Find tenders; paying tenants also get a daily email digest of new matches and their estimated verdict | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
 | EMD and bank guarantee ledger (page, tender link, refund due when a tender is lost or dropped) | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
 | Reminders: document expiry, guarantee expiry, refunds pending, tenders closing; bell in the top bar and a morning email | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
 | Win/loss record: moving a tender to Won or Lost asks for your price, L1 and rank; the tender header shows the gap to L1, and Today shows win rate and average gap to L1 | Done |

@@ -15,7 +15,7 @@ from sqlalchemy import delete, select
 from app.core.database import get_session_factory
 from app.core.security import create_access_token, hash_password
 from app.main import create_app
-from app.models import CompanyDocument, Instrument, Job, Notification, SavedSearch, Tenant, Tender, User
+from app.models import CompanyDocument, CreditLedgerEntry, Instrument, Job, Notification, SavedSearch, Tenant, Tender, User
 from app.services import alerts as alerts_svc
 from app.services import email_service, scheduler
 from app.services.reminders import run_daily_reminders
@@ -126,22 +126,34 @@ def test_filters_map_to_feed_params():
 
 
 @pytest.mark.asyncio
-async def test_new_count_is_cached_per_search(monkeypatch):
+async def test_new_badge_comes_from_the_digest_and_listing_never_calls_the_feed(monkeypatch):
     now = datetime.utcnow()
-    tenders = [_listing("TNEW1", now + timedelta(minutes=5), now + timedelta(days=9)),
-               _listing("TOLD1", now - timedelta(days=3), now + timedelta(days=9))]
     calls: list[dict] = []
-    feed = _mock_feed(tenders, calls)
+    feed = _mock_feed([_listing("TNEW1", now, now + timedelta(days=9)),
+                       _listing("TNEW2", now - timedelta(minutes=1), now + timedelta(days=9))], calls)
     monkeypatch.setattr("app.services.tender_feed.get_tender_feed", lambda: feed)
-    h, _, _, _ = await _make_user()
+    monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: feed)
+    monkeypatch.setattr(email_service, "get_email_service", lambda: FakeEmail())
+    h, tenant_id, _, _ = await _make_user()
     async with _client() as c:
-        await c.post("/api/alerts/searches", headers=h, json={"name": "roads", "filters": {"q": "road"}})
-        first = (await c.get("/api/alerts/searches", headers=h)).json()
-        second = (await c.get("/api/alerts/searches", headers=h)).json()
-    assert first[0]["new_count"] == 1 and second[0]["new_count"] == 1
-    searches = [c for c in calls if c]  # the free /account wallet check carries no params
-    assert len(searches) == 1  # one billed ITR call for two list views
-    assert searches[0]["sort"] == "newest" and searches[0]["status"] == "active" and "published_after" in searches[0]
+        created = await c.post("/api/alerts/searches", headers=h, json={"name": "roads", "filters": {"q": "road"}})
+        sid = created.json()["id"]
+        before = (await c.get("/api/alerts/searches", headers=h)).json()
+        assert before[0]["new_count"] is None and calls == []  # unpaid or not: a page load costs nothing
+
+        async with db_session() as db:
+            db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type="razorpay_purchase", credits_delta=100,
+                                     idempotency_key=f"rzp-{uuid.uuid4().hex}"))
+            await db.commit()
+        await alerts_svc.run_daily_digest({})
+        calls.clear()
+        after = (await c.get("/api/alerts/searches", headers=h)).json()
+        assert after[0]["new_count"] == 2 and calls == []
+
+        # New filters are a different search: the old count no longer applies.
+        patched = await c.patch(f"/api/alerts/searches/{sid}", headers=h, json={"filters": {"q": "bridge"}})
+        assert patched.status_code == 200
+        assert (await c.get("/api/alerts/searches", headers=h)).json()[0]["new_count"] is None and calls == []
 
 
 @pytest.mark.asyncio
@@ -157,6 +169,8 @@ async def test_daily_digest_selects_new_future_unseen_and_marks_seen(monkeypatch
 
     h, tenant_id, user_id, email = await _make_user()
     async with db_session() as db:
+        db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type="razorpay_purchase", credits_delta=100,
+                                 idempotency_key=f"rzp-{uuid.uuid4().hex}"))  # the digest is paid-only
         db.add(SavedSearch(tenant_id=tenant_id, user_id=user_id, name="Roads", filters={"q": "road"},
                            seen_irns=["TSEEN"]))
         db.add(SavedSearch(tenant_id=tenant_id, user_id=user_id, name="Muted", filters={"q": "road"},
