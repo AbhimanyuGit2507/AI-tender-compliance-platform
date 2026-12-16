@@ -136,11 +136,17 @@ class ITRClient:
                                   "You have reached today's browsing limit. It resets at midnight IST. "
                                   "Tenders you already opened stay available.")
 
-    def _record(self, tenant: str | None, path: str) -> None:
+    def _reserve(self, tenant: str | None) -> None:
+        """Take the slot before the upstream await, so concurrent requests cannot all pass the cap check."""
         self.billed_today += 1
         if tenant:
             self._tenant_calls[tenant] = self._tenant_calls.get(tenant, 0) + 1
-        logger.info("itr_billed_call", path=path.split("?")[0], today=self.billed_today)
+
+    def _release(self, tenant: str | None) -> None:
+        """Give the slot back when the call did not bill (network error, non-200)."""
+        self.billed_today = max(0, self.billed_today - 1)
+        if tenant and self._tenant_calls.get(tenant):
+            self._tenant_calls[tenant] -= 1
 
     async def _request(self, method: str, path: str, params: dict[str, Any] | None = None,
                        cache: bool = True, tenant: str | None = None, ttl: float | None = None,
@@ -164,6 +170,18 @@ class ITRClient:
     async def _billed_request(self, method, path, params, key, cache, tenant, ttl, tenant_cap=None) -> dict[str, Any]:
         await self._wallet_ok()
         self._admit(tenant, tenant_cap)
+        self._reserve(tenant)
+        try:
+            data, billed = await self._send(method, path, params, key, cache, ttl)
+        except BaseException:
+            self._release(tenant)  # errors are not billed
+            raise
+        if not billed:
+            self._release(tenant)  # a 202 "waiting" is not billed either
+        return data
+
+    async def _send(self, method, path, params, key, cache, ttl) -> tuple[dict[str, Any], bool]:
+        """Returns (data, billed). Only HTTP 200 is billed by the provider."""
         try:
             res = await self._client.request(method, path, params=params)
         except httpx.HTTPError as exc:
@@ -173,10 +191,10 @@ class ITRClient:
         if res.status_code in (200, 202):
             data = res.json()
             if res.status_code == 200:
-                self._record(tenant, path)
+                logger.info("itr_billed_call", path=path.split("?")[0], today=self.billed_today)
                 if cache:
                     self._cache.set(key, data, ttl)
-            return data
+            return data, res.status_code == 200
 
         try:
             body = res.json()

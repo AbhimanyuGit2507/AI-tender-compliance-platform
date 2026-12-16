@@ -117,3 +117,38 @@ async def test_per_call_cap_overrides_the_default_for_unpaid_tenants():
         await c.search(status="active", q="u-new", tenant="free-t", tenant_cap=2)
     assert e.value.code == "tenant_daily_cap"
     await c.search(status="active", q="p0", tenant="paid-t")  # default (paid) allowance untouched
+
+
+@pytest.mark.asyncio
+async def test_concurrent_distinct_searches_cannot_overshoot_the_cap():
+    gate = asyncio.Event()
+
+    async def slow(req: httpx.Request):
+        if req.url.path.endswith("/account"):
+            return httpx.Response(200, json={"balance_inr": 50})
+        await gate.wait()  # every upstream call is in flight before any finishes
+        return httpx.Response(200, json=SEARCH)
+
+    c, calls = make(slow, tenant_daily_cap=3, global_daily_cap=99)
+    tasks = [asyncio.create_task(c.search(status="active", q=f"x{i}", tenant="t")) for i in range(8)]
+    await asyncio.sleep(0.1)
+    gate.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert sum(isinstance(r, dict) for r in results) == 3
+    assert len(billed(calls)) == 3
+
+
+@pytest.mark.asyncio
+async def test_failed_calls_give_the_slot_back():
+    state = {"fail": True}
+
+    def flaky(req):
+        if req.url.path.endswith("/account"):
+            return httpx.Response(200, json={"balance_inr": 50})
+        return httpx.Response(500, json={}) if state["fail"] else httpx.Response(200, json=SEARCH)
+
+    c, _ = make(flaky, tenant_daily_cap=1)
+    with pytest.raises(TenderFeedError):
+        await c.search(status="active", q="a", tenant="t")
+    state["fail"] = False
+    assert (await c.search(status="active", q="a", tenant="t"))["total"] == 1  # the error did not use the daily slot
