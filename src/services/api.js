@@ -521,8 +521,9 @@ class ApiService {
     return URL.createObjectURL(blob);
   }
 
-  async _downloadBlob(endpoint, filename) {
-    const res = await this.request(endpoint);
+  async _downloadBlob(endpoint, filename, options) {
+    const res = await this.request(endpoint, options);
+    if (!(res instanceof Response)) return res; // e.g. 202 {status: 'waiting'}: nothing to save yet
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -769,6 +770,14 @@ class ApiService {
   async getDiscoveryTender(irn) {
     return await this.request(`/api/discovery/tender/${encodeURIComponent(irn)}`);
   }
+
+  /** One document of a live tender, or all of them as a zip when docId is null. */
+  downloadTenderFile(irn, docId, filename, partial = false) {
+    const file = docId == null ? `zip${partial ? '?partial=true' : ''}` : `${docId}/download`;
+    return this._downloadBlob(`/api/discovery/tender/${encodeURIComponent(irn)}/documents/${file}`, filename, { method: 'POST' });
+  }
+
+  listUnlockedTenders() { return this.request('/api/discovery/unlocked'); }
 
   async importDiscoveryTender(externalId) {
     return await this.request(`/api/discovery/${externalId}/import`, {

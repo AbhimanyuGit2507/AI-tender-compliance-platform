@@ -1166,7 +1166,7 @@ class IngestionEngine:
         }.get(ext, "application/octet-stream")
 
 
-async def _is_primary_doc(db: AsyncSession, tender_id: uuid.UUID, doc_id: uuid.UUID) -> bool:
+async def _primary_doc_id(db: AsyncSession, tender_id: uuid.UUID) -> uuid.UUID | None:
     """Primary = earliest NIT/tender-type document of the tender (else the earliest document)."""
     res = await db.execute(
         select(TenderDocument.id, TenderDocument.doc_category)
@@ -1175,8 +1175,27 @@ async def _is_primary_doc(db: AsyncSession, tender_id: uuid.UUID, doc_id: uuid.U
     )
     rows = res.all()
     main = [r.id for r in rows if r.doc_category in PRIMARY_DOC_CATEGORIES]
-    first = main[0] if main else (rows[0].id if rows else None)
-    return first == doc_id
+    return main[0] if main else (rows[0].id if rows else None)
+
+
+async def _is_primary_doc(db: AsyncSession, tender_id: uuid.UUID, doc_id: uuid.UUID) -> bool:
+    return await _primary_doc_id(db, tender_id) == doc_id
+
+
+async def analysis_succeeded(db: AsyncSession, tender_id: uuid.UUID) -> bool:
+    """
+    No job left to run and the primary document was read. A finished BOQ alone is not an analysis: the
+    notice may still be downloading, processing or about to fail and be refunded.
+    """
+    from app.services import jobs as jobs_svc
+
+    if await jobs_svc.has_pending_jobs(db, [tender_id]):
+        return False
+    primary = await _primary_doc_id(db, tender_id)
+    if primary is None:
+        return False
+    status = (await db.execute(select(TenderDocument.processing_status).where(TenderDocument.id == primary))).scalar_one()
+    return status == "done"
 
 
 

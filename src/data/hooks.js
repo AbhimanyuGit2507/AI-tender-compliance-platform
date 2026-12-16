@@ -231,11 +231,37 @@ export function useDiscoveryFeed(filters) {
   });
 }
 
+export function useListing(irn) {
+  return useQuery({
+    queryKey: ['listing', irn],
+    queryFn: () => api.getDiscoveryTender(irn),
+    refetchInterval: (q) => (q.state.data?.documents_analysing ? 5000 : false),
+    retry: (count, err) => ![404, 429, 503].includes(err?.status) && count < 1,
+  });
+}
+
+export function useUnlockedTenders() {
+  return useQuery({ queryKey: ['unlocked-tenders'], queryFn: () => api.listUnlockedTenders() });
+}
+
+export function useDownloadTenderFile(irn) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ docId, filename, partial = false }) => api.downloadTenderFile(irn, docId, filename, partial),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['listing', irn] });
+      qc.invalidateQueries({ queryKey: ['unlocked-tenders'] });
+      invalidateBilling(qc);
+    },
+  });
+}
+
 export function useImportTender() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (irn) => api.importDiscoveryTender(irn),
-    onSuccess: () => {
+    onSuccess: (_res, irn) => {
+      qc.invalidateQueries({ queryKey: ['listing', irn] });
       qc.invalidateQueries({ queryKey: qk.tenders });
     },
     onSettled: () => invalidateBilling(qc),

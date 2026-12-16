@@ -703,6 +703,12 @@ async def delete_tender(
     from app.models import ComplianceResult, GeneratedDocument, KnowledgeChunk, TenderDocument, TenderRequirement
     from sqlalchemy import delete
 
+    irn = (tender.summary_jsonb or {}).get("itr_irn")
+    if irn and "read" in (await credits_svc.unlocked_stages(db, user.tenant_id, [tender_id]))[tender_id]:
+        from app.services.ingestion import analysis_succeeded
+        if await analysis_succeeded(db, tender_id):  # the files were included in that paid read: they stay the tenant's
+            await credits_svc.keep_documents(db, user.tenant_id, irn, tender.title)
+
     # Delete related dependent child records first to satisfy foreign key constraints
     await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.tender_id == tender_id))
     await db.execute(delete(ComplianceResult).where(ComplianceResult.tender_id == tender_id))

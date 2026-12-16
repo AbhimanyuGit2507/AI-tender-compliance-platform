@@ -155,7 +155,7 @@ async def test_credits_endpoint_exposes_costs_and_daily_pass():
     assert res.status_code == 200
     body = res.json()
     assert body["available_credits"] == 42
-    assert body["costs"] == {"read": 15, "eligibility": 25, "bid_file": 60, "question": 1}
+    assert body["costs"] == {"read": 15, "eligibility": 25, "bid_file": 60, "question": 1, "documents": 10}
     assert body["daily_free_available"] is True
 
 

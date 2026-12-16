@@ -24,6 +24,7 @@ from app.models.models import (
     PaymentOrder,
     Job,
     SavedSearch,
+    FeedTender,
     Instrument,
     Notification,
 )
@@ -53,6 +54,7 @@ __all__ = [
     "PaymentOrder",
     "Job",
     "SavedSearch",
+    "FeedTender",
     "Instrument",
     "Notification",
 ]

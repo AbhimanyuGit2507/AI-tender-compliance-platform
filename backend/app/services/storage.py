@@ -36,7 +36,12 @@ class LocalStorageBackend:
     async def put(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
         dest = self.base / key
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
+        part = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:8]}.part")
+        try:  # readers must never see a half-written file
+            part.write_bytes(data)
+            os.replace(part, dest)
+        finally:
+            part.unlink(missing_ok=True)
         logger.info("storage_put_local", key=key, size=len(data))
         return key
 

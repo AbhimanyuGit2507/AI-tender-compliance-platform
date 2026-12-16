@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Search, Building2, MapPin, ExternalLink, ChevronDown, Check, X, FileSearch, BellPlus } from 'lucide-react';
 import { SavedSearches, SaveSearchDialog } from './find/SavedSearches';
-import { Badge, Button, CostNote, Countdown, EmptyState, ErrorState, Money, Notice, SkeletonList, VerdictStamp, useToast } from '../ui';
-import { useCredits, useDiscoveryFeed, useImportTender } from '../data/hooks';
+import { Badge, Button, Countdown, EmptyState, ErrorState, Money, Notice, SkeletonList, VerdictStamp } from '../ui';
+import { useDiscoveryFeed, useUnlockedTenders } from '../data/hooks';
 import { formatINRShort, titleCaseSlug } from '../lib/format';
-import { costState } from '../lib/costState';
 import { useTitle } from '../lib/useTitle';
 import './screens.css';
 
@@ -105,7 +104,7 @@ export default function Find() {
     <div className="page">
       <div className="page-head">
         <div>
-          <p>Open government tenders from CPPP, GeM and state portals. Browsing is free.</p>
+          <p>Open government tenders from CPPP, GeM and state portals. Browsing and reading a listing are free.</p>
         </div>
         <Button icon={BellPlus} onClick={() => setSaveOpen(true)}>Save search</Button>
       </div>
@@ -143,6 +142,7 @@ export default function Find() {
         </div>
 
         <SavedSearches current={filters} onApply={apply} />
+        <Downloaded />
         {saveOpen && <SaveSearchDialog filters={filters} onClose={() => setSaveOpen(false)} />}
 
         {first && first.profile_complete === false && (
@@ -188,6 +188,17 @@ export default function Find() {
   );
 }
 
+function Downloaded() {
+  const mine = useUnlockedTenders().data?.tenders || [];
+  if (!mine.length) return null;
+  return (
+    <details className="downloaded">
+      <summary>Tenders you downloaded ({mine.length})</summary>
+      <ul>{mine.map((t) => <li key={t.irn}><Link to={`/find/${encodeURIComponent(t.irn)}`}>{t.title}</Link></li>)}</ul>
+    </details>
+  );
+}
+
 function FilterSelect({ label, value, onChange, options }) {
   return (
     <select className="select" aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
@@ -198,26 +209,13 @@ function FilterSelect({ label, value, onChange, options }) {
 
 function FeedRow({ t }) {
   const [open, setOpen] = useState(false);
-  const navigate = useNavigate();
-  const credits = useCredits();
-  const imp = useImportTender();
-  const { toast } = useToast();
   const q = t.qualification || {};
-  const cost = costState('read', { costs: credits.data?.costs, dailyFree: credits.data?.dailyFreeAvailable });
-
-  const read = () =>
-    imp.mutate(t.external_id, {
-      onSuccess: (res) => {
-        toast(res.status === 'processing' ? 'Added. Reading the tender documents now.' : 'Already in your tenders.');
-        navigate(`/tenders/${res.tender_id}/overview`);
-      },
-      onError: (err) => err.status !== 402 && toast(err.message, 'error'),
-    });
+  const page = `/find/${encodeURIComponent(t.external_id)}`;
 
   return (
     <article className="t-row">
       <div>
-        <h3 className="t-title">{t.title}</h3>
+        <h3 className="t-title"><Link to={page}>{t.title}</Link></h3>
         <div className="t-meta">
           <Countdown at={t.closing_at} />
           {t.authority && <span><Building2 aria-hidden="true" />{t.authority}</span>}
@@ -245,10 +243,7 @@ function FeedRow({ t }) {
               <ExternalLink aria-hidden="true" />
             </a>
           )}
-          <span className="cta-stack">
-            <Button size="sm" variant="primary" cost={cost} costNote={false} loading={imp.isPending} onClick={read}>Read tender</Button>
-            <CostNote cost={cost} />
-          </span>
+          <Button as={Link} to={page} size="sm" variant="primary">View tender</Button>
         </div>
       </div>
       {open && <WhyPanel q={q} />}

@@ -9,6 +9,7 @@ import PublicLayout, { SUPPORT_EMAIL } from './PublicLayout';
 
 // Prices come from the server (/api/plans/credits `costs`); guests see the shared fallback in data/tender.js.
 const COSTS = [
+  { key: 'documents', what: 'Download a live tender’s documents', note: 'Every file of one tender. Viewing the listing is free. Counts toward reading it.' },
   { key: 'read', what: 'Read a tender', note: 'Summary, key dates, EMD and documents asked for, with page numbers. First read every day is free.' },
   { key: 'eligibility', what: 'Check eligibility', note: 'Every eligibility rule checked against your company papers.' },
   { key: 'bid_file', what: 'Make the bid file', note: 'Filled forms, cover letter and document checklist.' },

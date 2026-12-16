@@ -24,6 +24,7 @@ const USES = [
 
 const OPERATION_LABEL = {
   stage1_screening: 'Read a tender',
+  documents_unlock: 'Downloaded tender documents',
   stage2_eligibility: 'Checked eligibility',
   stage3_compile: 'Made bid file',
   rag_query: 'Asked a question',
@@ -161,7 +162,7 @@ function Packs({ plans, costs, payingId, onPay }) {
 }
 
 /* ── Credit ledger ───────────────────────────────────── */
-const STAGE_NAME = { read: 'Read', eligibility: 'Eligibility', bid_file: 'Bid file', question: 'Question' };
+const STAGE_NAME = { read: 'Read', eligibility: 'Eligibility', bid_file: 'Bid file', question: 'Question', documents: 'Documents' };
 const KIND = {
   charge: { label: 'Charge' },
   free: { label: 'Free', tone: 'pass' },

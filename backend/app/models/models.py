@@ -512,6 +512,16 @@ class GeneratedDocument(Base):
 # TABLE 14 — credit_ledger_and_ai_runs
 # ════════════════════════════════════════════════════════════════════
 
+class FeedTender(Base):
+    """One live tender as the provider returned it, shared by all tenants so each is billed once per TTL."""
+
+    __tablename__ = "feed_tenders"
+
+    irn: Mapped[str] = mapped_column(String(40), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+
 class CreditLedgerEntry(Base):
     __tablename__ = "credit_ledger_and_ai_runs"
 

@@ -246,9 +246,11 @@ class ITRClient:
     async def documents(self, irn: str) -> dict[str, Any]:
         return await self._request("GET", f"/tender/{irn}/documents", {"text": False})
 
-    async def download(self, document_id: int) -> dict[str, Any]:
+    async def download(self, document_id: int, tenant: str | None = None,
+                       tenant_cap: int | None = None) -> dict[str, Any]:
         """Returns {status: ready|waiting, download_url (the API's `url`), retry_after, ...}. Not cached: links are short-lived."""
-        data = await self._request("POST", f"/documents/{document_id}/download", cache=False)
+        data = await self._request("POST", f"/documents/{document_id}/download", cache=False,
+                                   tenant=tenant, tenant_cap=tenant_cap)
         # The live API names the signed link `url`; callers use `download_url`.
         if data.get("status") == "ready" and not data.get("download_url"):
             data["download_url"] = data.get("url")

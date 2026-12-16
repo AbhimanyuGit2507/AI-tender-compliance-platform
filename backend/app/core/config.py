@@ -159,6 +159,7 @@ class Settings(BaseSettings):
     itr_global_daily_calls: int = 600           # all tenants + digests; Rs 0.50 each, so Rs 300/day at most
     itr_min_wallet_inr: float = 5.0             # stop spending below this wallet balance
     itr_max_import_docs: int = 6
+    itr_detail_db_ttl_seconds: int = 43200      # tender detail cached in Postgres, shared by all tenants
 
     # ── Google OAuth2 SSO ─────────────────────────────────────────────
     google_client_id: str = ""

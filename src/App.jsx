@@ -16,6 +16,7 @@ const NotFound = lazy(() => import('./screens/public/NotFound'));
 
 const Today = lazy(() => import('./screens/Today'));
 const Find = lazy(() => import('./screens/Find'));
+const TenderListing = lazy(() => import('./screens/find/TenderListing'));
 const Tenders = lazy(() => import('./screens/Tenders'));
 const TenderPage = lazy(() => import('./screens/tender/TenderPage'));
 const Company = lazy(() => import('./screens/Company'));
@@ -141,6 +142,7 @@ export default function App() {
                   <Route element={<RequireAuth><AppShell /></RequireAuth>}>
                     <Route path="/today" element={<Boundary><Today /></Boundary>} />
                     <Route path="/find" element={<Boundary><Find /></Boundary>} />
+                    <Route path="/find/:irn" element={<Boundary><TenderListing /></Boundary>} />
                     <Route path="/tenders" element={<Boundary><Tenders /></Boundary>} />
                     <Route path="/tenders/:id" element={<Navigate to="overview" replace />} />
                     <Route path="/tenders/:id/:tab" element={<Boundary><TenderPage /></Boundary>} />

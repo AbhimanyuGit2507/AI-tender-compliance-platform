@@ -2,7 +2,10 @@
 BidBharo — Live Tender Discovery & Pre-Qualification Router
 GET  /api/discovery/feed          — Search live Indian tenders (India Tenders Register feed)
                                     with Company Vault pre-qualification on each result
-GET  /api/discovery/tender/{irn}  — Full tender detail (dates, documents, corrigenda)
+GET  /api/discovery/tender/{irn}  — Free tender page: detail, documents, what each next step costs
+POST /api/discovery/tender/{irn}/documents/{id}/download, .../zip
+                                  — Files; charged once per tender, only when a file is delivered
+GET  /api/discovery/unlocked      — Tenders whose documents the tenant has bought
 POST /api/discovery/{irn}/import  — Import a listed tender into the workspace and ingest its documents
 
 Pre-qualification on listings is an ESTIMATE: listings carry only value/EMD, so thresholds use
@@ -12,13 +15,19 @@ clause-level check runs after import, on the tender's own documents.
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 import uuid
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +40,7 @@ from app.services.procurement_math import Project, check_msme_exemption, check_s
 from app.services.storage import get_storage_backend, make_storage_key
 from app.services import credits as credits_svc
 from app.services import jobs as jobs_svc
+from app.services import tender_library
 from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
 
 logger = structlog.get_logger(__name__)
@@ -38,6 +48,10 @@ router = APIRouter(prefix="/api/discovery", tags=["discovery"])
 
 TURNOVER_NORM = 0.30  # CPWD Works Manual: avg annual turnover >= 30% of estimated cost
 IMPORT_DOC_KINDS = ("nit", "bid_document", "boq", "corrigendum", "spec")
+# Provider tender ids look like T49E7B53D7638. Anything else must never reach an upstream URL.
+IRN = Path(pattern=r"^[A-Za-z0-9_-]{1,40}$")
+MAX_ZIP_DOCS = 25
+MAX_ZIP_BYTES = 150 * 1024 * 1024
 DOC_KIND_TO_CATEGORY = {"nit": "nit", "bid_document": "tender", "boq": "boq",
                         "corrigendum": "corrigendum", "spec": "technical"}
 
@@ -274,24 +288,201 @@ async def get_discovery_feed(
     )
 
 
-@router.get("/tender/{irn}")
-async def get_discovery_tender(irn: str, db: AsyncSession = Depends(get_db),
-                               user: CurrentUser = Depends(get_registered_user)):
-    """Full listing detail: dates, documents (names/kinds only), corrigenda, flags."""
+async def _listed_tender(db: AsyncSession, user: CurrentUser, irn: str) -> tuple[ITRClient, dict[str, Any]]:
     feed = _require_feed()
     try:
-        t = await feed.tender(irn, tenant=str(user.tenant_id), tenant_cap=await _browse_cap(db, user.tenant_id))
+        t = await tender_library.get_tender(feed, irn, str(user.tenant_id), await _browse_cap(db, user.tenant_id))
     except TenderFeedError as exc:
         raise _feed_http_error(exc) from exc
+    return feed, t
+
+
+async def _workspace_tender(db: AsyncSession, tenant_id: uuid.UUID, irn: str) -> Tender | None:
+    return (await db.execute(
+        select(Tender).where(Tender.tenant_id == tenant_id, Tender.summary_jsonb["itr_irn"].astext == irn)
+    )).scalars().first()
+
+
+async def _documents_access(db: AsyncSession, tenant_id: uuid.UUID, irn: str) -> str:
+    """
+    open      bought, or included in a paid read that produced an analysis
+    analysing paid read still running: no download yet (it may fail and be refunded), and no second charge
+    locked    costs credits
+    """
+    if await credits_svc.documents_paid(db, tenant_id, irn):
+        return "open"
+    tender = await _workspace_tender(db, tenant_id, irn)
+    if tender is None or "read" not in (await credits_svc.unlocked_stages(db, tenant_id, [tender.id]))[tender.id]:
+        return "locked"
+    from app.services.ingestion import analysis_succeeded
+    if await analysis_succeeded(db, tender.id):
+        return "open"
+    return "locked" if tender.status == "error" else "analysing"
+
+
+def _analysing() -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "code": "analysing", "message": "We are reading this tender now. Downloads open when that finishes."})
+
+
+@router.get("/tender/{irn}")
+async def get_discovery_tender(irn: str = IRN, db: AsyncSession = Depends(get_db),
+                               user: CurrentUser = Depends(get_registered_user)):
+    """The free tender page: description, dates, document names, and what each next step would cost."""
+    _, t = await _listed_tender(db, user, irn)
     keep = ("irn", "title", "description", "ref_no", "buyer", "source", "category", "tender_type",
             "form_of_contract", "covers", "value_inr", "emd_inr", "fee_inr", "dates", "location",
-            "status", "flags", "documents", "corrigenda", "url", "last_changed")
-    return {k: t.get(k) for k in keep}
+            "status", "flags", "documents", "corrigenda", "url", "last_changed", "other_fields")
+    tender = await _workspace_tender(db, user.tenant_id, irn)
+    costs = credits_svc.PRODUCT_COSTS
+    read_cost = costs["read"]
+    if tender and "read" in (await credits_svc.unlocked_stages(db, user.tenant_id, [tender.id]))[tender.id]:
+        read_cost = 0
+    elif await credits_svc.daily_free_available(db, user.tenant_id):
+        read_cost = 0
+    else:
+        read_cost -= await credits_svc.read_discount(db, user.tenant_id, irn)
+    profile = await _load_vault_profile(db, user.tenant_id)
+    access = await _documents_access(db, user.tenant_id, irn)
+    return {
+        **{k: t.get(k) for k in keep},
+        "qualification": _prequalify(profile, t.get("value_inr"), t.get("emd_inr"), t.get("category")),
+        "documents_unlocked": access == "open",
+        "documents_analysing": access == "analysing",
+        "documents_cost": costs["documents"],
+        "read_cost": read_cost,
+        "tender_id": str(tender.id) if tender else None,
+    }
+
+
+@router.get("/unlocked")
+async def list_unlocked_documents(db: AsyncSession = Depends(get_db),
+                                  user: CurrentUser = Depends(get_registered_user)):
+    rows = await credits_svc.unlocked_documents(db, user.tenant_id)
+    return {"tenders": [{"irn": irn, "title": title, "unlocked_at": at.isoformat()} for irn, title, at in rows]}
+
+
+def _safe_name(doc: dict[str, Any]) -> str:
+    """Portal file names are untrusted: keep the last path part only."""
+    name = str(doc.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(c for c in name if c.isprintable()).strip().lstrip(".")
+    return name[-150:] or f"document_{doc.get('id')}"
+
+
+async def _before_fetch(db: AsyncSession, user: CurrentUser, irn: str) -> tuple[str, int]:
+    """Refuse before any billed provider call. Returns (access, the tenant's daily provider-call cap)."""
+    access = await _documents_access(db, user.tenant_id, irn)
+    if access == "analysing":
+        raise _analysing()
+    if access == "locked":
+        await credits_svc.require_documents_affordable(db, user.tenant_id, irn)
+    cap = await _browse_cap(db, user.tenant_id)
+    await db.commit()  # do not hold a database connection while the portal is slow
+    return access, cap
+
+
+async def _deliver(db: AsyncSession, user: CurrentUser, irn: str, title: str) -> None:
+    """A file is in hand: charge for this tender's documents unless they are already paid for."""
+    await credits_svc.lock_tenant(db, user.tenant_id)
+    access = await _documents_access(db, user.tenant_id, irn)
+    if access == "analysing":
+        raise _analysing()
+    if access == "locked":
+        await credits_svc.unlock_documents(db, user.tenant_id, user.user_id, irn, title)
+    await db.commit()
+
+
+def _still_fetching() -> JSONResponse:
+    return JSONResponse(status_code=202, content={
+        "status": "waiting", "retry_after": 10,
+        "message": "The file is being fetched from the tender portal. Try again in a few seconds."})
+
+
+@router.post("/tender/{irn}/documents/{doc_id}/download")
+async def download_tender_document(doc_id: int, irn: str = IRN, db: AsyncSession = Depends(get_db),
+                                   user: CurrentUser = Depends(get_registered_user)):
+    feed, t = await _listed_tender(db, user, irn)
+    doc = next((d for d in t.get("documents") or [] if d.get("id") == doc_id), None)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="This tender has no such document.")
+    _, cap = await _before_fetch(db, user, irn)
+    try:
+        content = await tender_library.fetch_document(
+            feed, irn, doc_id, tenant=str(user.tenant_id), tenant_cap=cap, size=doc.get("size_bytes"))
+    except (TenderFeedError, KeyError, ValueError) as exc:
+        if not isinstance(exc, TenderFeedError):
+            exc = TenderFeedError(502, "download_failed", "The document could not be downloaded. Try again shortly.")
+        if exc.status_code == 404:
+            raise HTTPException(status_code=404, detail="The tender portal has not released this file. "
+                                "Try again later or get it from the portal.") from exc
+        raise _feed_http_error(exc) from exc
+    if content is None:
+        return _still_fetching()
+    await _deliver(db, user, irn, t.get("title") or irn)
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(_safe_name(doc))}"})
+
+
+@router.post("/tender/{irn}/documents/zip")
+async def download_tender_documents(irn: str = IRN, partial: bool = False, db: AsyncSession = Depends(get_db),
+                                    user: CurrentUser = Depends(get_registered_user)):
+    """
+    Every document of the tender in one zip. Files that cannot be fetched are named in MISSING.txt, and an
+    unpaid set with missing files is charged only when the caller repeats with partial=true.
+    """
+    feed, t = await _listed_tender(db, user, irn)
+    docs = [d for d in t.get("documents") or [] if d.get("id") is not None][:MAX_ZIP_DOCS]
+    if not docs:
+        raise HTTPException(status_code=404, detail="This tender has no documents to download.")
+    access, cap = await _before_fetch(db, user, irn)
+
+    fd, path = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    delivered, total, missing, names, waiting = 0, 0, [], set(), False
+    try:
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+            for d in docs:
+                name = _safe_name(d)
+                if name in names:
+                    name = f"{d['id']}_{name}"
+                names.add(name)
+                try:
+                    content = await tender_library.fetch_document(
+                        feed, irn, d["id"], tenant=str(user.tenant_id), tenant_cap=cap, size=d.get("size_bytes"))
+                except (TenderFeedError, KeyError, ValueError) as exc:
+                    logger.warning("discovery_zip_doc_failed", irn=irn, doc=d.get("id"), error=str(exc))
+                    content = None
+                else:
+                    waiting = waiting or content is None
+                if content is None or total + len(content) > MAX_ZIP_BYTES:
+                    missing.append(name)
+                    continue
+                z.writestr(name, content)
+                total += len(content)
+                delivered += 1
+            if delivered and missing:
+                z.writestr("MISSING.txt", "Could not be added. Download these one by one:\n" + "\n".join(missing))
+        if not delivered:
+            os.unlink(path)
+            if waiting:
+                return _still_fetching()
+            raise HTTPException(status_code=502, detail="No document could be downloaded. You were not charged.")
+        if missing and access == "locked" and not partial:
+            raise HTTPException(status_code=409, detail={
+                "code": "partial_documents", "available": delivered, "total": len(docs), "missing": missing,
+                "message": f"The tender portal has released only {delivered} of {len(docs)} files."})
+        await _deliver(db, user, irn, t.get("title") or irn)
+    except BaseException:
+        if os.path.exists(path):
+            os.unlink(path)
+        raise
+    return FileResponse(path, media_type="application/zip", filename=f"{irn}-documents.zip",
+                        background=BackgroundTask(os.unlink, path))
 
 
 @router.post("/{irn}/import", status_code=202)
 async def import_discovery_tender(
-    irn: str,
+    irn: str = IRN,
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_registered_user),
 ):
@@ -299,23 +490,15 @@ async def import_discovery_tender(
     Create a workspace tender from a live listing, then download its NIT / bid document / BOQ /
     corrigenda in the background and run the normal ingestion pipeline on each.
     """
-    feed = _require_feed()
+    _require_feed()
 
-    existing = (await db.execute(
-        select(Tender).where(
-            Tender.tenant_id == user.tenant_id,
-            Tender.summary_jsonb["itr_irn"].astext == irn,
-        )
-    )).scalars().first()
+    existing = await _workspace_tender(db, user.tenant_id, irn)
     if existing:
         return {"tender_id": str(existing.id), "title": existing.title, "status": existing.status,
                 "message": "Tender already in your workspace.", "redirect_url": f"/tenders/{existing.id}/overview"}
 
-    await credits_svc.require_import_allowance(db, user.tenant_id)
-    try:
-        t = await feed.tender(irn, tenant=str(user.tenant_id), tenant_cap=await _browse_cap(db, user.tenant_id))
-    except TenderFeedError as exc:
-        raise _feed_http_error(exc) from exc
+    await credits_svc.require_import_allowance(db, user.tenant_id, irn)
+    _, t = await _listed_tender(db, user, irn)
 
     dates = t.get("dates") or {}
     buyer_chain = (t.get("buyer") or {}).get("chain") or []
@@ -345,7 +528,7 @@ async def import_discovery_tender(
     )
     db.add(tender)
     await db.flush()
-    await credits_svc.reserve_trial_import(db, user.tenant_id, tender.id)
+    await credits_svc.reserve_trial_import(db, user.tenant_id, tender.id, irn)
     # Server-side metering: importing = reading the tender ("read" stage, daily free pass applies).
     # Raises 402 (and rolls back the tender) when credits are short.
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "read", tender.id)
@@ -411,19 +594,14 @@ async def import_documents_job(payload: dict[str, Any]) -> None:
             if await db.get(TenderDocument, doc_id) is not None:
                 queued += 1
                 continue
-        try:
-            dl = await feed.download(int(d["id"]))
-            for _ in range(3):  # ITR returns 202 "waiting" while it fetches from the portal
-                if dl.get("status") == "ready":
-                    break
-                await asyncio.sleep(min(int(dl.get("retry_after") or 5), 20))
-                dl = await feed.download(int(d["id"]))
-            if dl.get("status") != "ready":
-                logger.warning("discovery_doc_not_ready", tender_id=str(tender_id), doc=name)
-                continue
-            content = await feed.fetch_file(dl["download_url"])
+        try:  # reuses the file when the user already downloaded it
+            content = await tender_library.fetch_document(
+                feed, payload.get("irn") or str(tender_id), int(d["id"]), size=d.get("size_bytes"))
         except (TenderFeedError, KeyError, ValueError) as exc:
             logger.warning("discovery_doc_download_failed", tender_id=str(tender_id), doc=name, error=str(exc))
+            continue
+        if content is None:
+            logger.warning("discovery_doc_not_ready", tender_id=str(tender_id), doc=name)
             continue
 
         category = DOC_KIND_TO_CATEGORY.get(d.get("kind"), "tender")

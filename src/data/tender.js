@@ -11,7 +11,7 @@ export const BID_STAGES = [
 ];
 export const STAGE_LABEL = Object.fromEntries(BID_STAGES.map((s) => [s.id, s.label]));
 
-export const DEFAULT_COSTS = { read: 15, eligibility: 25, bid_file: 60, question: 1 };
+export const DEFAULT_COSTS = { read: 15, eligibility: 25, bid_file: 60, question: 1, documents: 10 };
 
 /** Normalise a tender from GET /api/tenders or /api/tenders/{id}. Never invents values. */
 export function toTender(t) {

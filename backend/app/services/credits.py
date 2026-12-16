@@ -13,6 +13,7 @@ Ledger idempotency keys (unique column):
   refund:{ledger_id}                the refund row itself (guarantees a single refund per debit)
   signup-bonus:{tenant}             the one signup bonus, granted after email verification
   adm:{tenant}:{client_key}         one admin adjustment (client-supplied key; a replay returns the original)
+  docs:{tenant}:{irn}               one-time unlock of a live tender's documents (10 credits)
   itr-trial:{tenant}:{n}            one of the lifetime free ITR imports of a tenant that never bought credits
   itr-trial-returned:{ledger_id}    a free import given back after a failed read (limited, frees slot n)
 """
@@ -39,6 +40,7 @@ STAGE_CREDIT_COSTS: dict[str, int] = {
     "rag_query": 1,
     "audit_review": 5,
     "boq_export": 5,
+    "documents_unlock": 10,  # download a live tender's files; counts toward its read
 }
 ONE_TIME_TENDER_STAGES = {"stage1_screening", "stage2_eligibility", "stage3_compile"}
 
@@ -48,6 +50,7 @@ PRODUCT_STAGES: dict[str, str] = {
     "eligibility": "stage2_eligibility",
     "bid_file": "stage3_compile",
     "question": "rag_query",
+    "documents": "documents_unlock",
 }
 STAGE_TO_PRODUCT = {v: k for k, v in PRODUCT_STAGES.items()}
 PRODUCT_COSTS = {name: STAGE_CREDIT_COSTS[stage] for name, stage in PRODUCT_STAGES.items()}
@@ -111,6 +114,14 @@ async def _already_paid(db: AsyncSession, tenant_id, tender_id, stage: str) -> b
     return False
 
 
+async def lock_tenant(db: AsyncSession, tenant_id) -> None:
+    """
+    Serialise this tenant's price decisions until commit, so a read and a document unlock cannot both see
+    the other as unpaid. Take it before inserting ledger rows. NO KEY UPDATE: ledger FK checks still pass.
+    """
+    await db.execute(select(Tenant.id).where(Tenant.id == tenant_id).with_for_update(key_share=True))
+
+
 async def daily_free_available(db: AsyncSession, tenant_id) -> bool:
     return await _ledger_by_key(db, _daily_key(tenant_id)) is None
 
@@ -149,10 +160,17 @@ async def charge(
     if one_time and await _already_paid(db, tenant_id, tender_id, stage):
         return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
 
-    daily_key = None
+    daily_key, discounted_irn = None, None
+    if stage == "stage1_screening" and tender_id is not None:
+        await lock_tenant(db, tenant_id)
     if stage == "stage1_screening" and use_daily_pass and await daily_free_available(db, tenant_id):
         daily_key = _daily_key(tenant_id)
         cost = 0
+    elif stage == "stage1_screening" and tender_id is not None:
+        irn = await _tender_irn(db, tenant_id, tender_id)
+        discount = await read_discount(db, tenant_id, irn) if irn else 0
+        if discount:
+            cost, discounted_irn = cost - discount, irn
 
     try:
         async with db.begin_nested():
@@ -178,7 +196,7 @@ async def charge(
                 ))
             entry = CreditLedgerEntry(
                 id=uuid.uuid4(), tenant_id=tenant_id, tender_id=tender_id, operation_type=stage,
-                credits_delta=-cost, idempotency_key=idem_key,
+                credits_delta=-cost, idempotency_key=idem_key, model_id=discounted_irn,
             )
             db.add(entry)
             await db.flush()
@@ -471,23 +489,43 @@ async def _return_trial_import(db: AsyncSession, tenant_id, tender_id) -> None:
     if sum(r.idempotency_key.startswith("itr-trial-returned:") for r in rows) >= ITR_TRIAL_IMPORTS:
         return
     for r in rows:
+        if r.model_id and await documents_paid(db, tenant_id, r.model_id):
+            continue  # the files were delivered: that slot was used
         if r.tender_id == tender_id and r.idempotency_key.startswith("itr-trial:"):
             r.idempotency_key = f"itr-trial-returned:{r.id}"
 
 
-async def require_import_allowance(db: AsyncSession, tenant_id) -> None:
+async def _trial_slots_for(db: AsyncSession, tenant_id, irn: str) -> list[CreditLedgerEntry]:
+    return (await db.execute(select(CreditLedgerEntry).where(
+        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.model_id == irn,
+        CreditLedgerEntry.idempotency_key.like(f"itr-trial:{tenant_id}:%")))).scalars().all()
+
+
+async def require_import_allowance(db: AsyncSession, tenant_id, irn: str | None = None) -> None:
     """Cheap pre-check, run before any billed ITR call. reserve_trial_import() is the race-safe gate."""
     if await has_purchased(db, tenant_id):
+        return
+    if irn and (await documents_paid(db, tenant_id, irn) or await _trial_slots_for(db, tenant_id, irn)):
         return
     if len(await _trial_slots_taken(db, tenant_id)) >= ITR_TRIAL_IMPORTS:
         raise import_trial_used()
 
 
-async def reserve_trial_import(db: AsyncSession, tenant_id, tender_id) -> None:
-    """Record one free ITR import for an unpaid tenant (no-op for paid ones). Does NOT commit."""
+async def reserve_trial_import(db: AsyncSession, tenant_id, tender_id, irn: str | None = None) -> None:
+    """
+    Record one free ITR tender for an unpaid tenant (no-op for paid ones). Downloading a tender and then
+    analysing it is one slot; so is a download after an analysis. Does NOT commit.
+    """
     if await has_purchased(db, tenant_id):
         return
+    await lock_tenant(db, tenant_id)
     for _ in range(ITR_TRIAL_IMPORTS + 1):
+        for slot in (await _trial_slots_for(db, tenant_id, irn)) if irn else []:  # again after a lost race
+            if tender_id is None:
+                return
+            if slot.tender_id is None:
+                slot.tender_id = tender_id
+                return
         taken = await _trial_slots_taken(db, tenant_id)
         key = next((k for n in range(1, ITR_TRIAL_IMPORTS + 1)
                     if (k := f"itr-trial:{tenant_id}:{n}") not in taken), None)
@@ -496,12 +534,100 @@ async def reserve_trial_import(db: AsyncSession, tenant_id, tender_id) -> None:
         try:
             async with db.begin_nested():
                 db.add(CreditLedgerEntry(tenant_id=tenant_id, tender_id=tender_id, operation_type=ITR_TRIAL_OP,
-                                         credits_delta=0, idempotency_key=key))
+                                         credits_delta=0, idempotency_key=key, model_id=irn))
                 await db.flush()
             return
         except IntegrityError:
             continue  # a concurrent import took this slot; look again
     raise import_trial_used()
+
+
+# ── Documents of a live tender: paid once per tender, counted toward its read ──
+
+def _documents_key(tenant_id, irn: str) -> str:
+    return f"docs:{tenant_id}:{irn}"
+
+
+async def documents_paid(db: AsyncSession, tenant_id, irn: str) -> bool:
+    return await _ledger_by_key(db, _documents_key(tenant_id, irn)) is not None
+
+
+async def _tender_irn(db: AsyncSession, tenant_id, tender_id) -> str | None:
+    from app.models import Tender
+
+    return (await db.execute(select(Tender.summary_jsonb["itr_irn"].astext).where(
+        Tender.id == tender_id, Tender.tenant_id == tenant_id))).scalar_one_or_none()
+
+
+async def read_discount(db: AsyncSession, tenant_id, irn: str) -> int:
+    """
+    Credits already spent on this tender's files, taken off one read. Once only: while a discounted read
+    stands (it is not refunded), deleting the tender and analysing it again costs the full price.
+    """
+    entry = await _ledger_by_key(db, _documents_key(tenant_id, irn))
+    if entry is None or entry.credits_delta >= 0:
+        return 0
+    used = (await db.execute(select(CreditLedgerEntry.id).where(
+        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.model_id == irn,
+        CreditLedgerEntry.operation_type == "stage1_screening",
+        CreditLedgerEntry.idempotency_key.like("debit:%")).limit(1))).first()
+    return 0 if used else -int(entry.credits_delta)
+
+
+async def keep_documents(db: AsyncSession, tenant_id, irn: str, title: str) -> None:
+    """A paid, analysed tender is being deleted: its files stay the tenant's. Does NOT commit."""
+    if not await documents_paid(db, tenant_id, irn):
+        db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type="documents_unlock", credits_delta=0,
+                                 idempotency_key=_documents_key(tenant_id, irn), reason=title[:250], model_id=irn))
+        await db.flush()
+
+
+async def require_documents_affordable(db: AsyncSession, tenant_id, irn: str) -> None:
+    """Run before any billed ITR download: the trial limit, then the balance."""
+    await require_import_allowance(db, tenant_id, irn)
+    cost = STAGE_CREDIT_COSTS["documents_unlock"]
+    available = await _balance(db, tenant_id)
+    if available < cost:
+        raise insufficient("documents_unlock", cost, available)
+
+
+async def unlock_documents(db: AsyncSession, tenant_id, user_id, irn: str, title: str) -> ChargeResult:
+    """Charge for a tender's documents once. Call only when a file is about to be delivered. Does NOT commit."""
+    stage = "documents_unlock"
+    cost = STAGE_CREDIT_COSTS[stage]
+    if await documents_paid(db, tenant_id, irn):
+        return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
+    await reserve_trial_import(db, tenant_id, None, irn)
+    try:
+        async with db.begin_nested():
+            row = (await db.execute(
+                text("UPDATE tenants SET credit_balance = credit_balance - :cost "
+                     "WHERE id = :id AND credit_balance >= :cost RETURNING credit_balance"),
+                {"cost": cost, "id": tenant_id},
+            )).first()
+            if row is None:
+                raise insufficient(stage, cost, await _balance(db, tenant_id))
+            db.add(CreditLedgerEntry(
+                tenant_id=tenant_id, operation_type=stage, credits_delta=-cost,
+                idempotency_key=_documents_key(tenant_id, irn), reason=title[:250], model_id=irn,
+            ))
+            await db.flush()
+    except IntegrityError:
+        if await documents_paid(db, tenant_id, irn):
+            return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
+        raise
+    logger.info("credits_charged", tenant_id=str(tenant_id), stage=stage, cost=cost, irn=irn, user_id=str(user_id))
+    return ChargeResult(stage, cost, int(row[0]))
+
+
+async def unlocked_documents(db: AsyncSession, tenant_id) -> list[tuple[str, str, datetime]]:
+    """(irn, title, unlocked_at) of every tender whose documents the tenant bought, newest first."""
+    rows = (await db.execute(
+        select(CreditLedgerEntry.model_id, CreditLedgerEntry.reason, CreditLedgerEntry.created_at)
+        .where(CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.operation_type == "documents_unlock")
+        .order_by(CreditLedgerEntry.created_at.desc()).limit(50)
+    )).all()
+    return [(irn, title or irn, at) for irn, title, at in rows]
 
 
 # ── Credit ledger (history shown to the customer) ──
