@@ -122,6 +122,25 @@ async def test_refunded_import_returns_the_trial_slot(monkeypatch, _no_leftover_
     assert (await _import(headers, [irns[3]]))[0].status_code == 202
 
 
+@pytest.mark.asyncio
+async def test_failed_imports_return_a_slot_only_three_times(monkeypatch, _no_leftover_jobs):
+    """Every failed import was still billed by ITR, so returning slots forever would be an open tap."""
+    feed = _import_feed([])
+    monkeypatch.setattr(discovery, "get_tender_feed", lambda: feed)
+    headers, tenant_id, _ = await _rich_user()
+
+    statuses = []
+    for _ in range(8):
+        res = (await _import(headers, [f"T{uuid.uuid4().hex[:10]}"]))[0]
+        statuses.append(res.status_code)
+        if res.status_code == 202:
+            async with db_session() as db:
+                await credits_svc.refund(db, tenant_id, uuid.UUID(res.json()["tender_id"]), "read", "ingestion_error")
+                await db.commit()
+
+    assert statuses == [202] * 6 + [402] * 2
+
+
 # ── Morning digest ──────────────────────────────────────────────────
 
 @pytest.mark.asyncio

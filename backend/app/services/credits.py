@@ -14,6 +14,7 @@ Ledger idempotency keys (unique column):
   signup-bonus:{tenant}             the one signup bonus, granted after email verification
   adm:{tenant}:{client_key}         one admin adjustment (client-supplied key; a replay returns the original)
   itr-trial:{tenant}:{n}            one of the lifetime free ITR imports of a tenant that never bought credits
+  itr-trial-returned:{ledger_id}    a free import given back after a failed read (limited, frees slot n)
 """
 from __future__ import annotations
 
@@ -238,12 +239,7 @@ async def refund(
                     CreditLedgerEntry.operation_type == "daily_free_screening",
                 ))
             if stage == "stage1_screening" and debit.tender_id is not None:
-                # A failed import does not use up one of the free ITR imports.
-                await db.execute(delete(CreditLedgerEntry).where(
-                    CreditLedgerEntry.tenant_id == tenant_id,
-                    CreditLedgerEntry.tender_id == debit.tender_id,
-                    CreditLedgerEntry.operation_type == ITR_TRIAL_OP,
-                ))
+                await _return_trial_import(db, tenant_id, debit.tender_id)
             await db.flush()
     except IntegrityError:
         return 0  # already refunded concurrently
@@ -463,8 +459,20 @@ def import_trial_used() -> HTTPException:
 
 async def _trial_slots_taken(db: AsyncSession, tenant_id) -> set[str]:
     res = await db.execute(select(CreditLedgerEntry.idempotency_key).where(
-        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.operation_type == ITR_TRIAL_OP))
+        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.idempotency_key.like(f"itr-trial:{tenant_id}:%")))
     return set(res.scalars().all())
+
+
+async def _return_trial_import(db: AsyncSession, tenant_id, tender_id) -> None:
+    """A failed import gives its free slot back, at most ITR_TRIAL_IMPORTS times ever: ITR billed it anyway."""
+    rows = (await db.execute(select(CreditLedgerEntry).where(
+        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.operation_type == ITR_TRIAL_OP
+    ).with_for_update())).scalars().all()
+    if sum(r.idempotency_key.startswith("itr-trial-returned:") for r in rows) >= ITR_TRIAL_IMPORTS:
+        return
+    for r in rows:
+        if r.tender_id == tender_id and r.idempotency_key.startswith("itr-trial:"):
+            r.idempotency_key = f"itr-trial-returned:{r.id}"
 
 
 async def require_import_allowance(db: AsyncSession, tenant_id) -> None:

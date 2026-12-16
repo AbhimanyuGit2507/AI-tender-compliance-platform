@@ -14,7 +14,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-15.
 | A failed stage is never charged. Credits come back automatically | Trust is the main barrier for first-time buyers. |
 | Listing saved searches never calls the tender feed; the "N new" badge is what the last morning digest found | A badge must not cost a billed call on every page load. Opening a search runs Find, under the daily cap. |
 | Discovery pre-qualification stays free, labelled as an estimate | It is the hook that turns browsing into a paid read. |
-| A tenant that has never bought credits gets 3 lifetime imports from live tenders, then 402 `import_trial_used`. Self-uploaded PDFs keep the daily free read | An import costs real money (about Rs 6); an upload does not. A failed, refunded import does not count. |
+| A tenant that has never bought credits gets 3 lifetime imports from live tenders, then 402 `import_trial_used`. Self-uploaded PDFs keep the daily free read | An import costs real money (about Rs 6); an upload does not. A failed, refunded import gives its slot back, at most 3 times ever (6 billed imports at most). |
 | The morning saved-search digest runs only for tenants with a completed credit purchase (signup bonus and admin grants do not count) | Each saved search is a billed tender-feed call every day (about Rs 18 a month). Saving and browsing searches stays free. |
 | Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |
 
