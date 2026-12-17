@@ -300,6 +300,10 @@ async def load_external_pages(storage, storage_key: str) -> list[str] | None:
     except Exception:
         return None
 
+def checkpoint_key(sha256: str) -> str:
+    return f"ingest-checkpoint/{sha256}.json"
+
+
 class IngestionEngine:
     """
     Called by Celery worker-fast after upload. Fully async except PyMuPDF
@@ -417,12 +421,17 @@ class IngestionEngine:
                 }
         else:
             cache_used = False
+            # A retry after a transient failure resumes from the page text saved after extraction and OCR.
+            page_irs = await self._load_checkpoint(file_sha256)
+            resumed = page_irs is not None
             # ── Step 2: PyMuPDF extraction ───────────────────────────
             _report("PyMuPDF text & page geometry extraction", 30)
             ext = Path(filename).suffix.lower()
             fmt = sniff_format(file_content, filename)
             zip_kind = self._zip_kind(file_content) if fmt == "zip" else None
-            if fmt == "pdf":
+            if resumed:
+                logger.info("ingest_resumed_from_checkpoint", doc_id=str(doc_id), pages=len(page_irs))
+            elif fmt == "pdf":
                 page_irs = await asyncio.to_thread(self._extract_pdf, file_content)
                 page_irs = apply_external_pages(page_irs, external_pages)
             elif zip_kind == "docx":
@@ -516,10 +525,12 @@ class IngestionEngine:
             scanned_pages = identify_scanned_pages(all_scores)
 
             # ── Step 4: Tier 2 OCR for scanned pages ─────────────────
-            if scanned_pages:
+            if scanned_pages and not resumed:
                 page_irs = await self._ocr_scanned_pages(
                     page_irs, scanned_pages, file_content
                 )
+            if not resumed:
+                await self._save_checkpoint(file_sha256, page_irs)
 
             # ── Step 5: Tier 1 LLM extraction (top pages only) ───────
             if doc_category in ("nit", "technical", "financial", "tender"):
@@ -590,6 +601,7 @@ class IngestionEngine:
 
         elapsed = int((time.monotonic() - t_start) * 1000)
         await self._update_doc_status(doc_id, "done")
+        await self._drop_checkpoint(file_sha256)
 
         _report("Analysis ready & readiness score calculation", 100, {
             "chunks": chunk_count,
@@ -608,6 +620,29 @@ class IngestionEngine:
             "requirements": req_count,
             "elapsed_ms": elapsed,
         }
+
+    async def _save_checkpoint(self, sha256: str, page_irs: list[PageIR]) -> None:
+        try:
+            from app.services.storage import get_storage_backend
+            await get_storage_backend().put(checkpoint_key(sha256), json.dumps([vars(p) for p in page_irs]).encode(),
+                                            "application/json")
+        except Exception as exc:  # a checkpoint is an optimisation, never a failure
+            logger.warning("ingest_checkpoint_save_failed", error=str(exc)[:200])
+
+    async def _load_checkpoint(self, sha256: str) -> list[PageIR] | None:
+        try:
+            from app.services.storage import get_storage_backend
+            raw = await get_storage_backend().get(checkpoint_key(sha256))
+            return [PageIR(**p) for p in json.loads(raw)]
+        except Exception:
+            return None
+
+    async def _drop_checkpoint(self, sha256: str) -> None:
+        try:
+            from app.services.storage import get_storage_backend
+            await get_storage_backend().delete(checkpoint_key(sha256))
+        except Exception:
+            pass
 
     def _extract_pdf(self, content: bytes) -> list[PageIR]:
         try:

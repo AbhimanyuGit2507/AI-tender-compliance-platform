@@ -341,6 +341,10 @@ class JobWorker:
                     pass
                 _wake.clear()
 
+    @staticmethod
+    def _ingest_running() -> bool:
+        return any(g.locked() for (_, kind), g in _gates.items() if kind == KIND_INGEST_DOCUMENT)
+
     async def _maintenance(self) -> None:
         from app.services import scheduler
         while not self._stopping:
@@ -349,6 +353,12 @@ class JobWorker:
                 await recover_stale_jobs()
             except Exception as exc:
                 logger.warning("job_recovery_failed", error=str(exc)[:300])
+            try:
+                from app.services.embeddings import get_embedding_service
+                if not self._ingest_running():
+                    get_embedding_service().release_if_idle(300)
+            except Exception as exc:
+                logger.warning("embedding_release_failed", error=str(exc)[:200])
             try:
                 await scheduler.tick()  # daily digest / reminders (dated dedupe keys: once per day)
             except Exception as exc:

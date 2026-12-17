@@ -6,6 +6,7 @@ Falls back to Gemini/OpenAI if configured.
 from __future__ import annotations
 
 import os
+import time
 
 import asyncio
 from typing import List
@@ -26,6 +27,7 @@ class EmbeddingService:
     def __init__(self):
         self._settings = get_settings()
         self._fastembed_model = None  # lazy-loaded
+        self._last_used = time.monotonic()
 
     def _load_fastembed(self):
         if self._fastembed_model is None:
@@ -62,8 +64,19 @@ class EmbeddingService:
 
     def _embed_fastembed(self, texts: list[str]) -> list[list[float]]:
         model = self._load_fastembed()
+        self._last_used = time.monotonic()
         embeddings = list(model.embed(texts, batch_size=8))
+        self._last_used = time.monotonic()
         return [e.tolist() for e in embeddings]
+
+    def release_if_idle(self, idle_seconds: float = 300) -> bool:
+        """Drop the local model after `idle_seconds` unused (frees ~180 MB of the 512 MB); it reloads on next use."""
+        if self._fastembed_model is None or time.monotonic() - self._last_used < idle_seconds:
+            return False
+        self._fastembed_model = None
+        from app.services import memory
+        logger.info("fastembed_released", rss_mb=round(memory.release()))
+        return True
 
     async def _embed_gemini(self, texts: list[str]) -> list[list[float]]:
         import google.generativeai as genai

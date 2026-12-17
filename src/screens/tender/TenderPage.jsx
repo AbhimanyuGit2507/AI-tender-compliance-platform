@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, MoreHorizontal, Trash2, ExternalLink } from 'lucide-react';
 import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, useToast } from '../../ui';
@@ -170,14 +170,27 @@ function Header({ t, tab, showTabs }) {
 
 const PROC_STEPS = ['Uploaded', 'Reading pages', 'Finding requirements', 'Ready'];
 
+// What the user is told as a read takes longer: slow reads are usually a restart on our side, which self-heals.
+export function waitNote(seconds) {
+  if (seconds < 180) return 'Most tenders take 1–3 minutes. You can leave this page. We keep working.';
+  if (seconds < 480) return 'Taking longer than usual. If our server restarted, the read is picked up again within a couple of minutes.';
+  return 'Still working. If it cannot finish, the read stops by itself and your credits or free read come back.';
+}
+
 function Processing({ t }) {
   const s = t.summary;
   const p = (s.progress_stage || s.stage || '').toLowerCase();
   const idx = /require|extract|llm|analy/.test(p) ? 2 : 1;
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 10000);
+    return () => clearInterval(timer);
+  }, []);
   return (
     <div className="panel panel-pad processing" aria-live="polite">
       <h2>Reading this tender</h2>
-      <p className="muted">Most tenders take 1–3 minutes. You can leave this page. We keep working.</p>
+      <p className="muted">{waitNote(seconds)}</p>
       <div className="mt-5">
         <Steps steps={PROC_STEPS.map((label, i) => ({ label, state: i < idx ? 'done' : i === idx ? 'active' : undefined }))} />
       </div>
