@@ -61,8 +61,13 @@ class LocalStorageBackend:
 class DatabaseStorageBackend:
     """Files as rows in Postgres: they survive restarts and deploys of the (disk-less) API container."""
 
+    MAX_BYTES = 60 * 1024 * 1024  # the container has 512 MB: refuse what could not be handled anyway
+
     async def put(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
         from sqlalchemy.dialects.postgresql import insert
+
+        if len(data) > self.MAX_BYTES:
+            raise ValueError(f"file too large to store ({len(data)} bytes)")
 
         from app.core.database import get_session_factory
         from app.models import StoredFile
@@ -89,7 +94,7 @@ class DatabaseStorageBackend:
             data = (await db.execute(select(StoredFile.data).where(StoredFile.key == key))).scalar_one_or_none()
         if data is None:
             raise FileNotFoundError(key)
-        return bytes(data)
+        return data if isinstance(data, bytes) else bytes(data)
 
     async def presigned_url(self, key: str, expires_seconds: int = 3600) -> str:
         return f"/storage/{key}"

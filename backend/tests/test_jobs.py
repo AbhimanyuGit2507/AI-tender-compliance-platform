@@ -185,3 +185,26 @@ async def test_worker_loop_recovers_on_startup_and_runs_jobs():
     async with db_session() as db:
         await db.execute(text("DELETE FROM jobs WHERE id IN (:a, :b)"), {"a": crashed, "b": fresh})
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_stale_run_cannot_overwrite_the_job_another_worker_now_owns():
+    jid = await _enqueue("test_slow", {"tender_id": str(uuid.uuid4())})
+    gate = asyncio.Event()
+
+    async def slow(payload, ctx):
+        await gate.wait()
+
+    jobs_svc._handlers["test_slow"] = jobs_svc._Handler(slow)
+    first = asyncio.create_task(jobs_svc.run_one("worker-a"))
+    await asyncio.sleep(0.2)
+    async with db_session() as db:  # recovery re-queued it and worker-b took it
+        await db.execute(text("UPDATE jobs SET locked_by='worker-b', attempts=2 WHERE id=:i"), {"i": jid})
+        await db.commit()
+    gate.set()
+    await first
+    job = await _job(jid)
+    assert job.status == "running" and job.locked_by == "worker-b"  # worker-a's "done" was ignored
+    async with db_session() as db:
+        await db.execute(text("DELETE FROM jobs WHERE id=:i"), {"i": jid})
+        await db.commit()

@@ -64,3 +64,9 @@ P2 (sessions and visibility)
 8. Log request time, LLM call time and per-stage time for each ingestion, so the next report has numbers.
 9. Silence the `localhost:6379` Redis attempts when no Redis is configured (one warning per request today).
 10. Still open from before: the Render free Postgres expires 2026-12-19 05:59 UTC.
+
+## Status, 2026-12-17
+
+Done and deployed: Postgres file storage (`stored_files`, migration 0008), one ingestion at a time, 90 s job recovery, browser retry with a "waking up" notice, header and requirements LLM calls together, OCR four pages at a time, a one-minute skip for a failing LLM provider (timeouts 120 s to 60 s), sliding sessions (7-day token, renewed past half life, 30-day absolute limit, `token_expired` / `token_invalid` / `session_revoked` reasons logged), request timing log (`http_request`), per-stage ingestion timing (`ingest_stage_ms`), memory log (`ingest_memory`), `/api/admin/ops`, auth rate limit that still works without Redis, user jobs ahead of scheduled ones, jittered retries.
+
+Not done: ingestion checkpoint after text extraction, embeddings off the instance (Gemini key returned 403), the 20-NIT golden set (needs real documents and LLM calls), billing crash-kill tests, real step and time left in the UI, Render alert on `server_failed` (your account), paid Postgres (your decision, before 2026-12-19 05:59 UTC).

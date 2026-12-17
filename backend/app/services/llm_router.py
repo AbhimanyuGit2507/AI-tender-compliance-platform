@@ -80,6 +80,19 @@ class LLMResponse:
         return self.content
 
 
+# A provider that just failed hard (timeout, connection error, 5xx, 401/403) is skipped for a minute, so each
+# call does not pay its timeout again before falling back. 429 (rate limit) and 400/404 (model rejected) are not "down".
+COOLDOWN_SECONDS = 60.0
+_cooldowns: dict[str, float] = {}
+
+
+def _is_down(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return code >= 500 or code in (401, 403)
+    return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
+
+
 class LLMRouter:
     """
     Single entry point for all LLM calls with multi-provider circuit breaking.
@@ -107,7 +120,7 @@ class LLMRouter:
             self._groq_client = httpx.AsyncClient(
                 base_url=self._settings.groq_base_url,
                 headers={"Authorization": f"Bearer {self._settings.groq_api_key}"},
-                timeout=120.0,
+                timeout=60.0,
             )
         return self._groq_client
 
@@ -122,7 +135,7 @@ class LLMRouter:
                     "HTTP-Referer": "https://bidkaro.com",
                     "X-Title": "BidKaro Procurement AI",
                 },
-                timeout=120.0,
+                timeout=60.0,
             )
         return self._openrouter_client
 
@@ -668,6 +681,9 @@ class LLMRouter:
         if response_format:
             payload["response_format"] = response_format
 
+        until = _cooldowns.get(provider_name, 0.0)
+        if until > time.monotonic():
+            raise RuntimeError(f"{provider_name} skipped: it failed a moment ago")
         t0 = time.monotonic()
         max_attempts = 5
         resp = None
@@ -693,11 +709,16 @@ class LLMRouter:
                 logger.error("llm_call_failed", tier=tier.value, model=model,
                              provider=provider_name, status=e.response.status_code,
                              body=e.response.text[:500])
+                if _is_down(e):
+                    _cooldowns[provider_name] = time.monotonic() + COOLDOWN_SECONDS
                 raise
             except Exception as e:
                 if attempt < max_attempts - 1 and "429" in str(e):
                     await asyncio.sleep(3.0 * (attempt + 1))
                     continue
+                if _is_down(e):
+                    logger.warning("llm_provider_cooling_down", provider=provider_name, error=str(e)[:200])
+                    _cooldowns[provider_name] = time.monotonic() + COOLDOWN_SECONDS
                 raise
         latency_ms = int((time.monotonic() - t0) * 1000)
 

@@ -154,6 +154,10 @@ class ApiService {
         headers,
       });
 
+      // Sliding session: the API hands back a fresh token once the current one is past half its life.
+      const renewed = response.headers?.get?.('X-Renewed-Token');
+      if (renewed) this.setToken(renewed);
+
       if (!response.ok) {
         let body = null;
         try {
@@ -163,7 +167,7 @@ class ApiService {
         if (response.status === 401 && !endpoint.startsWith('/api/auth/')) {
           this.clearAuth();
           if (typeof window !== 'undefined') {
-            if (err.code === 'session_expired') sessionStorage.setItem('bidbharo_session_expired', '1');
+            if (['session_expired', 'token_expired'].includes(err.code)) sessionStorage.setItem('bidbharo_session_expired', '1');
             window.dispatchEvent(new CustomEvent('bidkaro:unauthorized'));
           }
         }

@@ -94,6 +94,35 @@ async def lifespan(app: FastAPI):
     logger.info("bidkaro_shutdown")
 
 
+# Auth rate limit without Redis: per-process counters. Redis is retried at most once a minute (no log spam).
+_memory_hits: dict[str, list[float]] = {}
+_redis_down_until = 0.0
+_last_sweep = 0.0
+
+
+def _note_redis_down() -> None:
+    global _redis_down_until
+    if _redis_down_until <= time.monotonic():
+        logger.warning("rate_limit_using_memory_counters", reason="redis unreachable")
+    _redis_down_until = time.monotonic() + 60
+
+
+def _memory_hit(key: str, window_seconds: int) -> int:
+    now = time.monotonic()
+    hits = [t for t in _memory_hits.get(key, []) if now - t < window_seconds]
+    hits.append(now)
+    _memory_hits.pop(key, None)
+    _memory_hits[key] = hits  # re-inserted last: dict order is recency
+    global _last_sweep
+    if len(_memory_hits) > 5000 and now - _last_sweep > 15:  # bounded, and the sweep is not run on every request
+        _last_sweep = now
+        for k in [k for k, v in _memory_hits.items() if not v or now - v[-1] >= window_seconds]:
+            _memory_hits.pop(k, None)
+        while len(_memory_hits) > 5000:  # still full of active keys: evict the least recently used
+            _memory_hits.pop(next(iter(_memory_hits)))
+    return len(hits)
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
 
@@ -146,6 +175,10 @@ def create_app() -> FastAPI:
             )
 
         duration_ms = (time.perf_counter() - start_time) * 1000
+        if request.url.path != "/api/health":
+            route = getattr(request.scope.get("route"), "path", request.url.path)
+            logger.info("http_request", method=request.method, route=route, status=response.status_code,
+                        ms=round(duration_ms))
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Process-Time-Ms"] = f"{duration_ms:.2f}"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -176,6 +209,8 @@ def create_app() -> FastAPI:
             window_seconds = 60
 
             try:
+                if _redis_down_until > time.monotonic():
+                    raise ConnectionError("redis recently unreachable")
                 r = aioredis.from_url(settings.redis_url, decode_responses=True)
                 current = await r.incr(rate_limit_key)
                 if current == 1:
@@ -205,8 +240,17 @@ def create_app() -> FastAPI:
                         },
                     )
             except Exception as e:
-                # Fail open if Redis is momentarily unreachable so legitimate users aren't locked out
-                logger.warning("rate_limit_redis_check_skipped", error=str(e))
+                # No Redis (none is configured on the free host): count in this process instead of not limiting at all.
+                _note_redis_down()
+                current = _memory_hit(rate_limit_key, window_seconds)
+                if current > max_requests:
+                    return JSONResponse(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        content={"error": "RateLimitExceeded",
+                                 "message": f"Too many requests. Maximum {max_requests} attempts per minute.",
+                                 "request_id": getattr(request.state, "request_id", uuid.uuid4().hex)},
+                        headers={"Retry-After": str(window_seconds)},
+                    )
 
         return await call_next(request)
 
@@ -230,6 +274,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Renewed-Token"],
     )
 
 

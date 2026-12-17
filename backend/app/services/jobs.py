@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 import os
 import socket
 import uuid
@@ -133,7 +134,8 @@ UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_at = now(), 
 WHERE id = (
     SELECT id FROM jobs
     WHERE status = 'queued' AND run_after <= now() {extra}
-    ORDER BY run_after, created_at
+    ORDER BY CASE WHEN kind IN ('daily_digest', 'daily_reminders', 'ledger_reconcile') THEN 1 ELSE 0 END,
+             run_after, created_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 )
@@ -186,9 +188,10 @@ async def _heartbeat(job_id: uuid.UUID, worker_id: str) -> None:
             logger.warning("job_heartbeat_failed", job_id=str(job_id), error=str(exc)[:200])
 
 
-async def _finish(job_id: uuid.UUID, sql: str, **params) -> None:
+async def _finish(job_id: uuid.UUID, worker_id: str, sql: str, **params) -> None:
+    """Update the job only while this worker still owns it (recovery may have handed it to another)."""
     async with _session() as db:
-        await db.execute(text(sql), {"id": job_id, **params})
+        await db.execute(text(sql), {"id": job_id, "w": worker_id, **params})
         await db.commit()
 
 
@@ -200,6 +203,11 @@ async def _run_failure_hook(kind: str, payload: dict[str, Any], error: str) -> N
         await handler.on_failure(payload, error)
     except Exception as exc:
         logger.error("job_failure_hook_failed", kind=kind, error=str(exc)[:500])
+
+
+def retry_delay(attempt: int, base_seconds: float) -> float:
+    """Exponential backoff with +-20% jitter, so jobs that failed together do not retry together."""
+    return base_seconds * (2 ** (attempt - 1)) * random.uniform(0.8, 1.2)
 
 
 async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
@@ -221,32 +229,32 @@ async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
     except asyncio.CancelledError:
         # Shutdown mid-run: hand the job back without spending the attempt.
         await asyncio.shield(_finish(
-            job_id, "UPDATE jobs SET status='queued', attempts=GREATEST(attempts-1,0), locked_at=NULL, "
-                    "locked_by=NULL, updated_at=now() WHERE id=:id"))
+            job_id, worker_id, "UPDATE jobs SET status='queued', attempts=GREATEST(attempts-1,0), locked_at=NULL, "
+                    "locked_by=NULL, updated_at=now() WHERE id=:id AND locked_by=:w"))
         raise
     except JobHandledFailure as exc:
-        await _finish(job_id, "UPDATE jobs SET status='failed', last_error=:err, locked_at=NULL, "
-                              "updated_at=now() WHERE id=:id", err=str(exc)[:2000] or "failed")
+        await _finish(job_id, worker_id, "UPDATE jobs SET status='failed', last_error=:err, locked_at=NULL, "
+                              "updated_at=now() WHERE id=:id AND locked_by=:w", err=str(exc)[:2000] or "failed")
         log.warning("job_failed_handled", error=str(exc)[:300])
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"[:2000]
         if attempt < max_attempts:
-            delay = get_settings().job_backoff_base_seconds * (2 ** (attempt - 1))
+            delay = retry_delay(attempt, get_settings().job_backoff_base_seconds)
             await _finish(
-                job_id,
+                job_id, worker_id,
                 "UPDATE jobs SET status='queued', run_after=now() + make_interval(secs => :delay), "
-                "last_error=:err, locked_at=NULL, locked_by=NULL, updated_at=now() WHERE id=:id",
+                "last_error=:err, locked_at=NULL, locked_by=NULL, updated_at=now() WHERE id=:id AND locked_by=:w",
                 delay=float(delay), err=error,
             )
             log.warning("job_retry_scheduled", error=error, delay_seconds=delay)
         else:
-            await _finish(job_id, "UPDATE jobs SET status='failed', last_error=:err, locked_at=NULL, "
-                                  "updated_at=now() WHERE id=:id", err=error)
+            await _finish(job_id, worker_id, "UPDATE jobs SET status='failed', last_error=:err, locked_at=NULL, "
+                                  "updated_at=now() WHERE id=:id AND locked_by=:w", err=error)
             log.error("job_failed", error=error)
             await _run_failure_hook(kind, payload, error)
     else:
-        await _finish(job_id, "UPDATE jobs SET status='done', last_error=NULL, locked_at=NULL, "
-                              "updated_at=now() WHERE id=:id")
+        await _finish(job_id, worker_id, "UPDATE jobs SET status='done', last_error=NULL, locked_at=NULL, "
+                              "updated_at=now() WHERE id=:id AND locked_by=:w")
         log.info("job_done")
     finally:
         hb.cancel()

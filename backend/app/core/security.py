@@ -5,10 +5,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import bcrypt
-from jose import JWTError, jwt
+from jose import ExpiredSignatureError, JWTError, jwt
+import structlog
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,9 +17,13 @@ from app.core.config import get_settings
 from app.core.database import get_db
 
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days; a token past half its life is renewed on use (sliding session)
+SESSION_MAX_DAYS = 30  # absolute limit: after this the user signs in again, however active
 
 _bearer = HTTPBearer(auto_error=False)
+logger = structlog.get_logger(__name__)
+TOKEN_EXPIRED_DETAIL = {"code": "token_expired", "message": "Your session expired. Please sign in again."}
+TOKEN_INVALID_DETAIL = {"code": "token_invalid", "message": "Your sign-in is not valid. Please sign in again."}
 
 
 # ── Password ────────────────────────────────────────────────────────
@@ -44,6 +49,7 @@ class TokenPayload(BaseModel):
     role: str
     is_anonymous: bool = False
     tv: int = 0       # users.token_version at issue time (tokens issued before this claim existed count as 0)
+    auth_at: int | None = None  # epoch seconds of the sign-in this session started with (kept across renewals)
     exp: datetime
 
 
@@ -54,6 +60,7 @@ def create_access_token(
     is_anonymous: bool = False,
     expires_minutes: int = ACCESS_TOKEN_EXPIRE_MINUTES,
     token_version: int = 0,
+    auth_at: int | None = None,
 ) -> str:
     settings = get_settings()
     expire = datetime.now(UTC) + timedelta(minutes=expires_minutes)
@@ -63,6 +70,7 @@ def create_access_token(
         "role": role,
         "is_anonymous": is_anonymous,
         "tv": int(token_version or 0),
+        "auth_at": int(auth_at if auth_at is not None else datetime.now(UTC).timestamp()),
         "exp": expire,
     }
     return jwt.encode(payload, settings.app_secret_key, algorithm=ALGORITHM)
@@ -73,11 +81,12 @@ def decode_token(token: str) -> TokenPayload:
     try:
         data = jwt.decode(token, settings.app_secret_key, algorithms=[ALGORITHM])
         return TokenPayload(**data)
-    except JWTError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-        ) from exc
+    except ExpiredSignatureError as exc:
+        logger.info("auth_401", reason="token_expired")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=TOKEN_EXPIRED_DETAIL) from exc
+    except (JWTError, ValueError) as exc:
+        logger.info("auth_401", reason="token_invalid")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=TOKEN_INVALID_DETAIL) from exc
 
 
 # ── FastAPI Dependencies ────────────────────────────────────────────
@@ -93,8 +102,9 @@ SESSION_EXPIRED_DETAIL = {"code": "session_expired", "message": "Your session ha
 ACCOUNT_SUSPENDED_DETAIL = {"code": "account_suspended", "message": "This account is suspended. Contact support."}
 
 
-async def _check_session(db: AsyncSession, payload: TokenPayload) -> None:
-    """The token must match the user's current token_version and tenant; the tenant must be active."""
+async def _check_session(db: AsyncSession, payload: TokenPayload) -> str:
+    """The token must match the user's current token_version and tenant; the tenant must be active.
+    Returns the user's current role (from the database, not the token)."""
     from sqlalchemy import select
     from app.models import Tenant, User
 
@@ -103,19 +113,41 @@ async def _check_session(db: AsyncSession, payload: TokenPayload) -> None:
     except ValueError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
     row = (await db.execute(
-        select(User.token_version, User.tenant_id, Tenant.is_active)
+        select(User.token_version, User.tenant_id, Tenant.is_active, User.role)
         .join(Tenant, Tenant.id == User.tenant_id)
         .where(User.id == user_id)
     )).first()
     if row is None or row.tenant_id != tenant_id or int(row.token_version or 0) != payload.tv:
+        logger.info("auth_401", reason="session_revoked" if row is not None else "user_gone")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
     if not row.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ACCOUNT_SUSPENDED_DETAIL)
+    return row.role or payload.role
+
+
+def _renew_if_due(payload: TokenPayload, response: Response | None, role: str) -> None:
+    """Sliding session: past half its life, hand back a fresh token (X-Renewed-Token). The 30-day clock keeps running."""
+    if response is None or payload.is_anonymous:
+        return
+    if payload.auth_at is None:  # signed in before sliding sessions existed: let it run out, no new clock
+        return
+    now = datetime.now(UTC)
+    if payload.exp - now > timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES) / 2:
+        return
+    hard_stop = payload.auth_at + SESSION_MAX_DAYS * 86400
+    minutes = min(ACCESS_TOKEN_EXPIRE_MINUTES, int((hard_stop - now.timestamp()) // 60))
+    if minutes <= 0:
+        return
+    response.headers["X-Renewed-Token"] = create_access_token(
+        UUID(payload.sub), UUID(payload.tenant_id), role, token_version=payload.tv, auth_at=payload.auth_at,
+        expires_minutes=minutes)
+    response.headers["Cache-Control"] = "private, no-store"  # a shared cache must never keep a token
 
 
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> CurrentUser:
     """
     Dependency that returns the authenticated user.
@@ -128,11 +160,15 @@ async def get_current_user(
             detail="Not authenticated",
         )
     payload = decode_token(credentials.credentials)
-    await _check_session(db, payload)
+    if payload.auth_at is not None and datetime.now(UTC).timestamp() - payload.auth_at > SESSION_MAX_DAYS * 86400:
+        logger.info("auth_401", reason="session_too_old")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
+    role = await _check_session(db, payload)
+    _renew_if_due(payload, response, role)
     return CurrentUser(
         user_id=UUID(payload.sub),
         tenant_id=UUID(payload.tenant_id),
-        role=payload.role,
+        role=role,
         is_anonymous=payload.is_anonymous,
     )
 
@@ -140,6 +176,7 @@ async def get_current_user(
 async def get_optional_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> CurrentUser | None:
     """
     Dependency for endpoints that work for both anonymous and authenticated users.
@@ -148,7 +185,7 @@ async def get_optional_user(
     if credentials is None:
         return None
     try:
-        return await get_current_user(credentials, db)
+        return await get_current_user(credentials, db, response)
     except HTTPException:
         return None
 

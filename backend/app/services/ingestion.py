@@ -441,6 +441,8 @@ class IngestionEngine:
                     + (" (legacy .doc: save it as .docx or PDF)." if fmt == "ole" else ".")
                 )
 
+            t_extracted = time.monotonic()
+
             # ── Step 2.4: Zero-text guard (scanned / image-only document) ──
             if sum(len((p.text or "").strip()) for p in page_irs) < 50:
                 raise IngestionUserError(NO_READABLE_TEXT_MSG)
@@ -530,6 +532,9 @@ class IngestionEngine:
             else:
                 tender_facts = None
 
+            logger.info("ingest_stage_ms", doc_id=str(doc_id), extract_ms=int((t_extracted - t_start) * 1000),
+                        ocr_and_llm_ms=int((time.monotonic() - t_extracted) * 1000), pages=len(page_irs))
+
             # ── Step 6: Persist artifact to global cache ──────────────
             # Never cache a failed extraction: the next upload must retry the AI.
             if not (tender_facts and tender_facts.extraction_failed):
@@ -559,6 +564,7 @@ class IngestionEngine:
 
         # ── Step 9: Chunk + embed + upsert knowledge_chunks ──────────
         _report("FastEmbed embedding generation & PostgreSQL pgvector insertion", 75)
+        t_embed = time.monotonic()
         chunk_count = await self._chunk_and_embed(
             page_irs=page_irs,
             tenant_id=tenant_id,
@@ -566,6 +572,8 @@ class IngestionEngine:
             doc_id=doc_id,
             is_corrigendum=is_corrigendum,
         )
+        logger.info("ingest_stage_ms", doc_id=str(doc_id), embed_and_store_ms=int((time.monotonic() - t_embed) * 1000),
+                    chunks=chunk_count)
         if chunk_count == 0:
             raise IngestionUserError(NO_READABLE_TEXT_MSG)
 
@@ -758,28 +766,32 @@ class IngestionEngine:
         import fitz
         doc = fitz.open(stream=raw_pdf_bytes, filetype="pdf")
 
-        for pn in scanned_page_numbers:
-            try:
-                page = doc[pn - 1]
-                # Render page to PNG at 150 DPI
-                mat = fitz.Matrix(150 / 72, 150 / 72)
-                pix = page.get_pixmap(matrix=mat, alpha=False)
-                img_bytes = pix.tobytes("png")
+        gate = asyncio.Semaphore(4)  # four pages at a time: faster, and only four images in memory at once
 
-                extracted = await self.llm.ocr_page(
-                    img_bytes,
-                    prompt="Extract all text from this tender document page. Preserve table structure with | separators.",
-                )
-                if extracted and extracted.strip():
-                    page_irs[pn - 1] = PageIR(
-                        page_number=pn,
-                        text=extracted,
-                        char_count=len(extracted),
-                        extraction_method="multimodal_ocr",
+        async def read_page(pn: int) -> None:
+            async with gate:
+                try:
+                    page = doc[pn - 1]
+                    # Render page to PNG at 150 DPI
+                    mat = fitz.Matrix(150 / 72, 150 / 72)
+                    pix = page.get_pixmap(matrix=mat, alpha=False)
+                    img_bytes = pix.tobytes("png")
+
+                    extracted = await self.llm.ocr_page(
+                        img_bytes,
+                        prompt="Extract all text from this tender document page. Preserve table structure with | separators.",
                     )
-            except Exception as e:
-                logger.warning("ocr_failed", page=pn, error=str(e))
+                    if extracted and extracted.strip():
+                        page_irs[pn - 1] = PageIR(
+                            page_number=pn,
+                            text=extracted,
+                            char_count=len(extracted),
+                            extraction_method="multimodal_ocr",
+                        )
+                except Exception as e:
+                    logger.warning("ocr_failed", page=pn, error=str(e))
 
+        await asyncio.gather(*(read_page(pn) for pn in scanned_page_numbers))
         doc.close()
         return page_irs
 
@@ -806,8 +818,11 @@ class IngestionEngine:
         tender_id: uuid.UUID | None = None,
     ) -> TenderFacts:
         pages = self._cap_pages(pages)
-        header = await self._extract_header(pages, tenant_id, tender_id)
-        requirements = await self._extract_requirements(pages, tenant_id, tender_id)
+        # Independent questions about the same pages: ask them together.
+        header, requirements = await asyncio.gather(
+            self._extract_header(pages, tenant_id, tender_id),
+            self._extract_requirements(pages, tenant_id, tender_id),
+        )
 
         data = header.model_dump()
         data["category"] = None  # not a TenderFacts field

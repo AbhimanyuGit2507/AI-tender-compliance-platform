@@ -152,6 +152,16 @@ async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None 
     }
 
 
+@router.get("/ops")
+async def get_admin_ops(
+    user: CurrentUser = Depends(require_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Process memory, job queue depth/age and the latest failed jobs (what to look at when something is slow)."""
+    from app.services.ops import ops_snapshot
+    return await ops_snapshot(db)
+
+
 @router.get("/metrics")
 async def get_admin_metrics(
     user: CurrentUser = Depends(require_admin_user),
