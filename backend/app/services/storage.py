@@ -58,6 +58,53 @@ class LocalStorageBackend:
             path.unlink()
 
 
+class DatabaseStorageBackend:
+    """Files as rows in Postgres: they survive restarts and deploys of the (disk-less) API container."""
+
+    async def put(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+        from sqlalchemy.dialects.postgresql import insert
+
+        from app.core.database import get_session_factory
+        from app.models import StoredFile
+
+        stmt = insert(StoredFile).values(key=key, data=data, content_type=content_type[:128], size_bytes=len(data))
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[StoredFile.key],
+            set_={"data": stmt.excluded.data, "content_type": stmt.excluded.content_type,
+                  "size_bytes": stmt.excluded.size_bytes},
+        )
+        async with get_session_factory()() as db:
+            await db.execute(stmt)
+            await db.commit()
+        logger.info("storage_put_db", key=key, size=len(data))
+        return key
+
+    async def get(self, key: str) -> bytes:
+        from sqlalchemy import select
+
+        from app.core.database import get_session_factory
+        from app.models import StoredFile
+
+        async with get_session_factory()() as db:
+            data = (await db.execute(select(StoredFile.data).where(StoredFile.key == key))).scalar_one_or_none()
+        if data is None:
+            raise FileNotFoundError(key)
+        return bytes(data)
+
+    async def presigned_url(self, key: str, expires_seconds: int = 3600) -> str:
+        return f"/storage/{key}"
+
+    async def delete(self, key: str):
+        from sqlalchemy import delete
+
+        from app.core.database import get_session_factory
+        from app.models import StoredFile
+
+        async with get_session_factory()() as db:
+            await db.execute(delete(StoredFile).where(StoredFile.key == key))
+            await db.commit()
+
+
 class R2StorageBackend:
     """Cloudflare R2 via boto3 S3-compatible client."""
 
@@ -123,6 +170,8 @@ def get_storage_backend():
         settings = get_settings()
         if settings.storage_backend == "local":
             _storage_instance = LocalStorageBackend(settings.storage_local_path)
+        elif settings.storage_backend == "db":
+            _storage_instance = DatabaseStorageBackend()
         elif settings.storage_backend in ("r2", "s3"):
             _storage_instance = R2StorageBackend()
         else:

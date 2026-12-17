@@ -8,7 +8,7 @@ BidBharo — Durable Postgres-backed job queue (no Redis/Celery needed).
 Claiming uses `SELECT ... FOR UPDATE SKIP LOCKED`, so several loops or processes never take the same job.
 A failed attempt is retried after job_backoff_base_seconds * 2 ** (attempt - 1). After the last attempt the
 job is `failed` and its kind's on_failure hook runs (for ingestion: tender -> error + "read" refund).
-Running jobs heartbeat `locked_at`; a job whose lock is older than STALE_RUNNING_MINUTES belonged to a
+Running jobs heartbeat `locked_at`; a job whose lock is older than STALE_RUNNING_SECONDS belonged to a
 process that died (Render restarts) and is re-queued, or failed if it has no attempts left.
 
 Dedupe: (kind, dedupe_key) is unique. Enqueueing while that job is queued/running is a no-op; enqueueing
@@ -17,6 +17,7 @@ after it is done/failed re-queues the same row with a fresh attempt budget.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import socket
 import uuid
@@ -37,8 +38,9 @@ logger = structlog.get_logger(__name__)
 KIND_INGEST_DOCUMENT = "ingest_document"
 KIND_DISCOVERY_IMPORT = "discovery_import"
 
-STALE_RUNNING_MINUTES = 10
-HEARTBEAT_SECONDS = 60
+STALE_RUNNING_SECONDS = 90  # a live job refreshes its lock every HEARTBEAT_SECONDS
+HEARTBEAT_SECONDS = 20
+MAINTENANCE_SECONDS = 30
 DEFAULT_MAX_ATTEMPTS = 3
 
 
@@ -139,6 +141,19 @@ RETURNING id, kind, payload, attempts, max_attempts
 """
 
 
+_gates: dict[tuple[int, str], asyncio.Semaphore] = {}
+
+
+def _gate(kind: str):
+    """Ingestion is memory-heavy: at most `ingest_concurrency` at once per instance. Other kinds are not limited."""
+    if kind != KIND_INGEST_DOCUMENT:
+        return contextlib.nullcontext()
+    key = (id(asyncio.get_running_loop()), kind)
+    if key not in _gates:
+        _gates[key] = asyncio.Semaphore(max(1, get_settings().ingest_concurrency))
+    return _gates[key]
+
+
 def _session():
     from app.core.database import get_session_factory
     return get_session_factory()()
@@ -201,7 +216,8 @@ async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
     try:
         if handler is None:
             raise RuntimeError(f"No handler registered for job kind '{kind}'")
-        await handler.run(payload, ctx)
+        async with _gate(kind):
+            await handler.run(payload, ctx)
     except asyncio.CancelledError:
         # Shutdown mid-run: hand the job back without spending the attempt.
         await asyncio.shield(_finish(
@@ -246,15 +262,15 @@ async def drain(tender_id: uuid.UUID | None = None, max_jobs: int = 200) -> int:
 
 
 async def recover_stale_jobs() -> int:
-    """Re-queue jobs whose worker died (lock older than STALE_RUNNING_MINUTES); fail those out of attempts."""
+    """Re-queue jobs whose worker died (lock older than STALE_RUNNING_SECONDS); fail those out of attempts."""
     async with _session() as db:
         rows = (await db.execute(text(
             "UPDATE jobs SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END, "
             "last_error = COALESCE(last_error || ' | ', '') || 'worker stopped while running (restart)', "
             "locked_at = NULL, locked_by = NULL, run_after = now(), updated_at = now() "
-            "WHERE status = 'running' AND locked_at < now() - make_interval(mins => :mins) "
+            "WHERE status = 'running' AND locked_at < now() - make_interval(secs => :secs) "
             "RETURNING id, kind, payload, status"
-        ), {"mins": STALE_RUNNING_MINUTES})).all()
+        ), {"secs": STALE_RUNNING_SECONDS})).all()
         await db.commit()
     for job_id, kind, payload, new_status in rows:
         logger.warning("job_recovered", job_id=str(job_id), kind=kind, status=new_status)
@@ -320,7 +336,7 @@ class JobWorker:
     async def _maintenance(self) -> None:
         from app.services import scheduler
         while not self._stopping:
-            await asyncio.sleep(60)
+            await asyncio.sleep(MAINTENANCE_SECONDS)
             try:
                 await recover_stale_jobs()
             except Exception as exc:
@@ -334,10 +350,15 @@ class JobWorker:
 # ── Handlers ────────────────────────────────────────────────────────
 
 async def _run_ingest(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services import memory
     from app.services.ingestion import run_direct_ingestion
-    # Transient errors raise (and are retried); a final or user error is recorded on the tender and returns None.
-    if await run_direct_ingestion(**payload, final_attempt=ctx.is_last_attempt) is None:
-        raise JobHandledFailure("Ingestion failed; the document/tender was marked errored and refunded.")
+    logger.info("ingest_memory", phase="start", rss_mb=round(memory.rss_mb()), job_id=str(ctx.id))
+    try:
+        # Transient errors raise (and are retried); a final or user error is recorded on the tender and returns None.
+        if await run_direct_ingestion(**payload, final_attempt=ctx.is_last_attempt) is None:
+            raise JobHandledFailure("Ingestion failed; the document/tender was marked errored and refunded.")
+    finally:
+        logger.info("ingest_memory", phase="end", rss_mb=round(memory.release()), job_id=str(ctx.id))
 
 
 async def _fail_ingest(payload: dict[str, Any], error: str) -> None:

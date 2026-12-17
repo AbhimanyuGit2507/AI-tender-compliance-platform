@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     # ── Durable job queue (Postgres `jobs` table, in-process workers) ─
     # Concurrent worker loops started in the FastAPI lifespan. 0 disables the in-process workers.
     job_worker_concurrency: int = 2
+    # Document ingestions running at once per instance (two PDFs at once ran a 512 MB instance out of memory).
+    ingest_concurrency: int = 1
     job_poll_interval_seconds: float = 2.0
     # Retry delay = job_backoff_base_seconds * 2 ** (attempt - 1)
     job_backoff_base_seconds: float = 30.0
@@ -66,7 +68,7 @@ class Settings(BaseSettings):
     company_doc_reads_per_day: int = 30
 
     # ── Object Storage ────────────────────────────────────────────────
-    storage_backend: Literal["local", "r2", "s3"] = "local"
+    storage_backend: Literal["local", "db", "r2", "s3"] = "local"
     storage_local_path: str = "./uploads"
     r2_account_id: str = ""
     r2_access_key_id: str = ""
@@ -203,6 +205,13 @@ class Settings(BaseSettings):
     @property
     def email_enabled(self) -> bool:
         return bool((self.brevo_api_key or "").strip())
+
+    @model_validator(mode="after")
+    def _no_container_disk_in_production(self) -> "Settings":
+        # The container's disk is wiped on every restart: uploaded and cached tender files go to Postgres instead.
+        if self.app_env == "production" and self.storage_backend == "local":
+            self.storage_backend = "db"
+        return self
 
     @model_validator(mode="after")
     def _refuse_default_secret_in_production(self) -> "Settings":

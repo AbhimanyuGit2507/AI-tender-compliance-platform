@@ -105,6 +105,33 @@ class ApiService {
       : `${apiBase}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
   }
 
+  // Pauses (ms) before retrying a GET that failed because the API is asleep or restarting (free hosting wakes in
+  // 30-60 s, and a restart answers 502/503 without CORS headers). Empty under test; POST/PUT/DELETE never retry.
+  wakeRetryDelays = import.meta.env.MODE === 'test' ? [] : [2000, 5000, 10000, 20000];
+
+  async _fetchWithWakeRetry(url, init) {
+    const method = (init.method || 'GET').toUpperCase();
+    const delays = method === 'GET' || method === 'HEAD' ? this.wakeRetryDelays : [];
+    const announce = (waking) => {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('bidbharo:server-waking', { detail: { waking } }));
+    };
+    let waking = false;
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const response = await fetch(url, init);
+          if (![502, 503, 504].includes(response.status) || attempt >= delays.length) return response;
+        } catch (err) {
+          if (attempt >= delays.length) throw err;
+        }
+        if (!waking) { waking = true; announce(true); }
+        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      }
+    } finally {
+      if (waking) announce(false);
+    }
+  }
+
   async request(endpoint, options = {}, isRetry = false) {
     const targetUrl = this._resolveUrl(endpoint);
 
@@ -122,7 +149,7 @@ class ApiService {
     }
 
     try {
-      const response = await fetch(targetUrl, {
+      const response = await this._fetchWithWakeRetry(targetUrl, {
         ...options,
         headers,
       });

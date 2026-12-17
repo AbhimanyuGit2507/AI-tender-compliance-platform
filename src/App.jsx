@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider, Button } from './ui';
+import ServerWakingBanner from './components/common/ServerWakingBanner';
 import { AppShell } from './app/AppShell';
 import { SITE } from './lib/site';
 
@@ -117,6 +118,7 @@ export default function App() {
       <ThemeProvider>
         <AuthProvider>
           <ToastProvider>
+            <ServerWakingBanner />
             <BrowserRouter>
               <RouteBoundary>
                 <Suspense fallback={<PageLoading />}>

@@ -35,6 +35,9 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS new_count INTEGER NULL",  # 0006
     "CREATE TABLE IF NOT EXISTS feed_tenders (irn VARCHAR(40) PRIMARY KEY, payload JSONB NOT NULL, "
     "fetched_at TIMESTAMP NOT NULL DEFAULT now())",  # 0007
+    "CREATE TABLE IF NOT EXISTS stored_files (key VARCHAR(512) PRIMARY KEY, data BYTEA NOT NULL, "
+    "content_type VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream', size_bytes INTEGER NOT NULL, "
+    "created_at TIMESTAMP NOT NULL DEFAULT now())",  # 0008
     # 0005_ledger_integrity. The repair runs once, together with adding the CHECK (repair BEFORE the CHECK),
     # so a dev boot never writes repair rows for tenants other code is mid-way through creating.
     "ALTER TABLE credit_ledger_and_ai_runs ADD COLUMN IF NOT EXISTS reason TEXT NULL",

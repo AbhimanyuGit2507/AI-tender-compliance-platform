@@ -20,7 +20,7 @@ from app.core.database import Base
 from app.core.migrations import migrate_database
 from app.core.schema_patches import ensure_extensions
 
-HEAD = "0007_feed_tenders"
+HEAD = "0008_stored_files"
 
 
 async def _admin(sql: str) -> None:

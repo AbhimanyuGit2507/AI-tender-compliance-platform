@@ -21,6 +21,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -511,6 +512,18 @@ class GeneratedDocument(Base):
 # ════════════════════════════════════════════════════════════════════
 # TABLE 14 — credit_ledger_and_ai_runs
 # ════════════════════════════════════════════════════════════════════
+
+class StoredFile(Base):
+    """A file kept in Postgres (storage backend "db"): survives container restarts, unlike the local disk."""
+
+    __tablename__ = "stored_files"
+
+    key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False, default="application/octet-stream")
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
 
 class FeedTender(Base):
     """One live tender as the provider returned it, shared by all tenants so each is billed once per TTL."""

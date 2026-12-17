@@ -1,0 +1,33 @@
+"""One ingestion at a time per instance: two PDFs at once ran the 512 MB container out of memory."""
+import asyncio
+import uuid
+
+import pytest
+
+from app.services import jobs as jobs_svc
+from tests.test_jobs import _enqueue
+
+
+@pytest.mark.asyncio
+async def test_ingest_jobs_never_overlap_but_other_jobs_do(monkeypatch):
+    running = {"ingest": 0, "peak": 0, "other": 0}
+
+    async def ingest(payload, ctx):
+        running["ingest"] += 1
+        running["peak"] = max(running["peak"], running["ingest"])
+        await asyncio.sleep(0.15)
+        running["ingest"] -= 1
+
+    async def other(payload, ctx):
+        running["other"] += 1
+        await asyncio.sleep(0.15)
+
+    monkeypatch.setitem(jobs_svc._handlers, jobs_svc.KIND_INGEST_DOCUMENT, jobs_svc._Handler(ingest))
+    monkeypatch.setitem(jobs_svc._handlers, "test_other", jobs_svc._Handler(other))
+    for _ in range(3):
+        await _enqueue(jobs_svc.KIND_INGEST_DOCUMENT, {"tender_id": str(uuid.uuid4())}, str(uuid.uuid4()))
+    await _enqueue("test_other", {"tender_id": str(uuid.uuid4())})
+
+    await asyncio.gather(*(jobs_svc.run_one(f"w{i}") for i in range(4)))
+
+    assert running["peak"] == 1

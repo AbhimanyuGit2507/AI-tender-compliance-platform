@@ -134,13 +134,13 @@ async def test_restart_recovery_requeues_or_fails_orphaned_jobs():
     dead = await _enqueue(jobs_svc.KIND_INGEST_DOCUMENT, payload, payload["doc_id"])
     async with db_session() as db:
         await db.execute(text(
-            "UPDATE jobs SET status='running', attempts=1, locked_by='old', locked_at=now() - interval '11 minutes' "
+            "UPDATE jobs SET status='running', attempts=1, locked_by='old', locked_at=now() - interval '3 minutes' "
             "WHERE id = :id"), {"id": orphan})
         await db.execute(text(
-            "UPDATE jobs SET status='running', attempts=3, locked_by='old', locked_at=now() - interval '11 minutes' "
+            "UPDATE jobs SET status='running', attempts=3, locked_by='old', locked_at=now() - interval '3 minutes' "
             "WHERE id = :id"), {"id": dead})
         await db.execute(text(  # still heart-beating: must not be touched
-            "UPDATE jobs SET status='running', attempts=1, locked_by='alive', locked_at=now() - interval '2 minutes' "
+            "UPDATE jobs SET status='running', attempts=1, locked_by='alive', locked_at=now() - interval '30 seconds' "
             "WHERE id = :id"), {"id": live})
         await db.commit()
 
