@@ -16,8 +16,10 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# Pre-cache FastEmbed ONNX model so startup is instant (0ms download)
-RUN python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')"
+# Pre-cache FastEmbed ONNX model so startup is instant (0ms download). The runtime reads the same path
+# via FASTEMBED_CACHE_PATH (app/services/embeddings.py); without it every boot re-downloaded the model.
+ENV FASTEMBED_CACHE_PATH=/app/.fastembed_cache
+RUN python -c "import os; from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5', cache_dir=os.environ['FASTEMBED_CACHE_PATH'])"
 
 # Copy backend application source
 COPY backend/ .
