@@ -137,7 +137,7 @@ function Packs({ plans, costs, payingId, onPay }) {
                 {p.is_popular && <Badge tone="navy">Recommended</Badge>}
               </div>
               <div className="bl-price money">{formatINR(price)}</div>
-              <span className="xsmall faint">{p.gst_included === false ? '+18% GST' : 'Includes 18% GST'}</span>
+              <span className="xsmall faint">Final price · No GST</span>
             </div>
             <ul className="bl-pack-facts">
               <li><span className="strong num">{formatCredits(credits)}</span></li>
@@ -258,7 +258,7 @@ function InvoiceDialog({ invoiceNo, onClose }) {
       open
       wide
       onClose={onClose}
-      title={`Tax invoice ${invoiceNo}`}
+      title={`Invoice ${invoiceNo}`}
       footer={(
         <>
           <Button variant="ghost" onClick={onClose}>Close</Button>
@@ -275,22 +275,19 @@ function InvoiceDialog({ invoiceNo, onClose }) {
           <div className="bl-inv-parties">
             <div className="stack-sm">
               <span className="xsmall faint">From</span>
-              <span className="strong">{inv.seller?.name}</span>
-              <span className="small">{inv.seller?.address}</span>
-              <span className="small">GSTIN {inv.seller?.gstin}</span>
+              <span className="strong">{inv.seller?.name || 'BidBharo'}</span>
+              {inv.seller?.email && <span className="small">{inv.seller.email}</span>}
+              {inv.seller?.address && <span className="small">{inv.seller.address}</span>}
             </div>
             <div className="stack-sm">
               <span className="xsmall faint">Billed to</span>
               <span className="strong">{inv.buyer?.name}</span>
               {inv.buyer?.email && <span className="small">{inv.buyer.email}</span>}
-              <span className="small">GSTIN {inv.buyer?.gstin}</span>
             </div>
           </div>
           <dl className="bl-inv-meta">
             <div><dt>Invoice no.</dt><dd>{inv.invoice_no}</dd></div>
             <div><dt>Date</dt><dd>{inv.invoice_date}</dd></div>
-            <div><dt>Place of supply</dt><dd>{inv.place_of_supply}</dd></div>
-            <div><dt>SAC</dt><dd>{inv.sac_code}</dd></div>
             {inv.payment_id && <div><dt>Payment reference</dt><dd className="bl-break">{inv.payment_id}</dd></div>}
             <div><dt>Status</dt><dd>{inv.payment_status === 'PAID' ? 'Paid' : inv.payment_status}</dd></div>
           </dl>
@@ -307,15 +304,7 @@ function InvoiceDialog({ invoiceNo, onClose }) {
                   {inv.service_description}
                   {inv.credits_added ? <span className="small muted"> · {formatCredits(inv.credits_added)}</span> : null}
                 </td>
-                <td className="right money">{formatINR(fin.taxable_amount)}</td>
-              </tr>
-              <tr>
-                <td className="muted">CGST {fin.cgst_rate_pct}%</td>
-                <td className="right money">{formatINR(fin.cgst_amount)}</td>
-              </tr>
-              <tr>
-                <td className="muted">SGST {fin.sgst_rate_pct}%</td>
-                <td className="right money">{formatINR(fin.sgst_amount)}</td>
+                <td className="right money">{formatINR(fin.subtotal_amount ?? fin.total_invoice_amount)}</td>
               </tr>
               <tr className="bl-inv-total">
                 <td className="strong">Total paid</td>
@@ -323,7 +312,7 @@ function InvoiceDialog({ invoiceNo, onClose }) {
               </tr>
             </tbody>
           </table>
-          {inv.reverse_charge_applicable === false && <p className="xsmall faint">Tax is not payable on reverse charge.</p>}
+          <p className="xsmall faint">{inv.note || 'No GST is charged on this invoice.'}</p>
         </div>
       )}
     </Dialog>
@@ -337,7 +326,7 @@ function Invoices({ wallet, onView }) {
   if (!list.length) {
     return (
       <EmptyState icon={FileText} title="No invoices yet">
-        A GST invoice appears here after each payment.
+        An invoice appears here after each payment.
       </EmptyState>
     );
   }
@@ -428,7 +417,7 @@ export default function Billing() {
     <div className="page bl-page">
       <div className="page-head">
         <div className="stack-sm grow">
-          <p>Pay per tender with credits. See what you spent and download GST invoices.</p>
+          <p>Pay per tender with credits. See what you spent and download invoices.</p>
         </div>
       </div>
 
@@ -472,7 +461,7 @@ export default function Billing() {
         <section className="stack" aria-labelledby="bl-buy">
           <div className="section-title"><h2 id="bl-buy">Buy credits</h2></div>
           <Packs plans={plans} costs={costs} payingId={payingId} onPay={onPay} />
-          <p className="xsmall faint">Pay with UPI, card or net banking through Razorpay. A GST invoice is made for every payment.</p>
+          <p className="xsmall faint">Pay with UPI, card or net banking through Razorpay. An invoice is made for every payment.</p>
         </section>
 
         <CreditUses costs={costs} />

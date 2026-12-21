@@ -78,7 +78,8 @@ async def test_razorpay_tax_invoice_endpoint():
         if res.status_code == 200:
             inv = res.json()
             assert inv["invoice_no"] == test_inv
-            assert inv["sac_code"] == "998313"
+            assert inv["invoice_type"] == "INVOICE"
+            assert inv["financials"]["gst_applicable"] is False
 
 
 @pytest.mark.asyncio

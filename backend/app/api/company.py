@@ -662,7 +662,7 @@ async def get_company_credits(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Returns the tenant's current credit balance, transaction ledger, and recent tax invoices."""
+    """Returns the tenant's current credit balance, transaction ledger, and recent invoices."""
     from app.models import PaymentOrder
 
     tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))

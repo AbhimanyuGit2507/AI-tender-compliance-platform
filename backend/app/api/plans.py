@@ -435,7 +435,7 @@ async def verify_razorpay_payment(
 ):
     """
     Verify Razorpay HMAC-SHA256 signature against persisted PaymentOrder,
-    credit tenant wallet atomically, and dispatch tax invoice email via Brevo.
+    credit tenant wallet atomically, and dispatch payment invoice email via Brevo.
     """
     settings = get_settings()
 
@@ -625,8 +625,8 @@ async def get_tax_invoice_details(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Retrieve GST tax invoice breakdown (SAC 998313) from the persisted PaymentOrder
-    for the invoice number, or active plan preview when requested for legacy entries.
+    Retrieve payment invoice details from the persisted PaymentOrder.
+    BidBharo is not currently GST-registered, so invoices do not charge or split GST.
     """
     tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
     tenant = tenant_res.scalar_one_or_none()
@@ -651,49 +651,36 @@ async def get_tax_invoice_details(
     plan_title = order.plan_name
     credits_added = order.credits_to_grant
     invoice_dt = order.paid_at or order.created_at
-    buyer_gstin = order.buyer_gstin or await _get_tenant_gstin(db, user.tenant_id)
     payment_ref = order.payment_id
     order_ref = order.order_id
     payment_method = order.payment_method
 
-    base_taxable = round(amount_inr / 1.18, 2)
-    cgst = round((amount_inr - base_taxable) / 2, 2)
-    sgst = round((amount_inr - base_taxable) / 2, 2)
-
     return {
         "invoice_no": invoice_no,
+        "invoice_type": "INVOICE",
         "invoice_date": invoice_dt.strftime("%d %B %Y"),
-        "sac_code": "998313",
-        "service_description": f"BidKaro AI Procurement Intelligence Platform - {plan_title}",
+        "service_description": f"BidBharo AI Tender Documentation Platform - {plan_title}",
         "credits_added": credits_added,
         "payment_id": payment_ref,
         "order_id": order_ref,
         "payment_method": payment_method,
         "seller": {
-            "name": "BidKaro Technologies Private Limited",
-            "gstin": "07AABCB1234F1Z5",
-            "address": "DLF Cyber City, Tower B, Gurugram, Haryana 122002, India",
-            "state_code": "07",
+            "name": "BidBharo",
+            "email": "support@bidbharo.com",
         },
         "buyer": {
             "name": order.buyer_company or tenant.name,
             "email": u.email if u else "",
-            "gstin": buyer_gstin or "Unregistered / Not Provided",
             "tenant_id": str(tenant.id),
         },
         "financials": {
             "currency": "INR",
-            "taxable_amount": base_taxable,
-            "cgst_rate_pct": 9.0,
-            "cgst_amount": cgst,
-            "sgst_rate_pct": 9.0,
-            "sgst_amount": sgst,
-            "total_gst_amount": round(cgst + sgst, 2),
+            "subtotal_amount": amount_inr,
+            "gst_applicable": False,
             "total_invoice_amount": amount_inr,
         },
         "payment_status": "PAID",
-        "place_of_supply": "Haryana (07)",
-        "reverse_charge_applicable": False,
+        "note": "No GST is charged on this invoice.",
     }
 
 

@@ -41,7 +41,7 @@ const PAGES = {
         body: (
           <ul>
             <li>To read your tenders, check eligibility against your company papers, answer your questions and prepare your bid files.</li>
-            <li>To run your account: sign-in, credits, GST invoices and support.</li>
+            <li>To run your account: sign-in, credits, invoices and support.</li>
             <li>To keep the service secure and stop misuse.</li>
             <li>To send emails about your account and your tenders. We send product updates and tender tips only if you tick the box for them, and you can stop them any time.</li>
           </ul>
@@ -155,7 +155,7 @@ const PAGES = {
           <ul>
             <li>Paid steps cost credits at the prices published on the <Link to="/pricing">pricing page</Link>. Each button shows its price before you click.</li>
             <li>Credit packs are valid for the period shown when you buy them. Unused credits expire after that period.</li>
-            <li>Prices include GST unless shown otherwise. You get a GST invoice for each purchase.</li>
+            <li>All prices are shown in INR. You get an invoice for each purchase.</li>
             <li>Refunds follow our <Link to="/refunds">refund policy</Link>.</li>
           </ul>
         ),

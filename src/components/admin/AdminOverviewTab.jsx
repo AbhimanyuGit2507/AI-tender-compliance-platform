@@ -45,12 +45,12 @@ export function AdminOverviewTab({ metrics, error = null, onRetry }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
         <Kpi
-          label="Revenue (all time, incl. GST)"
+          label="Revenue (all time)"
           value={inr(metrics.revenue_inr_incl_gst)}
           note={`${num(metrics.paid_orders)} paid orders · avg ${inr(metrics.avg_order_value_inr)}`}
         />
         <Kpi
-          label="Revenue (30 days, incl. GST)"
+          label="Revenue (30 days)"
           value={inr(metrics.revenue_30d_inr_incl_gst)}
           note="Paid Razorpay orders; demo orders excluded"
         />

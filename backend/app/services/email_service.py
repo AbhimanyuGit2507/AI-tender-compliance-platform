@@ -489,14 +489,11 @@ BidBharo · Questions? Reply to this email or write to support@bidbharo.com.
         payment_id: str, order_id: str, invoice_no: str, tenant_id: uuid.UUID | None = None,
         related_id: str | None = None,
     ) -> dict[str, Any]:
-        base_amount = round(amount_inr / 1.18, 2)
-        cgst = sgst = round((amount_inr - base_amount) / 2, 2)
         rows = "".join(
             f'<tr><td style="color:#6b7280;padding:4px 12px 4px 0;">{_e(k)}</td><td style="text-align:right;">{_e(v)}</td></tr>'
             for k, v in (
                 ("Invoice", invoice_no), ("Payment reference", payment_id), ("Order reference", order_id),
-                ("Taxable value", f"₹{base_amount:.2f}"), ("CGST (9%)", f"₹{cgst:.2f}"),
-                ("SGST (9%)", f"₹{sgst:.2f}"), ("Total paid", f"₹{amount_inr:.2f}"),
+                ("Total paid", f"₹{amount_inr:.2f}"),
             )
         )
         inner = f"""
@@ -504,12 +501,13 @@ BidBharo · Questions? Reply to this email or write to support@bidbharo.com.
         <p>Thank you, {_e(company_name)}. <strong>{_e(credits_added)} credits</strong> ({_e(plan_name)}) are in your account.</p>
         <p>Credits valid for 12 months.</p>
         <table role="presentation" style="font-size:13px;width:100%;">{rows}</table>
-        {self._button(self._url("/credits"), "See your credit history")}
+        <p style="font-size:12px;color:#6b7280;margin-top:12px;">This is a payment invoice. No GST is charged.</p>
+        {self._button(self._url("/billing"), "See your invoices")}
         """
         return await self._send_brevo_email(
             to_email=to_email,
             subject=f"Receipt {invoice_no}: ₹{amount_inr:.0f} for {plan_name}",
-            html_content=self._base_email_shell("Payment receipt", "Receipt", inner),
+            html_content=self._base_email_shell("Payment invoice", "Invoice", inner),
             template_type="payment_invoice",
             tenant_id=tenant_id,
             related_id=related_id,

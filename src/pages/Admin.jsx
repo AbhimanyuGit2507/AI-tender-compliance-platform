@@ -9,6 +9,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Lock,
+  BookOpen,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { PageHeader } from '../components/common/PageHeader';
@@ -18,6 +19,7 @@ import { AdminOverviewTab } from '../components/admin/AdminOverviewTab';
 import { AdminCustomersTab } from '../components/admin/AdminCustomersTab';
 import { AdminPlansTab } from '../components/admin/AdminPlansTab';
 import { AdminLogsTab } from '../components/admin/AdminLogsTab';
+import { AdminBlogsTab } from '../components/admin/AdminBlogsTab';
 import { AdminModals } from '../components/admin/AdminModals';
 
 const ADMIN_EMAILS = [
@@ -397,6 +399,7 @@ export function Admin() {
           { id: 'overview', label: 'Overview', icon: LayoutDashboard },
           { id: 'customers', label: 'Customer CRM', icon: Users, badge: tenantsTotal ? `${tenantsTotal}` : null },
           { id: 'plans', label: 'Plans & Pricing Engine', icon: CreditCard },
+          { id: 'blogs', label: 'Blog Posts', icon: BookOpen },
           { id: 'logs', label: 'Audit Trail & Brevo Logs', icon: Terminal },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -483,6 +486,11 @@ export function Admin() {
           showToast={showToast}
           fetchPlans={fetchPlans}
         />
+      )}
+
+      {/* ── TAB 4: BLOG POSTS CMS ───────────────────────────────────────── */}
+      {activeTab === 'blogs' && (
+        <AdminBlogsTab showToast={showToast} />
       )}
 
       {/* ── TAB 6: AUDIT TRAIL & LOGS ───────────────────────────────────── */}

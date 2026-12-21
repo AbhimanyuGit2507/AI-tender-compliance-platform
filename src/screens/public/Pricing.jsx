@@ -22,9 +22,8 @@ function planList(data) {
   return [];
 }
 
-function gstNote(plan) {
-  const included = plan.gst_included ?? plan.price_includes_gst;
-  return included === false ? '+18% GST' : 'Includes 18% GST';
+function priceNote() {
+  return 'Final price · No GST';
 }
 
 function Packs() {
@@ -49,7 +48,7 @@ function Packs() {
             {p.price_inr != null && (
               <p className="pub-pack-price">
                 <span className="money">{formatINR(p.price_inr)}</span>
-                <span className="small muted">{gstNote(p)}</span>
+                <span className="small muted">{priceNote()}</span>
               </p>
             )}
             <dl className="pub-pack-facts small">
@@ -112,7 +111,7 @@ export default function Pricing() {
 
         <section className="pub-block" aria-labelledby="packs-title">
           <h2 id="packs-title">Credit packs</h2>
-          <p className="muted">Buy credits after you create your account. Payment by UPI, card or net banking through Razorpay. You get a GST invoice for every purchase.</p>
+          <p className="muted">Buy credits after you create your account. Payment by UPI, card or net banking through Razorpay. You get an invoice for every purchase.</p>
           <Packs />
           <p className="small muted">
             Purchased credits can’t be refunded, except for duplicate or failed payments. See the <Link to="/refunds">refund policy</Link>.

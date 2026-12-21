@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CheckCircle2, XCircle, Lock, Building2, Trash2,
@@ -8,6 +9,7 @@ import { useTitle } from '../../lib/useTitle';
 import { WELCOME_COPY } from '../../lib/site';
 import { useAuth } from '../../context/AuthContext';
 import { DEFAULT_COSTS, useCredits } from '../../data/hooks';
+import api from '../../services/api';
 import PublicLayout from './PublicLayout';
 import HeroCarousel from './HeroCarousel';
 import './landing.css';
@@ -174,6 +176,15 @@ export default function Landing() {
   const primary = isAuthenticated
     ? { to: '/today', label: 'Go to Today' }
     : { to: '/try', label: 'Read a tender free' };
+  const [blogPosts, setBlogPosts] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    api.listBlogPosts({ limit: 3 })
+      .then((res) => { if (active && Array.isArray(res?.posts)) setBlogPosts(res.posts); })
+      .catch(() => { /* optional section; keep landing clean if offline */ });
+    return () => { active = false; };
+  }, []);
 
   return (
     <PublicLayout footerNote={PHOTO_CREDIT}>
@@ -284,6 +295,36 @@ export default function Landing() {
           </div>
         </div>
       </section>
+
+      {blogPosts.length > 0 && (
+        <section className="lp-band" aria-labelledby="blog-title">
+          <div className="pub-wrap">
+            <div className="pub-blog-home-head">
+              <h2 id="blog-title">Guides and updates</h2>
+              <Link to="/blog" className="small strong">See all articles</Link>
+            </div>
+            <ul className="pub-blog-grid">
+              {blogPosts.map((post) => (
+                <li key={post.id} className="panel pub-blog-card">
+                  {post.cover_image_url && (
+                    <Link to={`/blog/${post.slug}`} className="pub-blog-cover-link">
+                      <img src={post.cover_image_url} alt="" className="pub-blog-cover" loading="lazy" />
+                    </Link>
+                  )}
+                  <div className="pub-blog-card-body">
+                    <div className="pub-blog-meta xsmall muted">
+                      <span className="pub-blog-cat">{post.category}</span>
+                      <span>{post.read_time_minutes || 3} min read</span>
+                    </div>
+                    <h3><Link to={`/blog/${post.slug}`}>{post.title}</Link></h3>
+                    {post.excerpt && <p className="muted small">{post.excerpt}</p>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
 
       <section id="faq" className="lp-band" aria-labelledby="faq-title">
         <div className="pub-wrap lp-faq-wrap">

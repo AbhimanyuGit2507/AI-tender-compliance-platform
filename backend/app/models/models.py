@@ -906,3 +906,35 @@ class Notification(Base):
         UniqueConstraint("tenant_id", "dedupe_key", name="uq_notifications_tenant_dedupe"),
         Index("ix_notifications_tenant_created", "tenant_id", "created_at"),
     )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 26 — blog_posts (public blog managed from Admin panel)
+# ════════════════════════════════════════════════════════════════════
+
+class BlogPost(Base):
+    __tablename__ = "blog_posts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    slug: Mapped[str] = mapped_column(String(180), unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="Tender Guides")
+    cover_image_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    author_name: Mapped[str] = mapped_column(String(120), nullable=False, default="BidBharo Team")
+    read_time_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), default=_now, onupdate=_now
+    )
+
+    __table_args__ = (
+        CheckConstraint("status IN ('draft', 'published')", name="ck_blog_posts_status"),
+        Index("ix_blog_posts_status_published", "status", "published_at"),
+    )

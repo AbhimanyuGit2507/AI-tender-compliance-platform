@@ -84,6 +84,16 @@ DEV_SCHEMA_PATCHES: list[str] = [
     # PLAN-4 A3: OTP codes never stay in stored subjects (production: backend/scripts/scrub_otp_subjects.py).
     "UPDATE email_logs SET subject = 'Your BidBharo sign-in code' "
     "WHERE template_type = 'otp' AND subject <> 'Your BidBharo sign-in code'",
+    # 0009_blog_posts
+    "CREATE TABLE IF NOT EXISTS blog_posts ("
+    "id UUID PRIMARY KEY, slug VARCHAR(180) NOT NULL UNIQUE, title VARCHAR(255) NOT NULL, "
+    "excerpt TEXT NULL, content TEXT NOT NULL, category VARCHAR(64) NOT NULL DEFAULT 'Tender Guides', "
+    "cover_image_url VARCHAR(512) NULL, author_name VARCHAR(120) NOT NULL DEFAULT 'BidBharo Team', "
+    "read_time_minutes INTEGER NOT NULL DEFAULT 3, "
+    "status VARCHAR(16) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')), "
+    "published_at TIMESTAMP NULL, created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL, "
+    "created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())",
+    "CREATE INDEX IF NOT EXISTS ix_blog_posts_status_published ON blog_posts (status, published_at)",
 ]
 
 

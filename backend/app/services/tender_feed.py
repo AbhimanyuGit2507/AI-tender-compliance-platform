@@ -213,11 +213,13 @@ class ITRClient:
             raise TenderFeedError(400, code, body.get("message", "Invalid search filter."))
         raise TenderFeedError(502, code, "Tender feed returned an error.")
 
-    async def search(self, tenant: str | None = None, tenant_cap: int | None = None, **filters: Any) -> dict[str, Any]:
+    async def search(self, tenant: str | None = None, tenant_cap: int | None = None,
+                     ttl: float | None = None, **filters: Any) -> dict[str, Any]:
         unknown = set(filters) - SEARCH_PARAMS
         if unknown:
             raise ValueError(f"Unsupported search filters: {sorted(unknown)}")
-        return await self._request("GET", "/tenders/search", filters, tenant=tenant, tenant_cap=tenant_cap)
+        return await self._request("GET", "/tenders/search", filters, tenant=tenant,
+                                   tenant_cap=tenant_cap, ttl=ttl)
 
     async def tender(self, irn: str, tenant: str | None = None, tenant_cap: int | None = None) -> dict[str, Any]:
         """One tender in full. It already lists its documents, so /documents is never needed."""

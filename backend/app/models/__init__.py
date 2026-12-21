@@ -28,6 +28,7 @@ from app.models.models import (
     StoredFile,
     Instrument,
     Notification,
+    BlogPost,
 )
 
 __all__ = [
@@ -59,5 +60,6 @@ __all__ = [
     "StoredFile",
     "Instrument",
     "Notification",
+    "BlogPost",
 ]
 

@@ -9,19 +9,24 @@ import { SITE } from '../../lib/site';
 export const SUPPORT_EMAIL = SITE.supportEmail;
 export const SUPPORT_HOURS = SITE.supportHours;
 
-// Client-requested top nav (Home · Solutions · Contact), plus Pricing from the spec.
-// "Solutions" points at the How it works section; there is no blog content yet.
+// Client-requested top nav (Home · Find tenders · Solutions · Pricing · Blog · Contact).
 const NAV = [
   { to: '/', label: 'Home' },
+  { to: '/explore', label: 'Find tenders' },
   { to: '/#how-it-works', label: 'Solutions', hash: true },
   { to: '/pricing', label: 'Pricing' },
+  { to: '/blog', label: 'Blog' },
   { to: '/contact', label: 'Contact' },
 ];
 
 function NavItem({ item, onClick }) {
   const { pathname, hash } = useLocation();
   const onHow = pathname === '/' && hash === '#how-it-works';
-  const current = item.hash ? onHow : item.to === '/' ? pathname === '/' && !onHow : pathname === item.to;
+  const current = item.hash
+    ? onHow
+    : item.to === '/'
+      ? pathname === '/' && !onHow
+      : pathname === item.to || pathname.startsWith(`${item.to}/`);
   return (
     <Link to={item.to} className="pub-nav-link" aria-current={current ? 'page' : undefined} onClick={onClick}>
       {item.label}
@@ -123,7 +128,9 @@ function Footer({ note }) {
         <nav aria-label="Product" className="pub-footer-col">
           <h2>Product</h2>
           <Link to="/#how-it-works">How it works</Link>
+          <Link to="/explore">Find tenders</Link>
           <Link to="/pricing">Pricing</Link>
+          <Link to="/blog">Blog</Link>
           <Link to="/try">Check a tender free</Link>
           <Link to="/signup">Create free account</Link>
           <Link to="/login">Sign in</Link>

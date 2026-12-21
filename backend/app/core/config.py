@@ -159,6 +159,8 @@ class Settings(BaseSettings):
     itr_tenant_daily_calls: int = 60            # billed (uncached) browse calls per tenant per IST day
     itr_free_tenant_daily_calls: int = 15       # same, for tenants that have never bought credits (Rs 7.50/day)
     itr_global_daily_calls: int = 600           # all tenants + digests; Rs 0.50 each, so Rs 300/day at most
+    itr_public_daily_calls: int = 80            # dedicated cap for anonymous /explore browsing (Rs 40/day at most)
+    itr_public_cache_ttl_seconds: int = 1800    # 30-min cache for public searches
     itr_min_wallet_inr: float = 5.0             # stop spending below this wallet balance
     itr_max_import_docs: int = 6
     itr_detail_db_ttl_seconds: int = 43200      # tender detail cached in Postgres, shared by all tenants

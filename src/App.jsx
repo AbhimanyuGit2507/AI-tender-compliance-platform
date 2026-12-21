@@ -10,6 +10,10 @@ import { SITE } from './lib/site';
 
 const Landing = lazy(() => import('./screens/public/Landing'));
 const Pricing = lazy(() => import('./screens/public/Pricing'));
+const Explore = lazy(() => import('./screens/public/Explore'));
+const ExploreTender = lazy(() => import('./screens/public/ExploreTender'));
+const Blog = lazy(() => import('./screens/public/Blog').then((m) => ({ default: m.Blog })));
+const BlogPost = lazy(() => import('./screens/public/Blog').then((m) => ({ default: m.BlogPost })));
 const Try = lazy(() => import('./screens/public/Try'));
 const SignIn = lazy(() => import('./screens/public/SignIn'));
 const Legal = lazy(() => import('./screens/public/Legal'));
@@ -125,6 +129,8 @@ export default function App() {
                 <Routes>
                   {/* Public */}
                   <Route path="/" element={<Landing />} />
+                  <Route path="/explore" element={<Explore />} />
+                  <Route path="/explore/:irn" element={<ExploreTender />} />
                   <Route path="/pricing" element={<Pricing />} />
                   <Route path="/try" element={<Try />} />
                   <Route path="/login" element={<RequireGuest><SignIn mode="login" /></RequireGuest>} />
@@ -137,7 +143,8 @@ export default function App() {
                   <Route path="/privacy-policy" element={<Navigate to="/privacy" replace />} />
                   <Route path="/terms-and-conditions" element={<Navigate to="/terms" replace />} />
                   <Route path="/solutions" element={<Navigate to="/#how-it-works" replace />} />
-                  <Route path="/blog" element={<Navigate to="/" replace />} />
+                  <Route path="/blog" element={<Blog />} />
+                  <Route path="/blog/:slug" element={<BlogPost />} />
                   <Route path="/faq" element={<Navigate to="/#faq" replace />} />
 
                   {/* App */}

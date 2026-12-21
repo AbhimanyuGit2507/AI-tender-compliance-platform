@@ -18,6 +18,7 @@ from app.api import (
     advanced_ai,
     alerts,
     auth,
+    blog,
     boq,
     company,
     compliance,
@@ -191,8 +192,8 @@ def create_app() -> FastAPI:
     async def rate_limiting_middleware(request: Request, call_next):
         path = request.url.path
 
-        # Only apply strict rate limits to sensitive auth actions
-        if request.method == "POST" and any(
+        # Apply rate limits to sensitive auth actions and anonymous public discovery browsing
+        is_auth_limit = request.method == "POST" and any(
             path.startswith(prefix) for prefix in [
                 "/api/auth/login",
                 "/api/auth/register",
@@ -200,12 +201,16 @@ def create_app() -> FastAPI:
                 "/api/auth/otp/verify",
                 "/api/auth/google",
             ]
-        ):
+        )
+        is_public_discovery_limit = request.method == "GET" and path.startswith("/api/discovery/public/")
+
+        if is_auth_limit or is_public_discovery_limit:
             from app.core.rate_limiter import get_client_ip
             client_ip = get_client_ip(request)
 
-            rate_limit_key = f"ratelimit:{client_ip}:{path.replace('/', '_')}"
-            max_requests = 20  # 20 attempts per minute
+            bucket = "public_discovery" if is_public_discovery_limit else path.replace("/", "_")
+            rate_limit_key = f"ratelimit:{client_ip}:{bucket}"
+            max_requests = 30 if is_public_discovery_limit else 20
             window_seconds = 60
 
             try:
@@ -291,6 +296,7 @@ def create_app() -> FastAPI:
     app.include_router(advanced_ai.router)
     app.include_router(plans.router)
     app.include_router(admin.router)
+    app.include_router(blog.router)
     app.include_router(newsletter.router)
     app.include_router(discovery.router)
     app.include_router(alerts.router)

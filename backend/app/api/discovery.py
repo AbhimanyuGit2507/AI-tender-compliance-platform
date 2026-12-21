@@ -29,13 +29,13 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db, get_session_factory
 from app.core.security import CurrentUser, get_registered_user
-from app.models import CompanyFact, Tenant, Tender, TenderDocument
+from app.models import CompanyFact, FeedTender, Tenant, Tender, TenderDocument
 from app.services.procurement_math import Project, check_msme_exemption, check_similar_work
 from app.services.storage import get_storage_backend, make_storage_key
 from app.services import credits as credits_svc
@@ -213,6 +213,211 @@ def _parse_dt(value: str | None) -> datetime | None:
     except ValueError:
         return None
     return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+PUBLIC_BUCKET = "public"
+PUBLIC_MAX_PAGE = 5
+
+
+class PublicTenderItem(BaseModel):
+    external_id: str
+    title: str
+    authority: str | None
+    portal: str | None
+    portal_tender_id: str | None
+    category: str | None
+    state: str | None
+    district: str | None
+    estimated_value_inr: float | None
+    emd_inr: float | None
+    published_at: str | None
+    closing_at: str | None
+    status: str
+    source_url: str
+
+
+class PublicFeedResponse(BaseModel):
+    total_count: int
+    page: int
+    has_more: bool
+    max_guest_page: int = PUBLIC_MAX_PAGE
+    cached_fallback: bool = False
+    feed: list[PublicTenderItem]
+
+
+async def _public_fallback_feed(
+    db: AsyncSession,
+    *,
+    q: str | None,
+    state: str | None,
+    category: str | None,
+    page: int,
+    page_size: int = 20,
+) -> PublicFeedResponse:
+    """Serve recently cached tenders from Postgres when the live public quota or upstream is unavailable."""
+    rows = (
+        await db.execute(select(FeedTender).order_by(desc(FeedTender.fetched_at)).limit(200))
+    ).scalars().all()
+    q_low = (q or "").strip().lower()
+    st_low = (state or "").strip().lower()
+    cat_low = (category or "").strip().lower()
+
+    matched: list[PublicTenderItem] = []
+    for row in rows:
+        t = row.payload or {}
+        if t.get("status") not in (None, "active"):
+            continue
+        title = t.get("title") or "Untitled tender"
+        buyer_raw = t.get("buyer")
+        authority = (
+            ", ".join(buyer_raw.get("chain") or [])
+            if isinstance(buyer_raw, dict)
+            else (buyer_raw if isinstance(buyer_raw, str) else None)
+        )
+        loc = t.get("location") if isinstance(t.get("location"), dict) else {}
+        t_state = t.get("state") or loc.get("state")
+        t_district = t.get("district") or loc.get("district")
+        t_cat = t.get("category")
+        if q_low and q_low not in f"{title} {authority or ''} {t.get('ref_no') or ''}".lower():
+            continue
+        if st_low and (t_state or "").lower() != st_low:
+            continue
+        if cat_low and (t_cat or "").lower() != cat_low:
+            continue
+        src = t.get("source") if isinstance(t.get("source"), dict) else {}
+        dates = t.get("dates") if isinstance(t.get("dates"), dict) else {}
+        matched.append(PublicTenderItem(
+            external_id=t.get("irn") or row.irn,
+            title=title,
+            authority=authority,
+            portal=src.get("name"),
+            portal_tender_id=src.get("tender_id") or t.get("ref_no"),
+            category=t_cat,
+            state=t_state,
+            district=t_district,
+            estimated_value_inr=t.get("value_inr"),
+            emd_inr=t.get("emd_inr"),
+            published_at=t.get("published_at") or dates.get("published"),
+            closing_at=t.get("closing_at") or dates.get("bid_submission_end"),
+            status=t.get("status") or "active",
+            source_url=t.get("url") or "",
+        ))
+
+    start = max(0, (page - 1) * page_size)
+    slice_items = matched[start:start + page_size]
+    return PublicFeedResponse(
+        total_count=len(matched),
+        page=page,
+        has_more=(start + page_size) < len(matched) and page < PUBLIC_MAX_PAGE,
+        max_guest_page=PUBLIC_MAX_PAGE,
+        cached_fallback=True,
+        feed=slice_items,
+    )
+
+
+# ── Public Read-Only Discovery Routes (Wallet-Safe) ──────────────────
+
+@router.get("/public/feed", response_model=PublicFeedResponse)
+async def get_public_discovery_feed(
+    q: str | None = Query(None, max_length=200),
+    state: str | None = Query(None, description="State slug, e.g. maharashtra"),
+    category: str | None = Query(None, description="works | goods | services | consultancy"),
+    min_value: float | None = Query(None, ge=0),
+    max_value: float | None = Query(None, ge=0),
+    closing_within_days: int | None = Query(None, ge=1, le=365),
+    sort: str | None = Query(None, pattern="^(relevance|closing|newest|value|value_asc)$"),
+    page: int = Query(1, ge=1, le=PUBLIC_MAX_PAGE),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Public, read-only tender listings browse (no auth, no Company Vault scoring, no downloads).
+    Protected by a dedicated daily cap, 30-min cache, max guest page, and Postgres cache fallback.
+    """
+    settings = get_settings()
+    feed = get_tender_feed()
+    if feed is None:
+        return await _public_fallback_feed(db, q=q, state=state, category=category, page=page)
+
+    try:
+        data = await feed.search(
+            q=q, state=state, category=category,
+            min_value=min_value, max_value=max_value,
+            closing_within_days=closing_within_days,
+            sort=sort, page=page, status="active",
+            tenant=PUBLIC_BUCKET,
+            tenant_cap=settings.itr_public_daily_calls,
+            ttl=settings.itr_public_cache_ttl_seconds,
+        )
+    except TenderFeedError as exc:
+        logger.warning("public_discovery_feed_fallback", status=exc.status_code, code=exc.code)
+        fallback = await _public_fallback_feed(db, q=q, state=state, category=category, page=page)
+        if fallback.feed or exc.status_code in (429, 502, 503):
+            return fallback
+        raise _feed_http_error(exc) from exc
+
+    items: list[PublicTenderItem] = []
+    for t in data.get("tenders", []):
+        src = t.get("source") or {}
+        items.append(PublicTenderItem(
+            external_id=t["irn"],
+            title=t.get("title") or "Untitled tender",
+            authority=t.get("buyer"),
+            portal=src.get("name"),
+            portal_tender_id=src.get("tender_id"),
+            category=t.get("category"),
+            state=t.get("state"),
+            district=t.get("district"),
+            estimated_value_inr=t.get("value_inr"),
+            emd_inr=t.get("emd_inr"),
+            published_at=t.get("published_at"),
+            closing_at=t.get("closing_at"),
+            status=t.get("status", "active"),
+            source_url=t.get("url", ""),
+        ))
+
+    return PublicFeedResponse(
+        total_count=int(data.get("total", len(items))),
+        page=int(data.get("page", page)),
+        has_more=bool(data.get("has_more")) and page < PUBLIC_MAX_PAGE,
+        max_guest_page=PUBLIC_MAX_PAGE,
+        cached_fallback=False,
+        feed=items,
+    )
+
+
+@router.get("/public/tender/{irn}")
+async def get_public_discovery_tender(irn: str = IRN):
+    """
+    Public read-only tender preview (metadata + document names only, no downloads or URLs).
+    Shared Postgres `feed_tenders` cache serves repeat views at zero upstream cost.
+    """
+    settings = get_settings()
+    feed = get_tender_feed()
+    if feed is None:
+        async with get_session_factory()() as db:
+            row = await db.get(FeedTender, irn)
+        if not row:
+            raise HTTPException(status_code=503, detail="Live tender feed is not configured.")
+        t = row.payload or {}
+    else:
+        try:
+            t = await tender_library.get_tender(feed, irn, PUBLIC_BUCKET, settings.itr_public_daily_calls)
+        except TenderFeedError as exc:
+            raise _feed_http_error(exc) from exc
+
+    keep = ("irn", "title", "description", "ref_no", "buyer", "source", "category", "tender_type",
+            "form_of_contract", "covers", "value_inr", "emd_inr", "fee_inr", "dates", "location",
+            "status", "flags", "corrigenda", "url", "last_changed", "other_fields")
+    raw_docs = t.get("documents") or []
+    safe_docs = [
+        {"id": d.get("id"), "name": d.get("name"), "kind": d.get("kind"), "size_bytes": d.get("size_bytes")}
+        for d in raw_docs if isinstance(d, dict)
+    ]
+    return {
+        **{k: t.get(k) for k in keep},
+        "documents": safe_docs,
+        "requires_auth_for_documents": True,
+    }
 
 
 # ── Routes ───────────────────────────────────────────────────────────

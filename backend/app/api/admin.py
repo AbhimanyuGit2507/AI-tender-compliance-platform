@@ -99,7 +99,7 @@ _REAL_TENANT = """NOT (EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AN
 
 async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None = None) -> dict[str, Any]:
     """
-    Business KPIs from money and ledger facts only. Revenue = paid, non-demo Razorpay orders (incl. GST).
+    Business KPIs from money and ledger facts only. Revenue = paid, non-demo Razorpay orders.
     Stage counts = distinct (tenant, tender) with a debit or daily-free ledger key (refunded debits are re-keyed
     to refunded:, so they drop out). tenant_ids scopes every figure (tests); None = whole platform.
     """

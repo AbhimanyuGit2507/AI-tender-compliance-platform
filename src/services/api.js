@@ -798,6 +798,24 @@ class ApiService {
     return await this.request(`/api/discovery/feed?${params.toString()}`);
   }
 
+  async getPublicDiscoveryFeed({ q, state, category, closingWithinDays, minValue, maxValue, sort, page = 1 } = {}) {
+    const params = new URLSearchParams();
+    const set = (k, v) => { if (v !== undefined && v !== null && v !== '' && v !== 'all') params.set(k, String(v)); };
+    set('q', q);
+    set('state', state);
+    set('category', category);
+    set('closing_within_days', closingWithinDays);
+    set('min_value', minValue);
+    set('max_value', maxValue);
+    set('sort', sort);
+    set('page', page);
+    return await this.request(`/api/discovery/public/feed?${params.toString()}`);
+  }
+
+  async getPublicDiscoveryTender(irn) {
+    return await this.request(`/api/discovery/public/tender/${encodeURIComponent(irn)}`);
+  }
+
   async getDiscoveryTender(irn) {
     return await this.request(`/api/discovery/tender/${encodeURIComponent(irn)}`);
   }
@@ -969,6 +987,49 @@ class ApiService {
     if (search) params.set('recipient', search);
     const qs = params.toString() ? `?${params.toString()}` : '';
     return await this.request(`/api/admin/email-logs${qs}`);
+  }
+
+  // ── Blog (public read + admin CRUD) ───────────────────────────────
+  async listBlogPosts({ q = '', category = '', limit = 20, offset = 0 } = {}) {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (category) params.set('category', category);
+    if (limit) params.set('limit', String(limit));
+    if (offset) params.set('offset', String(offset));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return await this.request(`/api/blog/posts${qs}`);
+  }
+
+  async getBlogPost(slug) {
+    return await this.request(`/api/blog/posts/${encodeURIComponent(slug)}`);
+  }
+
+  async getAdminBlogPosts({ status = '', q = '' } = {}) {
+    const params = new URLSearchParams();
+    if (status) params.set('status', status);
+    if (q) params.set('q', q);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return await this.request(`/api/admin/blog/posts${qs}`);
+  }
+
+  async createAdminBlogPost(postData) {
+    return await this.request('/api/admin/blog/posts', {
+      method: 'POST',
+      body: JSON.stringify(postData),
+    });
+  }
+
+  async updateAdminBlogPost(postId, postData) {
+    return await this.request(`/api/admin/blog/posts/${encodeURIComponent(postId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(postData),
+    });
+  }
+
+  async deleteAdminBlogPost(postId) {
+    return await this.request(`/api/admin/blog/posts/${encodeURIComponent(postId)}`, {
+      method: 'DELETE',
+    });
   }
 }
 
