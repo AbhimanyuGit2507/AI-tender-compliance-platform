@@ -41,6 +41,7 @@ STAGE_CREDIT_COSTS: dict[str, int] = {
     "audit_review": 5,
     "boq_export": 5,
     "documents_unlock": 10,  # download a live tender's files; counts toward its read
+    "mock_committee": 25,  # optional experimental AI upsell readout (gated by ENABLE_EXPERIMENTAL_AI)
 }
 ONE_TIME_TENDER_STAGES = {"stage1_screening", "stage2_eligibility", "stage3_compile"}
 
@@ -210,7 +211,68 @@ async def charge(
 
     logger.info("credits_charged", tenant_id=str(tenant_id), tender_id=str(tender_id) if tender_id else None,
                 stage=stage, cost=cost, balance=balance, daily_pass=bool(daily_key), user_id=str(user_id))
+    from app.core.config import get_settings
+    threshold = int(get_settings().low_credit_threshold or 25)
+    if cost > 0 and balance < threshold:
+        _schedule_low_credit_warning(tenant_id, balance, threshold)
     return ChargeResult(stage, cost, balance, daily_pass_used=bool(daily_key), ledger_id=entry.id)
+
+
+def _schedule_low_credit_warning(tenant_id, balance: int, threshold: int) -> None:
+    """Non-blocking, deduped low-credit email + WhatsApp alert when balance drops below threshold."""
+    try:
+        import asyncio
+        loop = asyncio.get_running_loop()
+        loop.create_task(_send_low_credit_warning_safe(tenant_id, balance, threshold))
+    except Exception:
+        pass
+
+
+async def _send_low_credit_warning_safe(tenant_id, balance: int, threshold: int) -> None:
+    try:
+        from datetime import timedelta
+        from app.core.config import get_settings
+        from app.core.database import db_session
+        from app.models import EmailLog, Tenant, User
+        from app.services.email_service import get_email_service
+        from app.services.whatsapp_service import notify_user_whatsapp
+
+        cutoff = datetime.utcnow() - timedelta(days=7)
+        async with db_session() as db:
+            recent = (
+                await db.execute(
+                    select(EmailLog.id).where(
+                        EmailLog.tenant_id == tenant_id,
+                        EmailLog.template_type == "low_credits",
+                        EmailLog.created_at >= cutoff,
+                    ).limit(1)
+                )
+            ).first()
+            if recent is not None:
+                return
+            tenant = await db.get(Tenant, tenant_id)
+            users = (
+                await db.execute(
+                    select(User).where(
+                        User.tenant_id == tenant_id,
+                        User.email.is_not(None),
+                        User.is_anonymous.is_(False),
+                    )
+                )
+            ).scalars().all()
+        if not tenant or not users:
+            return
+        email_svc = get_email_service()
+        base = get_settings().public_app_url.rstrip("/")
+        for u in users:
+            await email_svc.send_low_credit_warning(
+                u.email, tenant.name or "your company", balance, threshold=threshold, tenant_id=tenant_id
+            )
+            await notify_user_whatsapp(
+                u, "low_credits_alert", [str(balance), f"{base}/billing"], related_id=f"low_credits:{tenant_id}"
+            )
+    except Exception as exc:
+        logger.warning("low_credit_alert_failed", tenant_id=str(tenant_id), error=str(exc)[:200])
 
 
 async def refund(

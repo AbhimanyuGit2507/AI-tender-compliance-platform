@@ -146,16 +146,11 @@ async def confirm_newsletter(token: str, db: AsyncSession = Depends(get_db)):
     )
 
 
-@router.post("/unsubscribe")
-async def unsubscribe_newsletter(
-    body: UnsubscribeRequest,
-    db: AsyncSession = Depends(get_db),
-):
-    """Unsubscribe with the signed token from a newsletter email. An email address alone is refused (400)."""
-    if not body.token:
+async def _perform_unsubscribe(token: str | None, db: AsyncSession) -> None:
+    if not token:
         raise HTTPException(status_code=400, detail={"code": "token_required"})
     try:
-        clean_email = read_token(body.token, UNSUBSCRIBE_PURPOSE, _no_salt)
+        clean_email = read_token(token, UNSUBSCRIBE_PURPOSE, _no_salt)
     except InvalidToken:
         raise HTTPException(status_code=400, detail={"code": "invalid_token"})
 
@@ -177,6 +172,27 @@ async def unsubscribe_newsletter(
     except Exception as e:
         logger.warning("newsletter_brevo_unsub_failed", email=clean_email, error=str(e))
 
+
+@router.get("/unsubscribe", response_class=HTMLResponse)
+async def unsubscribe_newsletter_get(token: str | None = None, db: AsyncSession = Depends(get_db)):
+    """One-click email footer unsubscribe link."""
+    await _perform_unsubscribe(token, db)
+    return HTMLResponse(
+        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Unsubscribed</title></head>"
+        "<body style='font-family:sans-serif;padding:40px;'><h1>Unsubscribed</h1>"
+        "<p>You have been unsubscribed from BidBharo newsletters and marketing updates.</p>"
+        f"<p><a href='{escape(_api_url('/'))}'>Back to BidBharo</a></p></body></html>"
+    )
+
+
+@router.post("/unsubscribe")
+async def unsubscribe_newsletter(
+    body: UnsubscribeRequest | None = None,
+    token: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Unsubscribe with signed token (supports JSON body or RFC 8058 One-Click query param)."""
+    await _perform_unsubscribe(token or (body.token if body else None), db)
     return {"success": True, "message": "You have been unsubscribed from BidBharo newsletters and product updates."}
 
 

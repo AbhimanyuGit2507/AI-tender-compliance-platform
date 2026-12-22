@@ -712,6 +712,49 @@ async def evaluate_compliance_for_tenant(
 
     await db.commit()
 
+    # Notify once per tender when restrictive/non-compliant clauses warrant pre-bid clarification queries.
+    try:
+        from app.models import EmailLog, User
+        from app.services.email_service import get_email_service
+
+        flagged_count = (
+            await db.execute(
+                select(func.count(ComplianceResult.id)).where(
+                    ComplianceResult.tender_id == tender_id,
+                    ComplianceResult.tenant_id == tenant_id,
+                    ComplianceResult.status.in_(["NON_COMPLIANT", "NEEDS_REVIEW", "CONFLICTING"]),
+                )
+            )
+        ).scalar() or 0
+        if flagged_count > 0:
+            rel_id = f"prebid:{tender_id}"
+            already = (
+                await db.execute(
+                    select(EmailLog.id).where(
+                        EmailLog.template_type == "prebid_queries",
+                        EmailLog.related_id == rel_id,
+                    ).limit(1)
+                )
+            ).first()
+            if already is None:
+                users = (
+                    await db.execute(
+                        select(User).where(
+                            User.tenant_id == tenant_id,
+                            User.email.is_not(None),
+                            User.is_anonymous.is_(False),
+                            User.tender_alerts_opt_in.is_(True),
+                        )
+                    )
+                ).scalars().all()
+                email_svc = get_email_service()
+                for u in users:
+                    await email_svc.send_prebid_queries_alert(
+                        u.email, "your company", tender.title, int(flagged_count), tender_id, tenant_id=tenant_id
+                    )
+    except Exception as exc:
+        logger.warning("prebid_notify_failed", tender_id=str(tender_id), error=str(exc)[:200])
+
     overall_status = "COMPLIANT" if verdict == "ELIGIBLE" else (
         "PARTIALLY_COMPLIANT" if verdict in ("CONDITIONALLY_ELIGIBLE", "PROFILE_INCOMPLETE") else "NON_COMPLIANT"
     )
@@ -803,3 +846,165 @@ async def get_pre_bid_queries(
         "total_queries": len(queries),
         "queries": queries,
     }
+
+
+@router.get("/{tender_id}/pre-bid-queries/export")
+async def export_pre_bid_queries_docx(
+    tender_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Export a formal Pre-Bid Clarification Request Letter (.docx) on the tenant's Company Letterhead."""
+    import io
+    from datetime import date
+    from docx import Document
+    from docx.shared import Inches, Pt, RGBColor
+    from fastapi.responses import Response
+    from app.models import CompanyFact, Tenant
+
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "eligibility")
+    tender = (
+        await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))
+    ).scalar_one_or_none()
+    if tender is None:
+        raise HTTPException(status_code=404, detail="Tender not found")
+
+    tenant = await db.get(Tenant, user.tenant_id)
+    facts = (
+        await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id))
+    ).scalars().all()
+    letterhead_cfg: dict = {}
+    signatory = ""
+    designation = ""
+    address = ""
+    for f in facts:
+        k = (f.fact_key or "").lower()
+        if k == "company_letterhead_config" and isinstance(f.json_payload, dict):
+            letterhead_cfg = f.json_payload
+        elif k == "signatory_name" and not signatory and f.raw_value:
+            signatory = f.raw_value
+        elif k == "signatory_designation" and not designation and f.raw_value:
+            designation = f.raw_value
+        elif k == "location" and not address and f.raw_value:
+            address = f.raw_value
+
+    rows = (
+        await db.execute(
+            select(ComplianceResult, TenderRequirement)
+            .join(TenderRequirement, ComplianceResult.requirement_id == TenderRequirement.id)
+            .where(
+                ComplianceResult.tender_id == tender_id,
+                ComplianceResult.tenant_id == user.tenant_id,
+                ComplianceResult.status.in_(["NON_COMPLIANT", "NEEDS_REVIEW", "CONFLICTING"]),
+            )
+        )
+    ).all()
+    queries = []
+    for comp, req in rows:
+        if comp.pre_bid_query_draft and isinstance(comp.pre_bid_query_draft, dict):
+            queries.append(comp.pre_bid_query_draft)
+        else:
+            queries.append({
+                "clause_ref": req.clause_ref or "Clause Reference",
+                "existing_provision": req.exact_snippet or req.title,
+                "requested_relaxation": "Request clarification / relaxation to allow broader competitive participation.",
+                "justification": comp.rationale or "To ensure a level playing field and competitive bidding.",
+            })
+
+    doc = Document()
+    company_name = tenant.name if tenant else "Bidder Company"
+    section = doc.sections[0]
+    section.top_margin = Inches(0.8)
+    section.bottom_margin = Inches(0.8)
+    section.left_margin = Inches(0.8)
+    section.right_margin = Inches(0.8)
+
+    # Apply Company Letterhead header/footer when available
+    import base64
+    def _decode_data_url(data_url: str):
+        try:
+            if "," not in data_url:
+                return None
+            _, b64 = data_url.split(",", 1)
+            return io.BytesIO(base64.b64decode(b64))
+        except Exception:
+            return None
+    if letterhead_cfg.get("header_mode") == "image" and letterhead_cfg.get("header_image_data_url"):
+        img_stream = _decode_data_url(letterhead_cfg["header_image_data_url"])
+        if img_stream:
+            hp = section.header.paragraphs[0]
+            hp.add_run().add_picture(img_stream, width=Inches(6.5))
+    elif letterhead_cfg.get("header_text") or company_name:
+        hp = section.header.paragraphs[0]
+        r = hp.add_run(letterhead_cfg.get("header_text") or company_name)
+        r.bold = True
+        r.font.size = Pt(11)
+        r.font.color.rgb = RGBColor(0x01, 0x3D, 0x8D)
+
+    if letterhead_cfg.get("footer_mode") == "image" and letterhead_cfg.get("footer_image_data_url"):
+        f_stream = _decode_data_url(letterhead_cfg["footer_image_data_url"])
+        if f_stream:
+            fp = section.footer.paragraphs[0]
+            fp.add_run().add_picture(f_stream, width=Inches(6.5))
+    elif letterhead_cfg.get("footer_text") or address:
+        fp = section.footer.paragraphs[0]
+        r = fp.add_run(letterhead_cfg.get("footer_text") or address)
+        r.font.size = Pt(8.5)
+        r.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
+    title_p = doc.add_paragraph()
+    tr = title_p.add_run("PRE-BID CLARIFICATION REQUEST")
+    tr.bold = True
+    tr.font.size = Pt(14)
+    tr.font.color.rgb = RGBColor(0x01, 0x3D, 0x8D)
+
+    doc.add_paragraph(f"Date: {date.today().strftime('%d %B %Y')}")
+    doc.add_paragraph(f"To,\n{tender.authority or 'The Tendering Authority'}")
+    sub = doc.add_paragraph()
+    sub_r = sub.add_run(
+        f"Subject: Request for Pre-Bid Clarifications — {tender.title}"
+        + (f" (Ref: {tender.reference_no})" if tender.reference_no else "")
+    )
+    sub_r.bold = True
+    doc.add_paragraph(
+        "Sir / Madam,\n\n"
+        "With reference to the subject tender, we respectfully submit the following pre-bid clarification "
+        "and relaxation requests for your kind consideration in the interest of fair and competitive participation:"
+    )
+
+    if queries:
+        table = doc.add_table(rows=1, cols=5)
+        table.style = "Table Grid"
+        headers = ["#", "Clause Ref", "Existing Provision", "Requested Clarification / Relaxation", "Justification"]
+        for i, h in enumerate(headers):
+            cell = table.rows[0].cells[i]
+            cell.text = ""
+            run = cell.paragraphs[0].add_run(h)
+            run.bold = True
+            run.font.size = Pt(9)
+        for idx, q in enumerate(queries, start=1):
+            row = table.add_row().cells
+            row[0].text = str(idx)
+            row[1].text = str(q.get("clause_ref") or "")
+            row[2].text = str(q.get("existing_provision") or "")
+            row[3].text = str(q.get("requested_relaxation") or "")
+            row[4].text = str(q.get("justification") or "")
+    else:
+        doc.add_paragraph("No restrictive or non-compliant clauses were flagged during preliminary review.")
+
+    doc.add_paragraph(
+        "\nWe request the authority to issue a formal response/corrigendum addressing the above points.\n\n"
+        "Thanking you,\n\n"
+        f"For {company_name}\n"
+        f"{signatory or 'Authorized Signatory'}\n"
+        f"{designation or 'Director / Proprietor'}"
+    )
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    safe_ref = "".join(c if c.isalnum() or c in "-_" else "_" for c in (tender.reference_no or str(tender_id)[:8]))[:40]
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="PreBid_Queries_{safe_ref}.docx"'},
+    )

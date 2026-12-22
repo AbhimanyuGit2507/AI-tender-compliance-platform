@@ -2,11 +2,12 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useInstruments } from '../../data/phase2';
 import { InstrumentDialog } from '../instruments/InstrumentDialog';
-import { AlertTriangle, FileText } from 'lucide-react';
+import { AlertTriangle, FileText, Languages } from 'lucide-react';
 import { Term } from '../../ui';
 import { formatDateTime, formatINRShort } from '../../lib/format';
 import { useOpenPage } from './pdfContext';
 import { CitationChip } from './CitationChip';
+import api from '../../services/api';
 
 const NF = <span className="not-found">Not found in document</span>;
 
@@ -33,19 +34,60 @@ function FactCite({ c }) {
 export function OverviewTab({ t }) {
   const s = t.summary;
   const cites = s.citations && typeof s.citations === 'object' ? s.citations : {};
-  const scope = s.detailed_scope || s.summary;
-  const flags = Array.isArray(s.red_flags) ? s.red_flags : [];
+  const [lang, setLang] = useState('en');
+  const [localized, setLocalized] = useState(() => (s.localized && typeof s.localized === 'object' ? s.localized : {}));
+  const [translating, setTranslating] = useState(false);
+
+  const scope = lang === 'en' ? (s.detailed_scope || s.summary) : (localized[lang]?.scope || s.detailed_scope || s.summary);
+  const flags = lang === 'en'
+    ? (Array.isArray(s.red_flags) ? s.red_flags : [])
+    : (Array.isArray(localized[lang]?.red_flags) ? localized[lang].red_flags : (Array.isArray(s.red_flags) ? s.red_flags : []));
   const docs = Array.isArray(s.key_documents_required) ? s.key_documents_required : [];
   const cover = t.evaluationType
     ? /two|2/i.test(t.evaluationType) ? 'Two cover (technical, then price)' : /single|1/i.test(t.evaluationType) ? 'Single cover' : t.evaluationType
     : null;
 
+  const switchLang = async (next) => {
+    setLang(next);
+    if (next === 'en' || localized[next]) return;
+    setTranslating(true);
+    try {
+      const res = await api.translateTenderSummary(t.id, next);
+      setLocalized((prev) => ({ ...prev, [next]: { scope: res.scope, red_flags: res.red_flags } }));
+    } catch {
+      setLang('en');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
   return (
     <div className="ov-grid">
       <div className="stack">
         <section className="panel">
-          <div className="panel-head"><h2>What the work is</h2></div>
+          <div className="panel-head">
+            <h2>What the work is</h2>
+            <div className="row" role="group" aria-label="Summary language" style={{ gap: 6 }}>
+              <Languages size={14} aria-hidden="true" />
+              {[
+                ['en', 'EN'],
+                ['hi', 'हिन्दी'],
+                ['hinglish', 'Hinglish'],
+              ].map(([code, label]) => (
+                <button
+                  key={code}
+                  type="button"
+                  className={`chip-toggle${lang === code ? ' is-on' : ''}`}
+                  disabled={translating}
+                  onClick={() => switchLang(code)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="panel-body">
+            {translating && <p className="xsmall muted mb-2">Translating summary…</p>}
             {scope ? <p className="prose">{scope}</p> : <p className="not-found">We couldn’t find a scope of work in this document.</p>}
             {s.location && !/^india$/i.test(s.location.trim()) && <p className="small muted mt-3">Location: {s.location}</p>}
           </div>

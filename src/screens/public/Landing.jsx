@@ -27,48 +27,97 @@ const SAMPLE_ROWS = [
 ];
 
 function SampleSheet() {
+  const [tab, setTab] = useState('eligibility');
   return (
     <figure className="esheet lp-sheet" aria-labelledby="esheet-cap">
-      <figcaption id="esheet-cap" className="esheet-cap">Sample eligibility sheet</figcaption>
-      <div className="esheet-head">
-        <p className="row-between xsmall faint">
-          <span>Public Works Department · Building Division 2</span>
-          <span className="badge">Illustration, not a live tender</span>
-        </p>
-        <p className="esheet-title">Construction of boundary wall and internal roads at Government ITI campus</p>
-        <dl className="esheet-facts">
-          <div><dt>Estimated cost</dt><dd className="money">₹1.84 Cr</dd></div>
-          <div><dt>EMD</dt><dd className="money">₹3.68 L</dd></div>
-          <div><dt>Closing</dt><dd className="countdown-soon">Closes in 3 days</dd></div>
-        </dl>
-      </div>
-      <ul className="esheet-rows">
-        {SAMPLE_ROWS.map((r) => {
-          const s = STATUS[r.status];
-          return (
-            <li key={r.page} className={`esheet-row is-${r.status}`}>
-              <span className="esheet-status">
-                <s.Icon aria-hidden="true" />
-                {s.label}
-              </span>
-              <span className="esheet-rule">
-                {r.rule}
-                <span className="esheet-yours">{r.yours}</span>
-              </span>
-              <span className="esheet-page">{r.page}</span>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="esheet-foot">
-        <div className="esheet-verdict">
-          <VerdictStamp verdict="NOT_ELIGIBLE" land />
+      <div className="row-between" style={{ marginBottom: 8, gap: 6, flexWrap: 'wrap' }}>
+        <figcaption id="esheet-cap" className="esheet-cap" style={{ margin: 0 }}>See sample output</figcaption>
+        <div role="tablist" aria-label="Sample output type" style={{ display: 'flex', gap: 6 }}>
+          {[
+            ['eligibility', 'Eligibility Sheet'],
+            ['prebid', 'Pre-Bid Letter'],
+            ['package', 'Bid Package'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              className={`chip-toggle${tab === id ? ' is-on' : ''}`}
+              onClick={() => setTab(id)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        <p className="small">
-          <strong>1 rule falls short.</strong>{' '}
-          <span className="muted">Fix: bid capacity is ₹23 L short. Recheck after adding works in hand, or look at tenders up to ₹1.6 Cr.</span>
-        </p>
       </div>
+      {tab === 'eligibility' && (
+        <>
+          <div className="esheet-head">
+            <p className="row-between xsmall faint">
+              <span>Public Works Department · Building Division 2</span>
+              <span className="badge">Illustration, not a live tender</span>
+            </p>
+            <p className="esheet-title">Construction of boundary wall and internal roads at Government ITI campus</p>
+            <dl className="esheet-facts">
+              <div><dt>Estimated cost</dt><dd className="money">₹1.84 Cr</dd></div>
+              <div><dt>EMD</dt><dd className="money">₹3.68 L</dd></div>
+              <div><dt>Closing</dt><dd className="countdown-soon">Closes in 3 days</dd></div>
+            </dl>
+          </div>
+          <ul className="esheet-rows">
+            {SAMPLE_ROWS.map((r) => {
+              const s = STATUS[r.status];
+              return (
+                <li key={r.page} className={`esheet-row is-${r.status}`}>
+                  <span className="esheet-status">
+                    <s.Icon aria-hidden="true" />
+                    {s.label}
+                  </span>
+                  <span className="esheet-rule">
+                    {r.rule}
+                    <span className="esheet-yours">{r.yours}</span>
+                  </span>
+                  <span className="esheet-page">{r.page}</span>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="esheet-foot">
+            <div className="esheet-verdict">
+              <VerdictStamp verdict="NOT_ELIGIBLE" land />
+            </div>
+            <p className="small">
+              <strong>1 rule falls short.</strong>{' '}
+              <span className="muted">Fix: bid capacity is ₹23 L short. Recheck after adding works in hand, or look at tenders up to ₹1.6 Cr.</span>
+            </p>
+          </div>
+        </>
+      )}
+      {tab === 'prebid' && (
+        <div className="esheet-head" style={{ display: 'grid', gap: 10 }}>
+          <p className="xsmall faint">Auto-drafted on your Company Letterhead (.docx)</p>
+          <p className="esheet-title">Subject: Request for Pre-Bid Clarifications — Clause 4.4 Bid Capacity</p>
+          <p className="small muted">
+            <strong>Clause 4.4 (p. 7):</strong> Existing formula requires 2AN − B ≥ ₹1.84 Cr.<br />
+            <strong>Requested relaxation:</strong> Consider works completed within the last 7 financial years with CPWD cost-index escalation.<br />
+            <strong>Justification:</strong> Enables qualified MSME contractors to participate competitively.
+          </p>
+          <p className="xsmall faint">Exported ready to sign with table of Clause | Provision | Request | Justification.</p>
+        </div>
+      )}
+      {tab === 'package' && (
+        <div className="esheet-head" style={{ display: 'grid', gap: 8 }}>
+          <p className="xsmall faint">Cover 1 &amp; Cover 2 Letterhead Submission Bundle (.docx)</p>
+          <ul className="small" style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 5 }}>
+            <li><strong>Cover Letter</strong> — addressed to authority, on your letterhead</li>
+            <li><strong>Non-Blacklisting Undertaking</strong> &amp; Bid Validity Declaration</li>
+            <li><strong>Forms B–F</strong> — Turnover, Past Works, Machinery, Ongoing Commitments</li>
+            <li><strong>Technical Methodology &amp; QC/HSE Plan</strong> tailored to the NIT scope</li>
+            <li><strong>Final Audit Report</strong> checking missing dates, certs &amp; corrigenda</li>
+          </ul>
+        </div>
+      )}
     </figure>
   );
 }

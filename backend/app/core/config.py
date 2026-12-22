@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     digest_hour_ist: str = "07:30"
     reminder_hour_ist: str = "08:00"
+    lifecycle_hour_ist: str = "09:00"
+    low_credit_threshold: int = 25
     # Base URL used in email links (saved-search digest, reminders).
     public_app_url: str = "https://bidbharo.com"
 
@@ -118,9 +120,15 @@ class Settings(BaseSettings):
     reranker_model: str = "ms-marco-TinyBERT-L-2-v2"
     reranker_top_k: int = 6
 
-    # ── Token / Cost Budget Controls ──────────────────────────────────
+    # ── Token / Cost Budget Controls & Dynamic Cost Governor ──────────
     max_extraction_tokens: int = 32_000
     usd_to_inr: float = 90.0  # AI prices are in USD; rates per model are in core/model_rates.py
+    # Per-tender dynamic routing thresholds (full flagship quality below soft cap; economy mode between soft & hard;
+    # non-critical overflow throttled at hard cap so every credit pack stays profitable).
+    tender_soft_budget_inr: float = 18.0
+    tender_hard_budget_inr: float = 40.0
+    ocr_economy_after_page: int = 12
+    cost_governor_enabled: bool = True
 
     @model_validator(mode="after")
     def _require_brevo_key_in_production(self) -> "Settings":
@@ -161,6 +169,8 @@ class Settings(BaseSettings):
     itr_global_daily_calls: int = 600           # all tenants + digests; Rs 0.50 each, so Rs 300/day at most
     itr_public_daily_calls: int = 80            # dedicated cap for anonymous /explore browsing (Rs 40/day at most)
     itr_public_cache_ttl_seconds: int = 1800    # 30-min cache for public searches
+    itr_intel_daily_calls: int = 40             # dedicated cap for L1/AOC awards intel (Rs 20/day at most)
+    itr_intel_cache_ttl_seconds: int = 86400    # 24-hour Postgres cache for market intel
     itr_min_wallet_inr: float = 5.0             # stop spending below this wallet balance
     itr_max_import_docs: int = 6
     itr_detail_db_ttl_seconds: int = 43200      # tender detail cached in Postgres, shared by all tenants
@@ -185,8 +195,24 @@ class Settings(BaseSettings):
     frontend_url: str = "http://localhost:5173"
     otp_expire_seconds: int = 300  # 5 minutes
 
+    # ── WhatsApp Business Adapter (pluggable; dry-run while disabled) ─
+    whatsapp_provider: Literal["disabled", "meta_cloud", "interakt", "wati"] = "disabled"
+    whatsapp_api_key: str = ""
+    whatsapp_access_token: str = ""
+    whatsapp_phone_number_id: str = ""
+    whatsapp_webhook_verify_token: str = ""
+    whatsapp_template_namespace: str = ""
+    whatsapp_base_url: str = ""
+
     # ── Admin Authorization ───────────────────────────────────────────
     admin_emails: str = ""
+
+    # ── Seller GST Invoice Switch (off until GST registration active) ─
+    seller_gst_enabled: bool = False
+    seller_gstin: str = ""
+    seller_legal_name: str = "BidBharo"
+    seller_address: str = ""
+    seller_sac_code: str = "998313"
 
     # ── CORS ──────────────────────────────────────────────────────────
     cors_origins: str = "http://localhost:5173,http://localhost:3000"

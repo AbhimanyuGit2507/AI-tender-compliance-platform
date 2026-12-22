@@ -225,6 +225,32 @@ async def _compile(tender_id: uuid.UUID, tender: Tender, body: DocumentGenerateR
     await db.commit()
     await db.refresh(gen_doc)
 
+    try:
+        from app.models import Tenant, User
+        from app.services.email_service import get_email_service
+        from app.services.whatsapp_service import notify_user_whatsapp
+        from app.core.config import get_settings
+
+        u = await db.get(User, user.user_id)
+        tenant = await db.get(Tenant, user.tenant_id)
+        if u and u.email and not u.is_anonymous:
+            await get_email_service().send_bid_package_ready_alert(
+                u.email,
+                tenant.name if tenant else "your company",
+                tender.title,
+                tender.id,
+                tenant_id=user.tenant_id,
+            )
+            base = get_settings().public_app_url.rstrip("/")
+            await notify_user_whatsapp(
+                u,
+                "bid_package_ready",
+                [tender.title[:80], f"{base}/tenders/{tender.id}/overview"],
+                related_id=f"bid_package:{gen_doc.id}",
+            )
+    except Exception as exc:
+        logger.warning("bid_package_notify_failed", tender_id=str(tender.id), error=str(exc)[:200])
+
     return {
         "id": str(gen_doc.id),
         "document_id": str(gen_doc.id),

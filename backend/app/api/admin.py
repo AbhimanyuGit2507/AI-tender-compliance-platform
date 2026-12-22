@@ -26,10 +26,12 @@ from app.core.database import get_db
 from app.core.security import CurrentUser, require_admin_user
 from app.models import (
     AuditLog,
+    BlogPost,
     CompanyFact,
     CreditLedgerEntry,
     EmailLog,
     LedgerReconciliationRun,
+    NewsletterSubscriber,
     SubscriptionPlan,
     SystemSetting,
     Tenant,
@@ -136,6 +138,26 @@ async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None 
     tenders_total = (await q("SELECT count(*) FROM tenders WHERE true" + scope("tenant_id"))).scalar_one()
 
     revenue = int(revenue or 0)
+    # Additive counts for Overview shortcuts (fail-soft if optional tables aren't migrated yet)
+    failed_jobs = 0
+    blog_published = 0
+    blog_draft = 0
+    newsletter_active = 0
+    if tenant_ids is None:
+        try:
+            failed_jobs = int((await q("SELECT count(*) FROM jobs WHERE status = 'failed'")).scalar_one() or 0)
+        except Exception:
+            failed_jobs = 0
+        try:
+            blog_published = int((await q("SELECT count(*) FROM blog_posts WHERE status = 'published'")).scalar_one() or 0)
+            blog_draft = int((await q("SELECT count(*) FROM blog_posts WHERE status = 'draft'")).scalar_one() or 0)
+        except Exception:
+            pass
+        try:
+            newsletter_active = int((await q("SELECT count(*) FROM newsletter_subscribers WHERE is_active = true")).scalar_one() or 0)
+        except Exception:
+            pass
+
     return {
         "revenue_inr_incl_gst": revenue,
         "revenue_30d_inr_incl_gst": int(revenue_30d or 0),
@@ -149,6 +171,10 @@ async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None 
         "credits_minted": int(minted or 0),
         "credits_burned_net": int(debits or 0) - int(refunds or 0),
         "credits_liability": int(liability or 0),
+        "failed_jobs": failed_jobs,
+        "blog_published": blog_published,
+        "blog_draft": blog_draft,
+        "newsletter_active": newsletter_active,
     }
 
 
@@ -220,18 +246,30 @@ async def list_admin_tenants(
     result = await db.execute(stmt.offset(offset).limit(limit))
     tenants = result.scalars().all()
 
+    # Batch owner lookups and tender counts (eliminates N+1 per tenant row)
+    tenant_ids = [t.id for t in tenants]
+    owners_by_tenant: dict[uuid.UUID, User] = {}
+    tender_counts: dict[uuid.UUID, int] = {}
+    if tenant_ids:
+        u_res = await db.execute(
+            select(User)
+            .where(User.tenant_id.in_(tenant_ids))
+            .order_by(User.tenant_id, User.created_at)
+        )
+        for u in u_res.scalars().all():
+            if u.tenant_id not in owners_by_tenant:
+                owners_by_tenant[u.tenant_id] = u
+        tc_res = await db.execute(
+            select(Tender.tenant_id, func.count(Tender.id))
+            .where(Tender.tenant_id.in_(tenant_ids))
+            .group_by(Tender.tenant_id)
+        )
+        for tid, cnt in tc_res.all():
+            tender_counts[tid] = int(cnt or 0)
+
     items = []
     for t in tenants:
-        # Fetch owner user
-        u_res = await db.execute(select(User).where(User.tenant_id == t.id).order_by(User.created_at))
-        owner = u_res.scalar_one_or_none()
-
-        # Count tenders
-        tender_count_res = await db.execute(
-            select(func.count(Tender.id)).where(Tender.tenant_id == t.id)
-        )
-        t_count = tender_count_res.scalar() or 0
-
+        owner = owners_by_tenant.get(t.id)
         items.append({
             "id": str(t.id),
             "company_name": t.name,
@@ -242,7 +280,7 @@ async def list_admin_tenants(
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "owner_email": owner.email if owner else None,
             "owner_name": owner.display_name if owner else None,
-            "tender_count": t_count,
+            "tender_count": tender_counts.get(t.id, 0),
         })
 
     return {
@@ -282,7 +320,14 @@ async def get_admin_tenant_dossier(
     )
     tenders = tenders_res.scalars().all()
 
-    # Recent Ledger
+    # Recent Ledger + full ledger sum for integrity check
+    ledger_sum_res = await db.execute(
+        select(func.coalesce(func.sum(CreditLedgerEntry.credits_delta), 0))
+        .where(CreditLedgerEntry.tenant_id == tenant_id)
+    )
+    ledger_sum = int(ledger_sum_res.scalar_one() or 0)
+    ledger_diff = int(tenant.credit_balance or 0) - ledger_sum
+
     ledger_res = await db.execute(
         select(CreditLedgerEntry)
         .where(CreditLedgerEntry.tenant_id == tenant_id)
@@ -297,6 +342,8 @@ async def get_admin_tenant_dossier(
             "name": tenant.name,
             "plan_tier": tenant.plan_tier,
             "credit_balance": tenant.credit_balance,
+            "ledger_sum": ledger_sum,
+            "ledger_diff": ledger_diff,
             "is_active": getattr(tenant, "is_active", True),
             "suspension_reason": getattr(tenant, "suspension_reason", None),
             "account_notes": getattr(tenant, "account_notes", None),
@@ -733,7 +780,10 @@ async def get_global_audit_logs(
     if action:
         stmt = stmt.where(AuditLog.action.like(f"%{action}%"))
 
-    count_res = await db.execute(select(func.count(AuditLog.id)))
+    count_stmt = select(func.count(AuditLog.id))
+    if action:
+        count_stmt = count_stmt.where(AuditLog.action.like(f"%{action}%"))
+    count_res = await db.execute(count_stmt)
     total = count_res.scalar() or 0
 
     logs_res = await db.execute(stmt.offset(offset).limit(limit))
@@ -782,7 +832,12 @@ async def get_global_email_logs(
     if template_type:
         stmt = stmt.where(EmailLog.template_type == template_type)
 
-    count_res = await db.execute(select(func.count(EmailLog.id)))
+    count_stmt = select(func.count(EmailLog.id))
+    if recipient:
+        count_stmt = count_stmt.where(EmailLog.recipient_email.like(f"%{recipient}%"))
+    if template_type:
+        count_stmt = count_stmt.where(EmailLog.template_type == template_type)
+    count_res = await db.execute(count_stmt)
     total = count_res.scalar() or 0
 
     logs_res = await db.execute(stmt.offset(offset).limit(limit))
@@ -803,4 +858,474 @@ async def get_global_email_logs(
             }
             for e in logs
         ],
+    }
+
+
+@router.get("/newsletter")
+async def get_admin_newsletter_subscribers(
+    q: str = Query("", max_length=120),
+    active_only: bool = Query(False),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: CurrentUser = Depends(require_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Paginated newsletter subscriber directory."""
+    stmt = select(NewsletterSubscriber).order_by(desc(NewsletterSubscriber.created_at))
+    count_stmt = select(func.count(NewsletterSubscriber.id))
+    if active_only:
+        stmt = stmt.where(NewsletterSubscriber.is_active.is_(True))
+        count_stmt = count_stmt.where(NewsletterSubscriber.is_active.is_(True))
+    if q.strip():
+        like = f"%{q.strip()}%"
+        cond = or_(
+            NewsletterSubscriber.email.ilike(like),
+            NewsletterSubscriber.name.ilike(like),
+            NewsletterSubscriber.company.ilike(like),
+        )
+        stmt = stmt.where(cond)
+        count_stmt = count_stmt.where(cond)
+
+    total = int((await db.execute(count_stmt)).scalar() or 0)
+    rows = (await db.execute(stmt.offset(offset).limit(limit))).scalars().all()
+    return {
+        "total": total,
+        "items": [
+            {
+                "id": str(s.id),
+                "email": s.email,
+                "name": s.name,
+                "company": s.company,
+                "is_active": bool(s.is_active),
+                "opt_in_source": s.opt_in_source,
+                "created_at": s.created_at.isoformat() if s.created_at else None,
+            }
+            for s in rows
+        ],
+    }
+
+
+@router.get("/cost-analytics")
+async def get_admin_cost_analytics(
+    granularity: str = Query("day", pattern="^(day|month|year)$"),
+    days: int = Query(30, ge=1, le=3650),
+    user: CurrentUser = Depends(require_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Deep live AI & ITR cost analytics grouped by day / month / year:
+    - Cost trend delta % (is avg cost/tender increasing or decreasing?)
+    - Spend vs Revenue & real gross margin
+    - Per-operation and per-model breakdown
+    - Top 10 most expensive tenders & dynamic budget guard savings
+    """
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    trunc_unit = {"day": "day", "month": "month", "year": "year"}[granularity]
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    window_start = now - timedelta(days=days)
+    prev_start = window_start - timedelta(days=days)
+
+    # 1. Summary KPIs for current window
+    cur_cost_row = (
+        await db.execute(
+            text(
+                "SELECT count(*), "
+                "COALESCE(SUM(cost_inr), 0), "
+                "COALESCE(SUM(baseline_cost_inr), 0), "
+                "COALESCE(SUM(CASE WHEN provider = 'itr_feed' THEN cost_inr ELSE 0 END), 0), "
+                "COALESCE(SUM(input_tokens), 0), "
+                "COALESCE(SUM(output_tokens), 0), "
+                "COALESCE(SUM(CASE WHEN downgraded THEN 1 ELSE 0 END), 0), "
+                "count(DISTINCT tender_id) FILTER (WHERE tender_id IS NOT NULL) "
+                "FROM llm_calls WHERE created_at >= :ws"
+            ),
+            {"ws": window_start},
+        )
+    ).one()
+    total_calls = int(cur_cost_row[0] or 0)
+    total_cost = float(cur_cost_row[1] or 0.0)
+    total_baseline = float(cur_cost_row[2] or 0.0)
+    itr_cost = float(cur_cost_row[3] or 0.0)
+    ai_cost = max(0.0, total_cost - itr_cost)
+    in_tok = int(cur_cost_row[4] or 0)
+    out_tok = int(cur_cost_row[5] or 0)
+    downgraded_calls = int(cur_cost_row[6] or 0)
+    tenders_counted = int(cur_cost_row[7] or 0)
+    avg_cost_per_tender = (total_cost / tenders_counted) if tenders_counted else 0.0
+    saved_inr = max(0.0, total_baseline - total_cost)
+
+    # Previous window comparison for trend delta
+    prev_row = (
+        await db.execute(
+            text(
+                "SELECT COALESCE(SUM(cost_inr), 0), "
+                "count(DISTINCT tender_id) FILTER (WHERE tender_id IS NOT NULL) "
+                "FROM llm_calls WHERE created_at >= :ps AND created_at < :ws"
+            ),
+            {"ps": prev_start, "ws": window_start},
+        )
+    ).one()
+    prev_cost = float(prev_row[0] or 0.0)
+    prev_tenders = int(prev_row[1] or 0)
+    prev_avg = (prev_cost / prev_tenders) if prev_tenders else 0.0
+    trend_pct = round(((avg_cost_per_tender - prev_avg) / prev_avg) * 100.0, 1) if prev_avg > 0 else 0.0
+    trend_direction = "decreasing" if trend_pct < -1.0 else ("increasing" if trend_pct > 1.0 else "flat")
+
+    # Revenue in same window (paid, non-demo orders)
+    rev_window = float(
+        (
+            await db.execute(
+                text(
+                    "SELECT COALESCE(SUM(amount_inr), 0) FROM payment_orders "
+                    "WHERE status = 'paid' AND mode <> 'demo' AND paid_at >= :ws"
+                ),
+                {"ws": window_start},
+            )
+        ).scalar_one()
+        or 0.0
+    )
+    net_rev_window = rev_window * (1.0 - 0.0236)  # after 2.36% Razorpay fee
+    gross_margin_pct = round(((net_rev_window - total_cost) / net_rev_window) * 100.0, 1) if net_rev_window > 0 else None
+
+    # 2. Time series
+    cost_series_rows = (
+        await db.execute(
+            text(
+                f"SELECT date_trunc('{trunc_unit}', created_at) AS bucket, "
+                "COALESCE(SUM(cost_inr), 0), "
+                "COALESCE(SUM(CASE WHEN provider = 'itr_feed' THEN cost_inr ELSE 0 END), 0), "
+                "COALESCE(SUM(baseline_cost_inr - cost_inr), 0), "
+                "count(DISTINCT tender_id) FILTER (WHERE tender_id IS NOT NULL), "
+                "COALESCE(SUM(CASE WHEN downgraded THEN 1 ELSE 0 END), 0) "
+                "FROM llm_calls WHERE created_at >= :ws "
+                "GROUP BY bucket ORDER BY bucket ASC"
+            ),
+            {"ws": window_start},
+        )
+    ).all()
+
+    rev_series_rows = (
+        await db.execute(
+            text(
+                f"SELECT date_trunc('{trunc_unit}', paid_at) AS bucket, "
+                "COALESCE(SUM(amount_inr), 0) "
+                "FROM payment_orders WHERE status = 'paid' AND mode <> 'demo' AND paid_at >= :ws "
+                "GROUP BY bucket"
+            ),
+            {"ws": window_start},
+        )
+    ).all()
+    rev_map = {r[0].isoformat()[:10]: float(r[1] or 0.0) for r in rev_series_rows if r[0]}
+
+    series = []
+    for bucket, c_tot, c_itr, c_saved, t_cnt, d_cnt in cost_series_rows:
+        if not bucket:
+            continue
+        key = bucket.isoformat()[:10]
+        label = (
+            bucket.strftime("%d %b") if granularity == "day"
+            else (bucket.strftime("%b %Y") if granularity == "month" else bucket.strftime("%Y"))
+        )
+        t_cnt_i = int(t_cnt or 0)
+        c_tot_f = round(float(c_tot or 0.0), 2)
+        c_itr_f = round(float(c_itr or 0.0), 2)
+        rev_f = round(rev_map.get(key, 0.0), 2)
+        series.append({
+            "period": key,
+            "label": label,
+            "total_cost_inr": c_tot_f,
+            "ai_cost_inr": round(max(0.0, c_tot_f - c_itr_f), 2),
+            "itr_cost_inr": c_itr_f,
+            "saved_inr": round(max(0.0, float(c_saved or 0.0)), 2),
+            "tenders_count": t_cnt_i,
+            "avg_cost_per_tender": round(c_tot_f / t_cnt_i, 2) if t_cnt_i else 0.0,
+            "revenue_inr": rev_f,
+            "downgraded_calls": int(d_cnt or 0),
+        })
+
+    # 3. By Operation
+    op_rows = (
+        await db.execute(
+            text(
+                "SELECT operation_type, count(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
+                "COALESCE(SUM(cost_inr), 0), COALESCE(SUM(CASE WHEN downgraded THEN 1 ELSE 0 END), 0) "
+                "FROM llm_calls WHERE created_at >= :ws "
+                "GROUP BY operation_type ORDER BY SUM(cost_inr) DESC"
+            ),
+            {"ws": window_start},
+        )
+    ).all()
+    by_operation = [
+        {
+            "operation_type": r[0],
+            "calls": int(r[1] or 0),
+            "input_tokens": int(r[2] or 0),
+            "output_tokens": int(r[3] or 0),
+            "cost_inr": round(float(r[4] or 0.0), 4),
+            "share_pct": round((float(r[4] or 0.0) / total_cost) * 100.0, 1) if total_cost > 0 else 0.0,
+            "downgraded_calls": int(r[5] or 0),
+        }
+        for r in op_rows
+    ]
+
+    # 4. By Model
+    model_rows = (
+        await db.execute(
+            text(
+                "SELECT model_id, provider, count(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
+                "COALESCE(SUM(cost_inr), 0), COALESCE(AVG(latency_ms), 0), "
+                "COALESCE(SUM(CASE WHEN downgraded THEN 1 ELSE 0 END), 0) "
+                "FROM llm_calls WHERE created_at >= :ws "
+                "GROUP BY model_id, provider ORDER BY SUM(cost_inr) DESC"
+            ),
+            {"ws": window_start},
+        )
+    ).all()
+    by_model = [
+        {
+            "model_id": r[0],
+            "provider": r[1],
+            "calls": int(r[2] or 0),
+            "input_tokens": int(r[3] or 0),
+            "output_tokens": int(r[4] or 0),
+            "cost_inr": round(float(r[5] or 0.0), 4),
+            "avg_latency_ms": int(r[6] or 0),
+            "downgraded_calls": int(r[7] or 0),
+        }
+        for r in model_rows
+    ]
+
+    # 5. Top 10 most expensive tenders
+    top_rows = (
+        await db.execute(
+            text(
+                "SELECT lc.tender_id, COALESCE(MAX(t.title), 'Tender'), COALESCE(SUM(lc.cost_inr), 0), "
+                "COALESCE(SUM(lc.baseline_cost_inr - lc.cost_inr), 0), count(*), "
+                "COALESCE(SUM(CASE WHEN lc.downgraded THEN 1 ELSE 0 END), 0) "
+                "FROM llm_calls lc LEFT JOIN tenders t ON t.id = lc.tender_id "
+                "WHERE lc.tender_id IS NOT NULL AND lc.created_at >= :ws "
+                "GROUP BY lc.tender_id ORDER BY SUM(lc.cost_inr) DESC LIMIT 10"
+            ),
+            {"ws": window_start},
+        )
+    ).all()
+    hard_cap = float(getattr(settings, "tender_hard_budget_inr", 40.0))
+    top_tenders = [
+        {
+            "tender_id": str(r[0]),
+            "title": r[1],
+            "cost_inr": round(float(r[2] or 0.0), 2),
+            "saved_inr": round(max(0.0, float(r[3] or 0.0)), 2),
+            "calls": int(r[4] or 0),
+            "downgraded_calls": int(r[5] or 0),
+            "budget_pct": round((float(r[2] or 0.0) / hard_cap) * 100.0, 1) if hard_cap > 0 else 0.0,
+        }
+        for r in top_rows
+    ]
+
+    return {
+        "granularity": granularity,
+        "days": days,
+        "summary": {
+            "total_calls": total_calls,
+            "total_cost_inr": round(total_cost, 2),
+            "ai_cost_inr": round(ai_cost, 2),
+            "itr_cost_inr": round(itr_cost, 2),
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "tenders_counted": tenders_counted,
+            "avg_cost_per_tender": round(avg_cost_per_tender, 2),
+            "prev_avg_cost_per_tender": round(prev_avg, 2),
+            "trend_pct": trend_pct,
+            "trend_direction": trend_direction,
+            "downgraded_calls": downgraded_calls,
+            "saved_inr": round(saved_inr, 2),
+            "revenue_inr": round(rev_window, 2),
+            "gross_margin_pct": gross_margin_pct,
+        },
+        "policy": {
+            "enabled": bool(getattr(settings, "cost_governor_enabled", True)),
+            "soft_budget_inr": float(getattr(settings, "tender_soft_budget_inr", 18.0)),
+            "hard_budget_inr": hard_cap,
+            "ocr_economy_after_page": int(getattr(settings, "ocr_economy_after_page", 12)),
+            "usd_to_inr": float(settings.usd_to_inr),
+            "primary_text_model": settings.model_fast_text,
+            "primary_ocr_model": settings.model_ocr_groq,
+        },
+        "series": series,
+        "by_operation": by_operation,
+        "by_model": by_model,
+        "top_tenders": top_tenders,
+    }
+
+
+# ── Comms, Broadcast Campaigns & WhatsApp Readiness Center ──────────
+
+class AdminBroadcastRequest(BaseModel):
+    subject: str = Field(..., min_length=3, max_length=255)
+    body: str = Field(..., min_length=5, max_length=12000)
+    segment: str = Field("newsletter")  # newsletter | all_users | free_unused | paying
+    test_only: bool = False
+    badge: str = Field("Announcement", max_length=40)
+
+
+async def _segment_recipients(db: AsyncSession, segment: str) -> list[str]:
+    from app.models import PaymentOrder
+
+    if segment == "newsletter":
+        sub_emails = (
+            await db.execute(select(NewsletterSubscriber.email).where(NewsletterSubscriber.is_active.is_(True)))
+        ).scalars().all()
+        user_emails = (
+            await db.execute(
+                select(User.email).where(
+                    User.email.is_not(None),
+                    User.is_anonymous.is_(False),
+                    User.newsletter_opt_in.is_(True),
+                )
+            )
+        ).scalars().all()
+        return sorted({e.strip().lower() for e in (*sub_emails, *user_emails) if e})
+    if segment == "all_users":
+        rows = (
+            await db.execute(
+                select(User.email).where(
+                    User.email.is_not(None),
+                    User.is_anonymous.is_(False),
+                    User.marketing_opt_in.is_(True),
+                )
+            )
+        ).scalars().all()
+        return sorted({e.strip().lower() for e in rows if e})
+    if segment == "free_unused":
+        paid_ids = select(PaymentOrder.tenant_id).where(PaymentOrder.status == "paid").distinct()
+        rows = (
+            await db.execute(
+                select(User.email)
+                .join(Tenant, Tenant.id == User.tenant_id)
+                .where(
+                    User.email.is_not(None),
+                    User.is_anonymous.is_(False),
+                    User.marketing_opt_in.is_(True),
+                    ~User.tenant_id.in_(paid_ids),
+                    Tenant.credit_balance >= 25,
+                )
+            )
+        ).scalars().all()
+        return sorted({e.strip().lower() for e in rows if e})
+    if segment == "paying":
+        paid_ids = select(PaymentOrder.tenant_id).where(PaymentOrder.status == "paid").distinct()
+        rows = (
+            await db.execute(
+                select(User.email).where(
+                    User.email.is_not(None),
+                    User.is_anonymous.is_(False),
+                    User.tenant_id.in_(paid_ids),
+                )
+            )
+        ).scalars().all()
+        return sorted({e.strip().lower() for e in rows if e})
+    raise HTTPException(status_code=422, detail=f"Unknown segment: {segment}")
+
+
+@router.get("/comms/overview")
+async def get_admin_comms_overview(
+    db: AsyncSession = Depends(get_db),
+    admin: CurrentUser = Depends(require_admin_user),
+):
+    from app.models import EmailCampaign, WhatsAppLog
+    from app.services.whatsapp_service import get_whatsapp_service
+
+    wa_readiness = get_whatsapp_service().readiness()
+    wa_logs = (
+        await db.execute(select(WhatsAppLog).order_by(desc(WhatsAppLog.created_at)).limit(40))
+    ).scalars().all()
+    campaigns = (
+        await db.execute(select(EmailCampaign).order_by(desc(EmailCampaign.created_at)).limit(20))
+    ).scalars().all()
+    segments = {
+        seg: len(await _segment_recipients(db, seg))
+        for seg in ("newsletter", "all_users", "free_unused", "paying")
+    }
+    return {
+        "whatsapp": wa_readiness,
+        "segments": segments,
+        "whatsapp_logs": [
+            {
+                "id": str(w.id),
+                "recipient_phone": w.recipient_phone,
+                "provider": w.provider,
+                "template_name": w.template_name,
+                "language": w.language,
+                "status": w.status,
+                "error_message": w.error_message,
+                "created_at": w.created_at.isoformat() if w.created_at else None,
+            }
+            for w in wa_logs
+        ],
+        "campaigns": [
+            {
+                "id": str(c.id),
+                "subject": c.subject,
+                "segment": c.segment,
+                "total_recipients": c.total_recipients,
+                "sent_count": c.sent_count,
+                "failed_count": c.failed_count,
+                "status": c.status,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+            }
+            for c in campaigns
+        ],
+    }
+
+
+@router.post("/comms/broadcast")
+async def send_admin_broadcast(
+    body: AdminBroadcastRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: CurrentUser = Depends(require_admin_user),
+):
+    from app.models import EmailCampaign
+    from app.services.email_service import get_email_service
+
+    email_svc = get_email_service()
+    if body.test_only:
+        admin_user = await db.get(User, admin.user_id)
+        target = admin_user.email if admin_user else None
+        if not target:
+            raise HTTPException(status_code=400, detail="Admin account has no email address")
+        res = await email_svc.send_broadcast_email(target, f"[TEST] {body.subject}", body.body, badge=body.badge)
+        return {"test_only": True, "recipient": target, "success": bool(res.get("success")), "status": res.get("status")}
+
+    recipients = await _segment_recipients(db, body.segment)
+    sent, failed = 0, 0
+    for addr in recipients:
+        res = await email_svc.send_broadcast_email(addr, body.subject, body.body, badge=body.badge)
+        if res.get("success"):
+            sent += 1
+        else:
+            failed += 1
+
+    campaign = EmailCampaign(
+        id=uuid.uuid4(),
+        subject=body.subject.strip()[:255],
+        body_markdown=body.body,
+        segment=body.segment,
+        total_recipients=len(recipients),
+        sent_count=sent,
+        failed_count=failed,
+        status="sent" if failed == 0 else ("partial" if sent > 0 else "failed"),
+        created_by=admin.user_id,
+    )
+    db.add(campaign)
+    await db.commit()
+    return {
+        "id": str(campaign.id),
+        "segment": body.segment,
+        "total_recipients": len(recipients),
+        "sent_count": sent,
+        "failed_count": failed,
+        "status": campaign.status,
     }

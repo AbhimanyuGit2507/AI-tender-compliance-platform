@@ -636,11 +636,35 @@ class ApiService {
   }
 
   // ── RAG / Copilot ─────────────────────────────────────────────────
-  async queryRAG(tenderId, question, topK = 6) {
+  async queryRAG(tenderId, question, topK = 6, language = 'en') {
     return await this.request(`/api/rag/${tenderId}/query`, {
       method: 'POST',
-      body: JSON.stringify({ question, top_k: topK }),
+      body: JSON.stringify({ question, top_k: topK, language }),
     });
+  }
+
+  async translateTenderSummary(tenderId, language) {
+    return await this.request(`/api/tenders/${tenderId}/summary/translate`, {
+      method: 'POST',
+      body: JSON.stringify({ language }),
+    });
+  }
+
+  async downloadPreBidDocx(tenderId) {
+    const token = this.getToken();
+    const res = await fetch(`${this.baseUrl}/api/compliance/${tenderId}/pre-bid-queries/export`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `PreBid_Queries_${String(tenderId).slice(0, 8)}.docx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }
 
   // ── Compliance & Pre-Bid Queries ──────────────────────────────────
@@ -898,6 +922,42 @@ class ApiService {
     return await this.request('/api/admin/metrics');
   }
 
+  async getAdminOps() {
+    return await this.request('/api/admin/ops');
+  }
+
+  async getAdminLedgerReconciliation() {
+    return await this.request('/api/admin/ledger/reconciliation');
+  }
+
+  async runAdminLedgerReconciliation() {
+    return await this.request('/api/admin/ledger/reconciliation/run', {
+      method: 'POST',
+    });
+  }
+
+  async repairAdminTenantLedger(tenantId, reason, expectedDiff) {
+    return await this.request(`/api/admin/tenants/${tenantId}/ledger-repair`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, expected_diff: Number(expectedDiff) }),
+    });
+  }
+
+  async getAdminNewsletter({ q = '', activeOnly = false, limit = 50, offset = 0 } = {}) {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (activeOnly) params.set('active_only', 'true');
+    if (limit) params.set('limit', String(limit));
+    if (offset) params.set('offset', String(offset));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return await this.request(`/api/admin/newsletter${qs}`);
+  }
+
+  async getAdminCostAnalytics({ granularity = 'day', days = 30 } = {}) {
+    const params = new URLSearchParams({ granularity, days: String(days) });
+    return await this.request(`/api/admin/cost-analytics?${params.toString()}`);
+  }
+
   async getAdminTenants({ page = 1, limit = 25, search = '', filter = 'all' } = {}) {
     const params = new URLSearchParams();
     if (page) params.set('page', String(page));
@@ -1028,6 +1088,74 @@ class ApiService {
 
   async deleteAdminBlogPost(postId) {
     return await this.request(`/api/admin/blog/posts/${encodeURIComponent(postId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getChannelPrefs() {
+    return await this.request('/api/whatsapp/preferences');
+  }
+
+  async updateChannelPrefs(payload) {
+    return await this.request('/api/whatsapp/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getAdminCommsOverview() {
+    return await this.request('/api/admin/comms/overview');
+  }
+
+  async sendAdminBroadcast(payload) {
+    return await this.request('/api/admin/comms/broadcast', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async updateBOQRates(tenderId, rates) {
+    return await this.request(`/api/boq/${tenderId}/rates`, {
+      method: 'PUT',
+      body: JSON.stringify({ rates }),
+    });
+  }
+
+  async getMarketIntelAwards(groupBy = 'winner', state = '', category = '') {
+    const params = new URLSearchParams({ group_by: groupBy });
+    if (state) params.set('state', state);
+    if (category) params.set('category', category);
+    return await this.request(`/api/intel/awards?${params.toString()}`);
+  }
+
+  async getMarketIntelWinner(slug) {
+    return await this.request(`/api/intel/winner/${encodeURIComponent(slug)}`);
+  }
+
+  async getTenderAwardHistory(irn) {
+    return await this.request(`/api/intel/tender/${encodeURIComponent(irn)}/history`);
+  }
+
+  async getTenderTeam(tenderId) {
+    return await this.request(`/api/tenders/${tenderId}/team`);
+  }
+
+  async updateTenderReview(tenderId, payload) {
+    return await this.request(`/api/tenders/${tenderId}/review`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async addTenderComment(tenderId, payload) {
+    return await this.request(`/api/tenders/${tenderId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async deleteTenderComment(tenderId, commentId) {
+    return await this.request(`/api/tenders/${tenderId}/comments/${commentId}`, {
       method: 'DELETE',
     });
   }

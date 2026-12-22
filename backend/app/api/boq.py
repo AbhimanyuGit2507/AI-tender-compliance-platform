@@ -11,6 +11,7 @@ import uuid
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,12 +45,68 @@ async def get_boq_items(
     items = res.scalars().all()
 
     total_amount = sum(float(it.amount or 0) for it in items)
+    total_quoted = sum(
+        float(it.quoted_rate if it.quoted_rate is not None else (it.estimated_rate or 0)) * float(it.quantity or 0)
+        if it.quantity is not None else float(it.quoted_rate or it.amount or 0)
+        for it in items
+    )
     return BOQSummaryResponse(
         tender_id=tender_id,
         total_items=len(items),
         total_estimated_amount=round(total_amount, 2),
+        total_quoted_amount=round(total_quoted, 2),
         items=[BOQItemRead.model_validate(it) for it in items],
     )
+
+
+class BOQRatePatch(BaseModel):
+    item_id: uuid.UUID
+    quoted_rate: float | None = Field(None, ge=0)
+
+
+class BOQRatesUpdateRequest(BaseModel):
+    rates: list[BOQRatePatch]
+
+
+@router.put("/{tender_id}/rates")
+async def update_boq_rates(
+    tender_id: uuid.UUID,
+    body: BOQRatesUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Save contractor's own unit quoted rates on BOQ line items."""
+    tender = (
+        await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))
+    ).scalar_one_or_none()
+    if not tender:
+        raise HTTPException(status_code=404, detail="Tender not found")
+
+    items = (
+        await db.execute(select(BOQItem).where(BOQItem.tender_id == tender_id, BOQItem.tenant_id == user.tenant_id))
+    ).scalars().all()
+    by_id = {it.id: it for it in items}
+    updated = 0
+    for patch in body.rates:
+        it = by_id.get(patch.item_id)
+        if it is not None:
+            it.quoted_rate = patch.quoted_rate
+            updated += 1
+    await db.commit()
+
+    total_est = sum(float(it.amount or 0) for it in items)
+    total_quoted = sum(
+        float(it.quoted_rate if it.quoted_rate is not None else (it.estimated_rate or 0)) * float(it.quantity or 0)
+        if it.quantity is not None else float(it.quoted_rate or it.amount or 0)
+        for it in items
+    )
+    pct_diff = round(((total_quoted - total_est) / total_est) * 100, 2) if total_est > 0 else 0.0
+    return {
+        "updated": updated,
+        "total_estimated_amount": round(total_est, 2),
+        "total_quoted_amount": round(total_quoted, 2),
+        "variance_pct": pct_diff,
+    }
 
 
 @router.get("/{tender_id}/export")
@@ -111,6 +168,8 @@ async def export_boq_xlsx(
         "Quantity",
         "Estimated Rate (INR)",
         "Estimated Amount (INR)",
+        "Quoted Rate (INR)",
+        "Quoted Amount (INR)",
         "Corrigendum / Remarks",
     ]
 
@@ -124,40 +183,72 @@ async def export_boq_xlsx(
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
     start_row = 5
+    total_est = 0.0
+    total_q = 0.0
     for idx, item in enumerate(items, start=start_row):
+        qty = float(item.quantity) if item.quantity else 0.0
+        est_rate = float(item.estimated_rate) if item.estimated_rate else 0.0
+        est_amt = float(item.amount) if item.amount else (qty * est_rate)
+        q_rate = float(item.quoted_rate) if item.quoted_rate is not None else est_rate
+        q_amt = qty * q_rate if qty else est_amt
+        total_est += est_amt
+        total_q += q_amt
         row_data = [
             item.item_no or str(idx - start_row + 1),
             item.description,
             item.unit or "Each",
-            float(item.quantity) if item.quantity else 0.0,
-            float(item.estimated_rate) if item.estimated_rate else 0.0,
-            float(item.amount) if item.amount else 0.0,
+            qty,
+            est_rate,
+            est_amt,
+            q_rate,
+            q_amt,
             item.remarks or ("Modified by Corrigendum" if item.is_modified_by_corrigendum else ""),
         ]
         ws.append(row_data)
 
-        # Style data cells
-        for c_idx in range(1, 8):
+        for c_idx in range(1, 10):
             cell = ws.cell(row=idx, column=c_idx)
             cell.border = thin_border
             if item.is_modified_by_corrigendum:
                 cell.fill = corrigendum_fill
-
-            if c_idx in (4, 5, 6):
+            if c_idx in (4, 5, 6, 7, 8):
                 cell.number_format = "#,##0.00"
 
     # Total row
     last_row = start_row + len(items)
-    ws.cell(row=last_row, column=2, value="TOTAL ESTIMATED TENDER VALUE:").font = Font(bold=True)
+    ws.cell(row=last_row, column=2, value="TOTAL TENDER VALUE:").font = Font(bold=True)
     ws.cell(row=last_row, column=6, value=f"=SUM(F{start_row}:F{last_row - 1})")
     ws.cell(row=last_row, column=6).font = Font(bold=True)
     ws.cell(row=last_row, column=6).number_format = "₹#,##0.00"
+    ws.cell(row=last_row, column=8, value=f"=SUM(H{start_row}:H{last_row - 1})")
+    ws.cell(row=last_row, column=8).font = Font(bold=True)
+    ws.cell(row=last_row, column=8).number_format = "₹#,##0.00"
 
     # Auto-adjust column widths
     for col in ws.columns:
         max_len = max(len(str(cell.value or "")) for cell in col)
         col_letter = get_column_letter(col[0].column)
         ws.column_dimensions[col_letter].width = max(min(max_len + 3, 50), 12)
+
+    # Tab 2: Internal Margin & Estimate Comparison Summary
+    ws2 = wb.create_sheet("Margin Summary")
+    variance_inr = total_q - total_est
+    variance_pct = ((variance_inr / total_est) * 100) if total_est > 0 else 0.0
+    ws2.append(["Metric", "Value"])
+    ws2["A1"].font = hdr_font
+    ws2["A1"].fill = hdr_fill
+    ws2["B1"].font = hdr_font
+    ws2["B1"].fill = hdr_fill
+    ws2.append(["Tender Title", tender.title])
+    ws2.append(["Reference No.", tender.reference_no or "N/A"])
+    ws2.append(["Total Estimated Value (INR)", round(total_est, 2)])
+    ws2.append(["Total Quoted Value (INR)", round(total_q, 2)])
+    ws2.append(["Difference (INR)", round(variance_inr, 2)])
+    ws2.append(["% Above / Below Estimate", f"{variance_pct:+.2f}%"])
+    ws2.append(["Total GST (18% Indicative)", round(total_q * 0.18, 2)])
+    ws2.append(["Quoted Total Incl. 18% GST", round(total_q * 1.18, 2)])
+    ws2.column_dimensions["A"].width = 32
+    ws2.column_dimensions["B"].width = 36
 
     buf = io.BytesIO()
     wb.save(buf)

@@ -29,6 +29,11 @@ from app.models.models import (
     Instrument,
     Notification,
     BlogPost,
+    LLMCall,
+    WhatsAppLog,
+    EmailCampaign,
+    MarketIntelCache,
+    TenderComment,
 )
 
 __all__ = [
@@ -61,5 +66,10 @@ __all__ = [
     "Instrument",
     "Notification",
     "BlogPost",
+    "LLMCall",
+    "WhatsAppLog",
+    "EmailCampaign",
+    "MarketIntelCache",
+    "TenderComment",
 ]
 

@@ -423,4 +423,10 @@ async def _run_ledger_reconcile(payload: dict[str, Any], ctx: JobContext) -> Non
     await run_ledger_reconcile(payload, ctx)
 
 
+async def _run_daily_lifecycle(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.lifecycle_emails import run_lifecycle_emails
+    await run_lifecycle_emails(payload, ctx)
+
+
 register("ledger_reconcile", _run_ledger_reconcile)
+register("daily_lifecycle", _run_daily_lifecycle)

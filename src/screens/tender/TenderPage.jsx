@@ -18,6 +18,7 @@ import { ChangesTab } from './ChangesTab';
 import { BidFileTab } from './BidFileTab';
 import { AskTab } from './AskTab';
 import { StageRail } from './StageRail';
+import { TeamStrip } from './TeamStrip';
 import './tender.css';
 
 const TABS = [
@@ -73,7 +74,12 @@ export default function TenderPage() {
         {run && !t.processing && !t.failed && (
           <Notice className="mb-4">Credits added. Press the button below to {run}. Nothing is charged until you press it.</Notice>
         )}
-        {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : <active.C t={t} />}
+        {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : (
+          <>
+            <active.C t={t} />
+            <TeamStrip tenderId={t.id} />
+          </>
+        )}
       </div>
       <PdfSheet tenderId={t.id} pageCount={t.pageCount} state={pdf} onClose={() => setPdf(null)} onPage={(p) => setPdf((s) => ({ ...s, page: p }))} />
     </PdfCtx.Provider>

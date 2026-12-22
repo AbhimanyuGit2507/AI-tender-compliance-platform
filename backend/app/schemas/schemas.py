@@ -241,6 +241,7 @@ class BOQItemRead(BaseModel):
     unit: str | None
     quantity: float | None
     estimated_rate: float | None
+    quoted_rate: float | None = None
     amount: float | None
     remarks: str | None
     is_modified_by_corrigendum: bool = False
@@ -251,6 +252,7 @@ class BOQSummaryResponse(BaseModel):
     tender_id: uuid.UUID
     total_items: int
     total_estimated_amount: float
+    total_quoted_amount: float = 0.0
     items: list[BOQItemRead]
 
 

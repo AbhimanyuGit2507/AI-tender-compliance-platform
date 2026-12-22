@@ -193,6 +193,18 @@ async def _digest_for_user(feed, user_id, search_ids, load_profile, email_svc) -
                 # Leave seen_irns/last_run_at alone so tomorrow's digest retries these matches.
                 logger.error("digest_email_failed", user_id=str(user_id), error=str(res.get("error"))[:300])
                 return 0
+            try:
+                from app.services.whatsapp_service import notify_user_whatsapp
+                total_matches = sum(len(sec["items"]) for sec in sections)
+                first_item = sections[0]["items"][0]
+                await notify_user_whatsapp(
+                    user,
+                    "tender_digest_alert",
+                    [str(total_matches), first_item["title"][:80], first_item["link"]],
+                    related_id=f"digest:{user_id}:{datetime.utcnow().date().isoformat()}",
+                )
+            except Exception as exc:
+                logger.warning("digest_whatsapp_failed", user_id=str(user_id), error=str(exc)[:200])
             sent = 1
         now = datetime.utcnow()
         for s, items in ran:

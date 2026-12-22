@@ -18,6 +18,7 @@ import {
   FileText,
   X,
   Landmark,
+  Award,
 } from 'lucide-react';
 import { Button, CostNote, Dialog, Field, Menu, MenuItem, Notice, cx, useToast } from '../ui';
 import { useAuth } from '../context/AuthContext';
@@ -67,6 +68,7 @@ export function Logo({ to = '/' }) {
 const NAV = [
   { to: '/today', label: 'Today', icon: Home },
   { to: '/find', label: 'Find tenders', icon: Search },
+  { to: '/intel', label: 'Award intel', icon: Award },
   { to: '/tenders', label: 'My tenders', icon: FolderKanban, count: true },
   { to: '/company', label: 'Company', icon: Building2 },
   { to: '/instruments', label: 'EMD and guarantees', icon: Landmark },

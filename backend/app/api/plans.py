@@ -49,6 +49,8 @@ _PLAN_ALIAS_MAP: dict[str, str] = {
     "enterprise": "pro_contractor",
     "pro_contractor": "pro_contractor",
     "topup_1500": "pro_contractor",
+    "annual": "annual_alerts",
+    "annual_alerts": "annual_alerts",
 }
 
 
@@ -98,6 +100,22 @@ PLANS: list[PlanTier] = [
         validity_days=CREDIT_VALIDITY_DAYS,
         features=[
             "1,500 credits: about 15 tenders end to end (~₹67/tender)",
+            VALIDITY_COPY,
+        ],
+    ),
+    PlanTier(
+        tier_id="annual_alerts",
+        name="Annual Alerts & Discovery Pass",
+        price_inr=4999,
+        tender_credits=5,
+        credits=500,
+        badge="Annual Pass",
+        effective_per_tender=100,
+        is_popular=False,
+        validity_days=CREDIT_VALIDITY_DAYS,
+        features=[
+            "Unlimited saved searches with Email & WhatsApp tender alerts for 12 months",
+            "500 bonus AI tender credits included (about 5 tenders end to end)",
             VALIDITY_COPY,
         ],
     ),
@@ -655,32 +673,60 @@ async def get_tax_invoice_details(
     order_ref = order.order_id
     payment_method = order.payment_method
 
+    s = get_settings()
+    gst_on = bool(getattr(s, "seller_gst_enabled", False) and getattr(s, "seller_gstin", "").strip())
+    if gst_on:
+        subtotal = round(amount_inr / 1.18, 2)
+        gst_amt = round(amount_inr - subtotal, 2)
+        seller = {
+            "name": s.seller_legal_name or "BidBharo",
+            "email": "support@bidbharo.com",
+            "gstin": s.seller_gstin.strip(),
+            "address": s.seller_address or "",
+            "sac_code": s.seller_sac_code or "998313",
+        }
+        financials = {
+            "currency": "INR",
+            "subtotal_amount": subtotal,
+            "gst_applicable": True,
+            "gst_rate_pct": 18,
+            "gst_amount": gst_amt,
+            "total_invoice_amount": amount_inr,
+        }
+        inv_type = "TAX INVOICE"
+        note = "GST inclusive at 18% (SAC " + (s.seller_sac_code or "998313") + ")."
+    else:
+        seller = {
+            "name": "BidBharo",
+            "email": "support@bidbharo.com",
+        }
+        financials = {
+            "currency": "INR",
+            "subtotal_amount": amount_inr,
+            "gst_applicable": False,
+            "total_invoice_amount": amount_inr,
+        }
+        inv_type = "INVOICE"
+        note = "No GST is charged on this invoice."
+
     return {
         "invoice_no": invoice_no,
-        "invoice_type": "INVOICE",
+        "invoice_type": inv_type,
         "invoice_date": invoice_dt.strftime("%d %B %Y"),
         "service_description": f"BidBharo AI Tender Documentation Platform - {plan_title}",
         "credits_added": credits_added,
         "payment_id": payment_ref,
         "order_id": order_ref,
         "payment_method": payment_method,
-        "seller": {
-            "name": "BidBharo",
-            "email": "support@bidbharo.com",
-        },
+        "seller": seller,
         "buyer": {
             "name": order.buyer_company or tenant.name,
             "email": u.email if u else "",
             "tenant_id": str(tenant.id),
         },
-        "financials": {
-            "currency": "INR",
-            "subtotal_amount": amount_inr,
-            "gst_applicable": False,
-            "total_invoice_amount": amount_inr,
-        },
+        "financials": financials,
         "payment_status": "PAID",
-        "note": "No GST is charged on this invoice.",
+        "note": note,
     }
 
 

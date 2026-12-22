@@ -98,6 +98,7 @@ class HybridRAGService:
         tender_id: uuid.UUID,
         top_k: int = 5,
         include_superseded: bool = False,
+        language: str = "en",
     ) -> RAGResponse:
         """
         Full 10/10 RAG cycle:
@@ -188,8 +189,13 @@ class HybridRAGService:
         prompt = self._build_prompt(question, context)
 
         # 6. Generate grounded answer
+        lang_instruction = ""
+        if language == "hi":
+            lang_instruction = "\n6. Respond clearly in Hindi (Devanagari script), keeping numbers, Indian rupee amounts, clause numbers, and legal citations exact."
+        elif language == "hinglish":
+            lang_instruction = "\n6. Respond clearly in simple Hinglish (Roman script mix of Hindi and English), keeping numbers, Indian rupee amounts, clause numbers, and legal citations exact."
         system_prompt = (
-            "You are BidKaro AI, the senior procurement and compliance officer for Indian EPC government tenders. "
+            "You are BidBharo AI, the senior procurement and compliance officer for Indian EPC government tenders. "
             "Analyze the provided tender document context with utmost precision. "
             "Rules:\n"
             "1. Answer ONLY using the provided tender context.\n"
@@ -197,6 +203,7 @@ class HybridRAGService:
             "3. If a requirement (like turnover, EMD, or similar work percentage) is mentioned, state the exact figure and rule.\n"
             "4. If the context does not specify the exact information, state clearly that it is not defined in the retrieved sections.\n"
             "5. Never hallucinate, guess, or invent tender criteria."
+            f"{lang_instruction}"
         )
 
         resp = await self.llm.complete(

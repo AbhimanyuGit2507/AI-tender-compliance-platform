@@ -102,6 +102,9 @@ class User(Base):
     tender_alerts_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     newsletter_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     opt_in_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    whatsapp_phone: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)
+    preferred_language: Mapped[str] = mapped_column(String(16), nullable=False, server_default="en", default="en")
     # JWT claim `tv` must equal this. Logout and password reset increment it (revokes every token).
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
@@ -167,6 +170,8 @@ class Tender(Base):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # {"rank": "L1", "our_quote_inr": ..., "winning_quote_inr": ...}
     outcome_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    assigned_to_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    review_status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="draft", default="draft")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()
@@ -315,6 +320,7 @@ class BOQItem(Base):
     unit: Mapped[str | None] = mapped_column(String(64), nullable=True)
     quantity: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     estimated_rate: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    quoted_rate: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     amount: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     remarks: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_modified_by_corrigendum: Mapped[bool] = mapped_column(
@@ -937,4 +943,114 @@ class BlogPost(Base):
     __table_args__ = (
         CheckConstraint("status IN ('draft', 'published')", name="ck_blog_posts_status"),
         Index("ix_blog_posts_status_published", "status", "published_at"),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 27 — llm_calls (live AI & ITR API cost telemetry per call)
+# ════════════════════════════════════════════════════════════════════
+
+class LLMCall(Base):
+    __tablename__ = "llm_calls"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    tender_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    operation_type: Mapped[str] = mapped_column(String(64), nullable=False, default="unknown")
+    tier: Mapped[str] = mapped_column(String(24), nullable=False, default="tier1")
+    provider: Mapped[str] = mapped_column(String(48), nullable=False, default="unknown")
+    model_id: Mapped[str] = mapped_column(String(128), nullable=False, default="unknown")
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cached_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cost_inr: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    baseline_cost_inr: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    downgraded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    downgrade_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, index=True)
+
+    __table_args__ = (
+        Index("ix_llm_calls_tender_created", "tender_id", "created_at"),
+        Index("ix_llm_calls_op_created", "operation_type", "created_at"),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 29 — whatsapp_logs (pluggable WhatsApp delivery & dry-run audit)
+# ════════════════════════════════════════════════════════════════════
+
+class WhatsAppLog(Base):
+    __tablename__ = "whatsapp_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    recipient_phone: Mapped[str] = mapped_column(String(24), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, server_default="disabled")
+    template_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    language: Mapped[str] = mapped_column(String(16), nullable=False, server_default="en")
+    params_jsonb: Mapped[list | dict | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="simulated")  # simulated | sent | failed
+    provider_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    related_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, index=True)
+
+    __table_args__ = (
+        Index("ix_whatsapp_logs_template_created", "template_name", "created_at"),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 30 — email_campaigns (Admin broadcast & newsletter history)
+# ════════════════════════════════════════════════════════════════════
+
+class EmailCampaign(Base):
+    __tablename__ = "email_campaigns"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    body_markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    segment: Mapped[str] = mapped_column(String(64), nullable=False, server_default="newsletter")
+    total_recipients: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sent_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="sent")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, index=True)
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 31 — market_intel_cache (24h Postgres cache for ITR L1/AOC API)
+# ════════════════════════════════════════════════════════════════════
+
+class MarketIntelCache(Base):
+    __tablename__ = "market_intel_cache"
+
+    cache_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    payload_jsonb: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, index=True)
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 32 — tender_comments (internal team notes & review sign-off)
+# ════════════════════════════════════════════════════════════════════
+
+class TenderComment(Base):
+    __tablename__ = "tender_comments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    tender_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    author_name: Mapped[str] = mapped_column(String(128), nullable=False, server_default="Team Member")
+    clause_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+    __table_args__ = (
+        Index("ix_tender_comments_tender_created", "tender_id", "created_at"),
     )

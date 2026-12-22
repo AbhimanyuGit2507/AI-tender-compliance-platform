@@ -94,6 +94,58 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "published_at TIMESTAMP NULL, created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL, "
     "created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())",
     "CREATE INDEX IF NOT EXISTS ix_blog_posts_status_published ON blog_posts (status, published_at)",
+    # 0010_llm_calls
+    "CREATE TABLE IF NOT EXISTS llm_calls ("
+    "id UUID PRIMARY KEY, tenant_id UUID NULL, tender_id UUID NULL, "
+    "operation_type VARCHAR(64) NOT NULL DEFAULT 'unknown', tier VARCHAR(24) NOT NULL DEFAULT 'tier1', "
+    "provider VARCHAR(48) NOT NULL DEFAULT 'unknown', model_id VARCHAR(128) NOT NULL DEFAULT 'unknown', "
+    "input_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, "
+    "output_tokens INTEGER NOT NULL DEFAULT 0, cost_inr DOUBLE PRECISION NOT NULL DEFAULT 0.0, "
+    "baseline_cost_inr DOUBLE PRECISION NOT NULL DEFAULT 0.0, downgraded BOOLEAN NOT NULL DEFAULT false, "
+    "downgrade_reason VARCHAR(64) NULL, latency_ms INTEGER NOT NULL DEFAULT 0, "
+    "created_at TIMESTAMP NOT NULL DEFAULT now())",
+    "CREATE INDEX IF NOT EXISTS ix_llm_calls_created_at ON llm_calls (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_llm_calls_tenant_id ON llm_calls (tenant_id)",
+    "CREATE INDEX IF NOT EXISTS ix_llm_calls_tender_id ON llm_calls (tender_id)",
+    "CREATE INDEX IF NOT EXISTS ix_llm_calls_tender_created ON llm_calls (tender_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_llm_calls_op_created ON llm_calls (operation_type, created_at)",
+    # 0011_comms_whatsapp_lifecycle
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp_phone VARCHAR(24) NULL",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp_opt_in BOOLEAN NOT NULL DEFAULT false",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16) NOT NULL DEFAULT 'en'",
+    "CREATE TABLE IF NOT EXISTS whatsapp_logs ("
+    "id UUID PRIMARY KEY, tenant_id UUID NULL, user_id UUID NULL, "
+    "recipient_phone VARCHAR(24) NOT NULL, provider VARCHAR(32) NOT NULL DEFAULT 'disabled', "
+    "template_name VARCHAR(80) NOT NULL, language VARCHAR(16) NOT NULL DEFAULT 'en', "
+    "params_jsonb JSONB NULL, status VARCHAR(24) NOT NULL DEFAULT 'simulated', "
+    "provider_message_id VARCHAR(128) NULL, error_message TEXT NULL, related_id VARCHAR(128) NULL, "
+    "created_at TIMESTAMP NOT NULL DEFAULT now())",
+    "CREATE INDEX IF NOT EXISTS ix_whatsapp_logs_tenant_id ON whatsapp_logs (tenant_id)",
+    "CREATE INDEX IF NOT EXISTS ix_whatsapp_logs_user_id ON whatsapp_logs (user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_whatsapp_logs_created_at ON whatsapp_logs (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_whatsapp_logs_template_created ON whatsapp_logs (template_name, created_at)",
+    "CREATE TABLE IF NOT EXISTS email_campaigns ("
+    "id UUID PRIMARY KEY, subject VARCHAR(255) NOT NULL, body_markdown TEXT NOT NULL, "
+    "segment VARCHAR(64) NOT NULL DEFAULT 'newsletter', total_recipients INTEGER NOT NULL DEFAULT 0, "
+    "sent_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0, "
+    "status VARCHAR(24) NOT NULL DEFAULT 'sent', created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL, "
+    "created_at TIMESTAMP NOT NULL DEFAULT now())",
+    "CREATE INDEX IF NOT EXISTS ix_email_campaigns_created_at ON email_campaigns (created_at)",
+    # 0012_market_intel_boq_team
+    "ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS quoted_rate NUMERIC(18, 4) NULL",
+    "ALTER TABLE tenders ADD COLUMN IF NOT EXISTS assigned_to_user_id UUID NULL",
+    "ALTER TABLE tenders ADD COLUMN IF NOT EXISTS review_status VARCHAR(24) NOT NULL DEFAULT 'draft'",
+    "CREATE TABLE IF NOT EXISTS market_intel_cache ("
+    "cache_key VARCHAR(255) PRIMARY KEY, payload_jsonb JSONB NOT NULL, fetched_at TIMESTAMP NOT NULL DEFAULT now())",
+    "CREATE INDEX IF NOT EXISTS ix_market_intel_cache_fetched_at ON market_intel_cache (fetched_at)",
+    "CREATE TABLE IF NOT EXISTS tender_comments ("
+    "id UUID PRIMARY KEY, tenant_id UUID NOT NULL, "
+    "tender_id UUID NOT NULL REFERENCES tenders(id) ON DELETE CASCADE, "
+    "user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL, "
+    "author_name VARCHAR(128) NOT NULL DEFAULT 'Team Member', "
+    "clause_ref VARCHAR(80) NULL, body TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now())",
+    "CREATE INDEX IF NOT EXISTS ix_tender_comments_tenant_id ON tender_comments (tenant_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tender_comments_tender_created ON tender_comments (tender_id, created_at)",
 ]
 
 

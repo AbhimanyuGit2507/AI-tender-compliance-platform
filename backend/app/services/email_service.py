@@ -209,6 +209,18 @@ class EmailService:
     def _url(self, path: str = "") -> str:
         return self.settings.public_app_url.rstrip("/") + path
 
+    def _unsubscribe_url(self, to_email: str) -> str:
+        from app.services.email.tokens import make_token
+        token = make_token(to_email.strip().lower(), "newsletter_unsubscribe", ttl_days=180)
+        return self._url(f"/api/newsletter/unsubscribe?token={token}")
+
+    def _list_unsub_headers(self, to_email: str) -> dict[str, str]:
+        unsub = self._unsubscribe_url(to_email)
+        return {
+            "List-Unsubscribe": f"<{unsub}>",
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
+
     async def _send_brevo_email(
         self,
         to_email: str,
@@ -217,6 +229,7 @@ class EmailService:
         template_type: str,
         tenant_id: uuid.UUID | None = None,
         related_id: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """
         Send one email through Brevo and record it in email_logs. With related_id, the existing marker row
@@ -240,7 +253,7 @@ class EmailService:
             await record("not_configured", error="BREVO_API_KEY is not set")
             return {"success": False, "status": "not_configured", "error": "BREVO_API_KEY is not set"}
 
-        payload = {
+        payload: dict[str, Any] = {
             "sender": {"name": self.settings.brevo_sender_name, "email": self.settings.brevo_sender_email},
             "replyTo": {"name": "BidBharo", "email": self.settings.brevo_reply_to},
             "to": [{"email": clean_email}],
@@ -248,6 +261,8 @@ class EmailService:
             "htmlContent": html_content,
             "textContent": html_to_text(html_content),
         }
+        if extra_headers:
+            payload["headers"] = extra_headers
         headers = {"api-key": api_key, "Content-Type": "application/json", "Accept": "application/json"}
 
         err_msg = ""
@@ -312,25 +327,37 @@ class EmailService:
 
     # ── Layout ──
 
-    def _base_email_shell(self, title: str, badge: str, inner_html: str) -> str:
-        """Light, 600 px, table-based shell. `title`/`badge` are escaped here; `inner_html` is pre-escaped."""
+    def _base_email_shell(
+        self,
+        title: str,
+        badge: str,
+        inner_html: str,
+        unsubscribe_url: str | None = None,
+    ) -> str:
+        """BidBharo Cobalt (#013D8D) + Orange (#EC4F01) responsive 600px table-based shell."""
+        unsub_html = (
+            f' · <a href="{_e(unsubscribe_url)}" style="color:#013D8D;text-decoration:underline;">Unsubscribe</a>'
+            if unsubscribe_url
+            else ""
+        )
         return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{_e(title)}</title></head>
-<body style="margin:0;padding:0;background:#f4f6fa;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#1f2937;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fa;padding:24px 12px;">
+<body style="margin:0;padding:0;background:#F3F6FB;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#111827;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F3F6FB;padding:24px 12px;">
 <tr><td align="center">
-<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;">
-<tr><td style="padding:28px 28px 8px;">
-<div style="font-size:20px;font-weight:800;color:#1d4ed8;">BidBharo</div>
-<div style="font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;margin-top:6px;">{_e(badge)}</div>
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #E2E8F0;border-radius:14px;overflow:hidden;">
+<tr><td style="background:#013D8D;padding:20px 28px;border-bottom:4px solid #EC4F01;">
+<div style="font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#ffffff;">Bid<span style="color:#FF8B52;">Bharo</span></div>
+<div style="font-size:11px;font-weight:700;color:#DBEAFE;text-transform:uppercase;letter-spacing:.08em;margin-top:4px;">{_e(badge)}</div>
 </td></tr>
-<tr><td style="padding:8px 28px 24px;font-size:14px;line-height:1.6;">
+<tr><td style="padding:24px 28px;font-size:14px;line-height:1.65;color:#1F2937;">
 {inner_html}
 </td></tr>
-<tr><td style="padding:16px 28px 24px;border-top:1px solid #e5e7eb;font-size:12px;color:#6b7280;line-height:1.5;">
-BidBharo · Questions? Reply to this email or write to support@bidbharo.com.
+<tr><td style="padding:16px 28px 22px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;line-height:1.5;">
+BidBharo · AI Tender Documentation &amp; Intelligence<br>
+Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com" style="color:#013D8D;text-decoration:none;">support@bidbharo.com</a>{unsub_html}
 </td></tr>
 </table>
 </td></tr>
@@ -338,8 +365,9 @@ BidBharo · Questions? Reply to this email or write to support@bidbharo.com.
 </body>
 </html>"""
 
-    def _button(self, href: str, label: str) -> str:
-        return (f'<p style="margin:24px 0;"><a href="{_e(href)}" style="display:inline-block;background:#1d4ed8;'
+    def _button(self, href: str, label: str, accent: bool = False) -> str:
+        bg = "#EC4F01" if accent else "#013D8D"
+        return (f'<p style="margin:24px 0;"><a href="{_e(href)}" style="display:inline-block;background:{bg};'
                 f'color:#ffffff;font-weight:700;text-decoration:none;padding:12px 22px;border-radius:8px;">'
                 f'{_e(label)}</a></p>')
 
@@ -693,9 +721,15 @@ BidBharo · Questions? Reply to this email or write to support@bidbharo.com.
         return await self._send_brevo_email(
             to_email=to_email,
             subject=f"{total} new tenders match your searches",
-            html_content=self._base_email_shell("New tender matches", "Saved searches", inner),
+            html_content=self._base_email_shell(
+                "New tender matches",
+                "Saved searches",
+                inner,
+                unsubscribe_url=self._unsubscribe_url(to_email),
+            ),
             template_type="tender_digest",
             tenant_id=tenant_id,
+            extra_headers=self._list_unsub_headers(to_email),
         )
 
     # ── Daily reminders ──
@@ -718,6 +752,55 @@ BidBharo · Questions? Reply to this email or write to support@bidbharo.com.
             html_content=self._base_email_shell("Reminders", "Reminders", inner),
             template_type="reminders",
             tenant_id=tenant_id,
+        )
+
+    # ── Lifecycle & growth drips ──
+
+    async def send_lifecycle_email(
+        self,
+        to_email: str,
+        template_type: str,
+        subject: str,
+        heading: str,
+        paragraphs: list[str],
+        cta_label: str,
+        cta_url: str,
+        tenant_id: uuid.UUID | None = None,
+        related_id: str | None = None,
+    ) -> dict[str, Any]:
+        body = "".join(f"<p>{_e(p)}</p>" for p in paragraphs)
+        inner = f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">{_e(heading)}</h1>{body}{self._button(cta_url, cta_label, accent=True)}'
+        unsub = self._unsubscribe_url(to_email)
+        return await self._send_brevo_email(
+            to_email=to_email,
+            subject=subject,
+            html_content=self._base_email_shell(heading, "Updates", inner, unsubscribe_url=unsub),
+            template_type=template_type,
+            tenant_id=tenant_id,
+            related_id=related_id,
+            extra_headers=self._list_unsub_headers(to_email),
+        )
+
+    # ── Admin broadcast / newsletter campaign ──
+
+    async def send_broadcast_email(
+        self,
+        to_email: str,
+        subject: str,
+        body_text: str,
+        badge: str = "Announcement",
+    ) -> dict[str, Any]:
+        paras = [line.strip() for line in (body_text or "").splitlines() if line.strip()]
+        inner = f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">{_e(subject)}</h1>' + "".join(
+            f"<p>{_e(p)}</p>" for p in paras
+        ) + self._button(self._url("/explore"), "Explore BidBharo", accent=True)
+        unsub = self._unsubscribe_url(to_email)
+        return await self._send_brevo_email(
+            to_email=to_email,
+            subject=subject,
+            html_content=self._base_email_shell(subject, badge, inner, unsubscribe_url=unsub),
+            template_type="broadcast",
+            extra_headers=self._list_unsub_headers(to_email),
         )
 
 

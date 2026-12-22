@@ -20,6 +20,7 @@ export function AskTab({ t }) {
   const credits = useCredits();
   const { toast } = useToast();
   const [q, setQ] = useState('');
+  const [lang, setLang] = useState('en');
   const [msgs, setMsgs] = useState(() => {
     try {
       return JSON.parse(sessionStorage.getItem(storeKey(t.id))) || [];
@@ -42,7 +43,7 @@ export function AskTab({ t }) {
     if (question.length < 2 || ask.isPending) return;
     setQ('');
     setMsgs((m) => [...m, { role: 'q', text: question }]);
-    ask.mutate(question, {
+    ask.mutate({ question, language: lang }, {
       onSuccess: (res) => {
         const seen = new Set();
         const cites = (res.structured_citations?.length ? res.structured_citations : res.citations || [])
@@ -86,6 +87,13 @@ export function AskTab({ t }) {
       </div>
 
       {msgs.length > 0 && <Notice tone="info">Answers come from the tender text. Check the cited page before you rely on one.</Notice>}
+
+      <div className="row" role="group" aria-label="Answer language" style={{ gap: 6 }}>
+        <span className="xsmall muted">Answer language:</span>
+        {[['en', 'English'], ['hi', 'हिन्दी'], ['hinglish', 'Hinglish']].map(([code, label]) => (
+          <button key={code} type="button" className={`chip-toggle${lang === code ? ' is-on' : ''}`} onClick={() => setLang(code)}>{label}</button>
+        ))}
+      </div>
 
       <form className="ask-bar" onSubmit={(e) => { e.preventDefault(); send(); }}>
         <label htmlFor="ask-input" className="visually-hidden">Your question</label>

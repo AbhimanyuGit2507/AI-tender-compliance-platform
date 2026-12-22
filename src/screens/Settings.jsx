@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { LogOut } from 'lucide-react';
@@ -152,6 +152,97 @@ function Appearance() {
   );
 }
 
+function ChannelAndLanguagePrefs() {
+  const [phone, setPhone] = useState('');
+  const [optIn, setOptIn] = useState(false);
+  const [lang, setLang] = useState('en');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const { toast } = useToast();
+
+  useEffect(() => {
+    let active = true;
+    api.getChannelPrefs()
+      .then((d) => {
+        if (!active) return;
+        setPhone(d?.whatsapp_phone || '');
+        setOptIn(Boolean(d?.whatsapp_opt_in));
+        setLang(d?.preferred_language || 'en');
+      })
+      .catch(() => { /* optional section; user can retry on save */ })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const onSave = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await api.updateChannelPrefs({
+        whatsapp_phone: phone.trim() || null,
+        whatsapp_opt_in: optIn,
+        preferred_language: lang,
+      });
+      setPhone(res.whatsapp_phone || '');
+      setOptIn(Boolean(res.whatsapp_opt_in));
+      setLang(res.preferred_language || 'en');
+      toast('Saved WhatsApp & language preferences');
+    } catch (err) {
+      setError(err?.message || 'Could not save preferences.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="panel" aria-labelledby="st-whatsapp">
+      <div className="panel-head"><h2 id="st-whatsapp">WhatsApp Alerts &amp; Language</h2></div>
+      <form className="panel-body stack" onSubmit={onSave} noValidate>
+        {loading ? (
+          <SkeletonList rows={2} h={38} />
+        ) : (
+          <>
+            <Field label="WhatsApp number" hint="Use Indian mobile or E.164 format (e.g. +919876543210). Reply STOP anytime to opt out.">
+              {(p) => (
+                <input
+                  className="input"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+919876543210"
+                  maxLength={24}
+                  {...p}
+                />
+              )}
+            </Field>
+            <label className="check">
+              <input type="checkbox" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} />
+              <span className="stack-sm">
+                <span className="strong">Send tender alerts on WhatsApp</span>
+                <span className="xsmall faint">Tender ready, deadline reminders, corrigenda, bid package ready, and low-credit alerts.</span>
+              </span>
+            </label>
+            <Field label="Preferred AI &amp; alert language" hint="Default language for tender summaries, Tender AI Q&amp;A, and WhatsApp alerts.">
+              {(p) => (
+                <select className="input" value={lang} onChange={(e) => setLang(e.target.value)} {...p}>
+                  <option value="en">English</option>
+                  <option value="hi">Hindi (हिन्दी)</option>
+                  <option value="hinglish">Hinglish (Simple Mix)</option>
+                </select>
+              )}
+            </Field>
+            {error && <Notice tone="fail">{error}</Notice>}
+            <div className="row">
+              <Button type="submit" variant="primary" loading={saving}>Save preferences</Button>
+            </div>
+          </>
+        )}
+      </form>
+    </section>
+  );
+}
+
 export default function Settings() {
   useTitle('Settings');
   const { user, logout, refreshUser } = useAuth();
@@ -186,6 +277,7 @@ export default function Settings() {
       <div className="stack">
         <Profile key={user?.display_name || ''} user={user} refreshUser={refreshUser} />
         <EmailPrefs />
+        <ChannelAndLanguagePrefs />
         <Appearance />
         <section className="panel" aria-labelledby="st-signout">
           <div className="panel-head"><h2 id="st-signout">Sign out</h2></div>

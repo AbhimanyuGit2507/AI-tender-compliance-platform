@@ -26,12 +26,15 @@ from app.api import (
     discovery,
     generation,
     instruments,
+    market_intel,
     newsletter,
     notifications,
     plans,
     rag,
+    team,
     tenders,
     trial,
+    whatsapp,
 )
 
 logger = structlog.get_logger(__name__)
@@ -302,6 +305,9 @@ def create_app() -> FastAPI:
     app.include_router(alerts.router)
     app.include_router(instruments.router)
     app.include_router(notifications.router)
+    app.include_router(whatsapp.router)
+    app.include_router(market_intel.router)
+    app.include_router(team.router)
 
     # No public /storage mount: uploads and generated bids are tenant data. Generated DOCX files are
     # served by the authenticated GET /api/generation/{tender_id}/download/{doc_id}.

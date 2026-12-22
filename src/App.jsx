@@ -27,6 +27,7 @@ const TenderPage = lazy(() => import('./screens/tender/TenderPage'));
 const Company = lazy(() => import('./screens/Company'));
 const Billing = lazy(() => import('./screens/Billing'));
 const Instruments = lazy(() => import('./screens/Instruments'));
+const MarketIntel = lazy(() => import('./screens/MarketIntel'));
 const Settings = lazy(() => import('./screens/Settings'));
 const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
 
@@ -158,6 +159,7 @@ export default function App() {
                     <Route path="/company" element={<Navigate to="/company/details" replace />} />
                     <Route path="/company/:section" element={<Boundary><Company /></Boundary>} />
                     <Route path="/instruments" element={<Boundary><Instruments /></Boundary>} />
+                    <Route path="/intel" element={<Boundary><MarketIntel /></Boundary>} />
                     <Route path="/billing" element={<Boundary><Billing /></Boundary>} />
                     <Route path="/settings" element={<Boundary><Settings /></Boundary>} />
                     <Route path="/admin/*" element={<Boundary><Admin /></Boundary>} />

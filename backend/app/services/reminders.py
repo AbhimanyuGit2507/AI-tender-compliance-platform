@@ -141,15 +141,17 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
         for n in pending:
             by_tenant[n.tenant_id].append(n)
         users = (await db.execute(
-            select(User.email, User.tenant_id).where(User.tenant_id.in_(list(by_tenant)), User.email.is_not(None),
-                                                     User.is_anonymous.is_(False))
-        )).all() if by_tenant else []
+            select(User).where(User.tenant_id.in_(list(by_tenant)), User.email.is_not(None),
+                               User.is_anonymous.is_(False))
+        )).scalars().all() if by_tenant else []
 
         base = get_settings().public_app_url.rstrip("/")
         email_svc = get_email_service()
+        from app.services.whatsapp_service import notify_user_whatsapp
         emails = 0
         sent_tenants: set[uuid.UUID] = set()
-        for email, tenant_id in users:
+        for u in users:
+            email, tenant_id = u.email, u.tenant_id
             items = [{"title": n.title, "body": n.body, "link": f"{base}{n.link}"} for n in by_tenant[tenant_id]]
             try:
                 res = await email_svc.send_reminders_digest(email, items, tenant_id=tenant_id)
@@ -158,6 +160,13 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
                     sent_tenants.add(tenant_id)
                 else:
                     logger.error("reminder_email_failed", tenant_id=str(tenant_id), error=str(res.get("error"))[:300])
+                if items:
+                    await notify_user_whatsapp(
+                        u,
+                        "deadline_reminder",
+                        [str(len(items)), items[0]["title"][:80], items[0]["link"]],
+                        related_id=f"reminders:{today.isoformat()}:{tenant_id}",
+                    )
             except Exception as exc:
                 logger.error("reminder_email_failed", tenant_id=str(tenant_id), error=str(exc)[:300])
         sent_ids = [n.id for t in sent_tenants for n in by_tenant[t]]
@@ -165,5 +174,63 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
             await db.execute(update(Notification).where(Notification.id.in_(sent_ids))
                              .values(emailed_at=datetime.now(timezone.utc)))
             await db.commit()
+
+        # Credit pack expiry warnings (30d & 7d before PaymentOrder validity ends)
+        await _send_credit_expiry_reminders(db, today, email_svc)
     logger.info("reminders_done", created=created, emails=emails)
     return {"created": created, "emails": emails}
+
+
+async def _send_credit_expiry_reminders(db, today: date, email_svc) -> int:
+    from app.models import EmailLog, PaymentOrder
+    sent = 0
+    try:
+        rows = (
+            await db.execute(
+                select(PaymentOrder, Tenant)
+                .join(Tenant, Tenant.id == PaymentOrder.tenant_id)
+                .where(
+                    PaymentOrder.status == "paid",
+                    PaymentOrder.paid_at.is_not(None),
+                    Tenant.credit_balance > 0,
+                )
+            )
+        ).all()
+        for order, tenant in rows:
+            expiry_date = (order.paid_at + timedelta(days=int(order.validity_days or 365))).date()
+            left = (expiry_date - today).days
+            if left not in (30, 7):
+                continue
+            rel = f"credit_expiry:{order.order_id}:{left}d"
+            seen = (
+                await db.execute(
+                    select(EmailLog.id).where(
+                        EmailLog.template_type == "credit_expiry",
+                        EmailLog.related_id == rel,
+                    ).limit(1)
+                )
+            ).first()
+            if seen is not None:
+                continue
+            users = (
+                await db.execute(
+                    select(User).where(
+                        User.tenant_id == tenant.id,
+                        User.email.is_not(None),
+                        User.is_anonymous.is_(False),
+                    )
+                )
+            ).scalars().all()
+            for u in users:
+                res = await email_svc.send_credit_expiry_email(
+                    u.email,
+                    tenant.name or "your company",
+                    int(min(tenant.credit_balance, order.credits_to_grant)),
+                    expiry_date.strftime("%d %b %Y"),
+                    tenant_id=tenant.id,
+                )
+                if res.get("success"):
+                    sent += 1
+    except Exception as exc:
+        logger.warning("credit_expiry_reminder_failed", error=str(exc)[:200])
+    return sent

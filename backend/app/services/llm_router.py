@@ -71,6 +71,7 @@ class LLMResponse:
     provider: str = "unknown"
     # "stop" | "length" (cut at max_tokens) | provider-specific; None when the provider does not say
     finish_reason: str | None = None
+    cached_tokens: int = 0
 
     @property
     def text(self) -> str:
@@ -186,6 +187,77 @@ class LLMRouter:
         )
 
     async def complete(
+        self,
+        tier: LLMTier,
+        messages: list[dict[str, Any]],
+        *,
+        tenant_id: uuid.UUID | None = None,
+        tender_id: uuid.UUID | None = None,
+        operation_type: str = "unknown",
+        response_format: dict | None = None,
+        max_tokens: int = 4096,
+        temperature: float = 0.1,
+    ) -> LLMResponse:
+        """
+        Route completion with automatic circuit breaker fallback, dynamic per-tender
+        cost governor, and non-fatal live cost telemetry recorded into `llm_calls`.
+        """
+        from app.services.cost_governor import (
+            compute_baseline_cost_inr,
+            evaluate_tender_budget,
+            record_cost_event,
+        )
+
+        decision = await evaluate_tender_budget(
+            tender_id=tender_id,
+            operation_type=operation_type,
+            requested_max_tokens=max_tokens,
+        )
+        effective_max_tokens = decision.effective_max_tokens if decision.effective_max_tokens > 0 else max_tokens
+        resp = await self._dispatch_complete(
+            tier=tier,
+            messages=messages,
+            tenant_id=tenant_id,
+            tender_id=tender_id,
+            operation_type=operation_type,
+            response_format=response_format,
+            max_tokens=effective_max_tokens,
+            temperature=temperature,
+        )
+        primary_model = (
+            self._settings.model_reasoning
+            if tier == LLMTier.REASONING
+            else (self._settings.model_multimodal_ocr if tier == LLMTier.MULTIMODAL_OCR else self._settings.model_fast_text)
+        )
+        baseline_cost = compute_baseline_cost_inr(
+            actual_cost_inr=resp.cost_inr,
+            downgraded=decision.downgraded,
+            primary_model=primary_model,
+            input_tokens=resp.input_tokens,
+            output_tokens=resp.output_tokens,
+            cached_tokens=resp.cached_tokens,
+            requested_max_tokens=max_tokens,
+            effective_max_tokens=effective_max_tokens,
+        )
+        await record_cost_event(
+            operation_type=operation_type,
+            tier=tier.value if isinstance(tier, LLMTier) else str(tier),
+            provider=resp.provider,
+            model_id=resp.model_id,
+            cost_inr=resp.cost_inr,
+            tenant_id=tenant_id,
+            tender_id=tender_id,
+            input_tokens=resp.input_tokens,
+            cached_tokens=resp.cached_tokens,
+            output_tokens=resp.output_tokens,
+            baseline_cost_inr=baseline_cost,
+            downgraded=decision.downgraded,
+            downgrade_reason=decision.reason,
+            latency_ms=resp.latency_ms,
+        )
+        return resp
+
+    async def _dispatch_complete(
         self,
         tier: LLMTier,
         messages: list[dict[str, Any]],
@@ -550,21 +622,53 @@ class LLMRouter:
         self,
         image_bytes: bytes,
         prompt: str = "Extract all text from this tender document page. Preserve table structure with | separators.",
+        *,
+        tenant_id: uuid.UUID | None = None,
+        tender_id: uuid.UUID | None = None,
+        ocr_page_index: int | None = None,
     ) -> str:
         """
-        Extract text from scanned page bytes using multimodal vision.
-        Cascades: OpenRouter Vision -> Direct Gemini SDK -> empty string.
+        Extract text from scanned page bytes using multimodal vision with dynamic budget governance.
+        At normal budget: keeps full primary quality.
+        Past soft cap or ocr_economy_after_page: prefers cheaper vision model & tightens max_tokens.
+        Past hard cap: skips extra OCR pages gracefully and records baseline savings.
         """
         import base64
+        from app.services.cost_governor import evaluate_tender_budget, record_cost_event
 
         settings = self._settings
+        decision = await evaluate_tender_budget(
+            tender_id=tender_id,
+            operation_type="ocr",
+            requested_max_tokens=4096,
+            ocr_page_index=ocr_page_index,
+        )
+        if decision.skip_call:
+            logger.warning("ocr_skipped_hard_budget_cap", tender_id=str(tender_id), spend_inr=decision.spend_inr)
+            await record_cost_event(
+                operation_type="ocr",
+                tier=LLMTier.MULTIMODAL_OCR.value,
+                provider="cost_governor",
+                model_id="skipped_hard_cap",
+                cost_inr=0.0,
+                baseline_cost_inr=0.42,
+                tenant_id=tenant_id,
+                tender_id=tender_id,
+                downgraded=True,
+                downgrade_reason=decision.reason,
+            )
+            return ""
+
+        ocr_max_tokens = decision.effective_max_tokens if decision.effective_max_tokens > 0 else 4096
         openrouter_key = getattr(settings, "openrouter_api_key", "")
+        # Under economy mode, prefer cheaper Gemini vision if a key is available even if Groq is primary.
         use_openrouter_ocr = (
             settings.llm_provider == "openrouter"
             or (bool(openrouter_key) and not bool(settings.gemini_api_key))
+            or (decision.prefer_cheaper_model and bool(openrouter_key))
         )
 
-        # 1. Option A: Try OpenRouter Vision if chosen or available
+        # 1. Option A: Try OpenRouter Vision if chosen, economy-preferred, or available
         if use_openrouter_ocr and openrouter_key:
             try:
                 b64_img = base64.b64encode(image_bytes).decode("utf-8")
@@ -587,10 +691,18 @@ class LLMRouter:
                     client=self._openrouter(),
                     model=ocr_model,
                     messages=messages,
-                    max_tokens=4096,
+                    max_tokens=ocr_max_tokens,
                     temperature=0.1,
                     tier=LLMTier.MULTIMODAL_OCR,
                     provider_name="openrouter_vision",
+                )
+                await record_cost_event(
+                    operation_type="ocr", tier=LLMTier.MULTIMODAL_OCR.value, provider=resp.provider,
+                    model_id=resp.model_id, cost_inr=resp.cost_inr,
+                    baseline_cost_inr=max(resp.cost_inr, 0.42) if decision.downgraded else resp.cost_inr,
+                    tenant_id=tenant_id, tender_id=tender_id,
+                    input_tokens=resp.input_tokens, cached_tokens=resp.cached_tokens, output_tokens=resp.output_tokens,
+                    downgraded=decision.downgraded, downgrade_reason=decision.reason, latency_ms=resp.latency_ms,
                 )
                 return resp.content
             except Exception as e:
@@ -599,7 +711,14 @@ class LLMRouter:
         # 2. Option B: Try Direct Gemini SDK
         if settings.gemini_api_key:
             try:
-                return await self._call_gemini_vision(image_bytes, prompt)
+                text_out = await self._call_gemini_vision(image_bytes, prompt)
+                await record_cost_event(
+                    operation_type="ocr", tier=LLMTier.MULTIMODAL_OCR.value, provider="gemini_vision",
+                    model_id=settings.model_multimodal_ocr, cost_inr=0.25, baseline_cost_inr=0.42 if decision.downgraded else 0.25,
+                    tenant_id=tenant_id, tender_id=tender_id,
+                    downgraded=decision.downgraded, downgrade_reason=decision.reason,
+                )
+                return text_out
             except Exception as e:
                 logger.warning("direct_gemini_ocr_page_failed_cascading", error=str(e))
 
@@ -614,10 +733,18 @@ class LLMRouter:
                         {"type": "text", "text": prompt},
                         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
                     ]}],
-                    max_tokens=4096,
+                    max_tokens=ocr_max_tokens,
                     temperature=0.1,
                     tier=LLMTier.MULTIMODAL_OCR,
                     provider_name="groq_vision",
+                )
+                await record_cost_event(
+                    operation_type="ocr", tier=LLMTier.MULTIMODAL_OCR.value, provider=resp.provider,
+                    model_id=resp.model_id, cost_inr=resp.cost_inr,
+                    baseline_cost_inr=resp.cost_inr,
+                    tenant_id=tenant_id, tender_id=tender_id,
+                    input_tokens=resp.input_tokens, cached_tokens=resp.cached_tokens, output_tokens=resp.output_tokens,
+                    downgraded=decision.downgraded, downgrade_reason=decision.reason, latency_ms=resp.latency_ms,
                 )
                 if resp.content and resp.content.strip():
                     return resp.content
@@ -647,10 +774,17 @@ class LLMRouter:
                     client=self._openrouter(),
                     model=ocr_model,
                     messages=messages,
-                    max_tokens=4096,
+                    max_tokens=ocr_max_tokens,
                     temperature=0.1,
                     tier=LLMTier.MULTIMODAL_OCR,
                     provider_name="openrouter_vision",
+                )
+                await record_cost_event(
+                    operation_type="ocr", tier=LLMTier.MULTIMODAL_OCR.value, provider=resp.provider,
+                    model_id=resp.model_id, cost_inr=resp.cost_inr, baseline_cost_inr=resp.cost_inr,
+                    tenant_id=tenant_id, tender_id=tender_id,
+                    input_tokens=resp.input_tokens, cached_tokens=resp.cached_tokens, output_tokens=resp.output_tokens,
+                    downgraded=decision.downgraded, downgrade_reason=decision.reason, latency_ms=resp.latency_ms,
                 )
                 return resp.content
             except Exception as e:
@@ -746,6 +880,7 @@ class LLMRouter:
             cost_inr=cost,
             provider=provider_name,
             finish_reason=finish_reason,
+            cached_tokens=cached_tok,
         )
 
     # ── Gemini Native Engine ─────────────────────────────────────────

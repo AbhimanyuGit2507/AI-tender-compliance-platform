@@ -163,7 +163,11 @@ export function usePreBidQueries(id, enabled = true) {
 export function useAsk(id) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (question) => api.queryRAG(id, question),
+    mutationFn: (payload) => {
+      const q = typeof payload === 'string' ? payload : payload.question;
+      const lang = typeof payload === 'string' ? 'en' : (payload.language || 'en');
+      return api.queryRAG(id, q, 6, lang);
+    },
     onSettled: () => invalidateBilling(qc),
   });
 }

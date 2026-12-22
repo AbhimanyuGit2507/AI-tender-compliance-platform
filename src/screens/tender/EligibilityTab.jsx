@@ -8,6 +8,7 @@ import { costState } from '../../lib/costState';
 import { BUCKETS, groupItems, isDisqualifier, shortfallInr } from '../../lib/eligibility';
 import { Paywall } from './Paywall';
 import { CitationChip } from './CitationChip';
+import api from '../../services/api';
 
 const RESULT = {
   COMPLIANT: { tone: 'pass', icon: Check, label: 'Meets' },
@@ -105,6 +106,14 @@ export function EligibilityTab({ t }) {
           )}
           <div className="row">
             {recheckBtn('sm')}
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={Upload}
+              onClick={() => api.downloadPreBidDocx(t.id).catch((e) => toast(e.message, 'error'))}
+            >
+              Download Pre-Bid Letter (.docx)
+            </Button>
             <span className="xsmall faint">Use it after you update your company details.</span>
           </div>
         </div>

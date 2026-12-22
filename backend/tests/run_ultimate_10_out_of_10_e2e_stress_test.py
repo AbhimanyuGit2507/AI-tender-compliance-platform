@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import fitz  # PyMuPDFrept
 from docx import Document as DocxDocument
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select

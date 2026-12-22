@@ -23,6 +23,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 KIND_DAILY_DIGEST = "daily_digest"
 KIND_DAILY_REMINDERS = "daily_reminders"
 KIND_LEDGER_RECONCILE = "ledger_reconcile"
+KIND_DAILY_LIFECYCLE = "daily_lifecycle"
 
 
 def now_ist(now: datetime | None = None) -> datetime:
@@ -66,6 +67,7 @@ async def tick(now: datetime | None = None) -> list[str]:
         (KIND_DAILY_DIGEST, "digest", settings.digest_hour_ist),
         (KIND_DAILY_REMINDERS, "reminders", settings.reminder_hour_ist),
         (KIND_LEDGER_RECONCILE, "ledger-reconcile", settings.reconcile_hour_ist),
+        (KIND_DAILY_LIFECYCLE, "lifecycle", settings.lifecycle_hour_ist),
     )
     from app.services.jobs import _session, wake
     created: list[str] = []

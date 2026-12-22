@@ -800,3 +800,78 @@ async def transfer_tender_to_vault(
         "subject_name": subject_name,
     }
 
+
+@router.post("/{tender_id}/summary/translate")
+async def translate_tender_summary(
+    tender_id: uuid.UUID,
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Translate tender summary scope & risks into Hindi or Hinglish; cached in summary_jsonb['localized']."""
+    from app.services.llm_router import LLMTier, get_llm_router
+
+    lang = str((body or {}).get("language") or "en").strip().lower()
+    if lang not in ("en", "hi", "hinglish"):
+        raise HTTPException(status_code=422, detail="language must be en, hi, or hinglish")
+
+    tender = (
+        await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))
+    ).scalar_one_or_none()
+    if not tender:
+        raise HTTPException(status_code=404, detail="Tender not found")
+
+    summary = dict(tender.summary_jsonb or {})
+    if lang == "en":
+        return {"language": "en", "cached": True, "scope": summary.get("detailed_scope") or summary.get("summary") or "", "red_flags": summary.get("red_flags") or []}
+
+    localized = dict(summary.get("localized") or {})
+    if lang in localized and isinstance(localized[lang], dict):
+        return {"language": lang, "cached": True, **localized[lang]}
+
+    scope_src = str(summary.get("detailed_scope") or summary.get("summary") or tender.title or "")[:4000]
+    flags_src = [
+        (f if isinstance(f, str) else f.get("text") or f.get("description") or f.get("flag") or f.get("title") or "")
+        for f in (summary.get("red_flags") or [])[:12]
+    ]
+    lang_desc = "simple Hindi (Devanagari script)" if lang == "hi" else "simple Hinglish (Roman script, clear mix of Hindi and English)"
+    import json
+    prompt = (
+        f"Translate the tender scope and red_flags below into {lang_desc}. "
+        "Keep exact rupee figures, percentages, dates, and clause numbers untouched. "
+        'Return strict JSON: {"scope": "...", "red_flags": ["...", ...]}.\n\n'
+        + json.dumps({"scope": scope_src, "red_flags": flags_src}, ensure_ascii=False)
+    )
+    router_svc = get_llm_router()
+    resp = await router_svc.complete(
+        tier=LLMTier.FAST_TEXT,
+        messages=[
+            {"role": "system", "content": "You are a precise Indian tender translator. Output valid JSON only."},
+            {"role": "user", "content": prompt},
+        ],
+        tenant_id=user.tenant_id,
+        tender_id=tender_id,
+        operation_type="summary_translate",
+        max_tokens=1500,
+        temperature=0.1,
+    )
+    text = (resp.content or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+    try:
+        parsed = json.loads(text)
+        out = {
+            "scope": str(parsed.get("scope") or scope_src),
+            "red_flags": [str(x) for x in (parsed.get("red_flags") or flags_src)],
+        }
+    except Exception:
+        out = {"scope": text or scope_src, "red_flags": flags_src}
+
+    localized[lang] = out
+    summary["localized"] = localized
+    tender.summary_jsonb = summary
+    await db.commit()
+    return {"language": lang, "cached": False, **out}
+

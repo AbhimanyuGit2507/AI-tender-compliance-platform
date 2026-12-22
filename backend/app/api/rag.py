@@ -32,6 +32,7 @@ class QueryRequest(BaseModel):
     question: str = Field(..., min_length=3, max_length=2000)
     top_k: int = Field(default=6, ge=1, le=20)
     include_superseded: bool = False
+    language: str = Field(default="en", pattern="^(en|hi|hinglish)$")
 
 
 @router.post("/{tender_id}/query")
@@ -64,6 +65,7 @@ async def rag_query(
             tender_id=tender_id,
             top_k=body.top_k,
             include_superseded=body.include_superseded,
+            language=body.language,
         )
     except LLMUnavailableError:
         await db.rollback()

@@ -527,7 +527,8 @@ class IngestionEngine:
             # ── Step 4: Tier 2 OCR for scanned pages ─────────────────
             if scanned_pages and not resumed:
                 page_irs = await self._ocr_scanned_pages(
-                    page_irs, scanned_pages, file_content
+                    page_irs, scanned_pages, file_content,
+                    tenant_id=tenant_id, tender_id=tender_id,
                 )
             if not resumed:
                 await self._save_checkpoint(file_sha256, page_irs)
@@ -786,6 +787,9 @@ class IngestionEngine:
         page_irs: list[PageIR],
         scanned_page_numbers: list[int],
         raw_pdf_bytes: bytes,
+        *,
+        tenant_id: uuid.UUID | None = None,
+        tender_id: uuid.UUID | None = None,
     ) -> list[PageIR]:
         """Replace scanned pages with multimodal OCR text via LLM router."""
         has_ocr_key = bool(self.settings.openrouter_api_key or self.settings.gemini_api_key
@@ -803,7 +807,7 @@ class IngestionEngine:
 
         gate = asyncio.Semaphore(4)  # four pages at a time: faster, and only four images in memory at once
 
-        async def read_page(pn: int) -> None:
+        async def read_page(idx: int, pn: int) -> None:
             async with gate:
                 try:
                     page = doc[pn - 1]
@@ -815,6 +819,9 @@ class IngestionEngine:
                     extracted = await self.llm.ocr_page(
                         img_bytes,
                         prompt="Extract all text from this tender document page. Preserve table structure with | separators.",
+                        tenant_id=tenant_id,
+                        tender_id=tender_id,
+                        ocr_page_index=idx,
                     )
                     if extracted and extracted.strip():
                         page_irs[pn - 1] = PageIR(
@@ -826,7 +833,7 @@ class IngestionEngine:
                 except Exception as e:
                     logger.warning("ocr_failed", page=pn, error=str(e))
 
-        await asyncio.gather(*(read_page(pn) for pn in scanned_page_numbers))
+        await asyncio.gather(*(read_page(i, pn) for i, pn in enumerate(scanned_page_numbers, start=1)))
         doc.close()
         return page_irs
 
@@ -1311,6 +1318,99 @@ async def _run_corrigendum_detection(tenant_id: uuid.UUID, tender_id: uuid.UUID,
     if note:
         async with db_session() as db:
             await db.execute(update(TenderDocument).where(TenderDocument.id == doc_id).values(processing_error=note))
+    elif "count" in locals() and count > 0:
+        await _notify_corrigendum_safe(tenant_id, tender_id, count)
+
+
+async def _notify_tender_ready_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID) -> None:
+    try:
+        from app.core.database import db_session
+        from app.models import Tenant, User
+        from app.services.email_service import get_email_service
+        from app.services.whatsapp_service import notify_user_whatsapp
+        from app.core.config import get_settings
+
+        async with db_session() as db:
+            tender = await db.get(Tender, tender_id)
+            tenant = await db.get(Tenant, tenant_id)
+            users = (
+                await db.execute(
+                    select(User).where(
+                        User.tenant_id == tenant_id,
+                        User.email.is_not(None),
+                        User.is_anonymous.is_(False),
+                        User.tender_alerts_opt_in.is_(True),
+                    )
+                )
+            ).scalars().all()
+        if not tender or not users:
+            return
+        email_svc = get_email_service()
+        base = get_settings().public_app_url.rstrip("/")
+        val_inr = f"₹{float(tender.estimated_value_inr):,.0f}" if tender.estimated_value_inr else "Not specified"
+        for u in users:
+            await email_svc.send_tender_ready_alert(
+                u.email,
+                tenant.name if tenant else "your company",
+                tender.title,
+                int(tender.readiness_score or 0),
+                tender_id,
+                tenant_id=tenant_id,
+            )
+            await notify_user_whatsapp(
+                u,
+                "tender_ready_alert",
+                [tender.title[:80], val_inr, str(int(tender.readiness_score or 0)), f"{base}/tenders/{tender_id}/overview"],
+                related_id=f"tender_ready:{tender_id}",
+            )
+    except Exception as exc:
+        logger.warning("tender_ready_notify_failed", tender_id=str(tender_id), error=str(exc)[:200])
+
+
+async def _notify_corrigendum_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID, change_count: int) -> None:
+    try:
+        from app.core.database import db_session
+        from app.models import Tenant, User
+        from app.services.email_service import get_email_service
+        from app.services.whatsapp_service import notify_user_whatsapp
+        from app.core.config import get_settings
+
+        async with db_session() as db:
+            tender = await db.get(Tender, tender_id)
+            tenant = await db.get(Tenant, tenant_id)
+            users = (
+                await db.execute(
+                    select(User).where(
+                        User.tenant_id == tenant_id,
+                        User.email.is_not(None),
+                        User.is_anonymous.is_(False),
+                        User.tender_alerts_opt_in.is_(True),
+                    )
+                )
+            ).scalars().all()
+        if not tender or not users:
+            return
+        email_svc = get_email_service()
+        base = get_settings().public_app_url.rstrip("/")
+        summary = f"{change_count} change(s) detected in the newly uploaded corrigendum."
+        for u in users:
+            await email_svc.send_corrigendum_alert(
+                u.email,
+                tenant.name if tenant else "your company",
+                tender.title,
+                f"Corrigendum ({change_count} update{'s' if change_count != 1 else ''})",
+                summary,
+                tender_id,
+                tenant_id=tenant_id,
+            )
+            await notify_user_whatsapp(
+                u,
+                "corrigendum_alert",
+                [tender.title[:80], summary, f"{base}/tenders/{tender_id}/overview"],
+                related_id=f"corrigendum:{tender_id}",
+            )
+    except Exception as exc:
+        logger.warning("corrigendum_notify_failed", tender_id=str(tender_id), error=str(exc)[:200])
 
 
 async def run_direct_ingestion(
@@ -1414,6 +1514,8 @@ async def run_direct_ingestion(
 
         # Broadcast final completion if not invalid doc
         if not result.get("is_invalid_doc"):
+            if primary:
+                await _notify_tender_ready_safe(tenant_uuid, t_uuid)
             publish_tender_progress_sync(
                 tender_id=tender_id,
                 step="Analysis ready & readiness score calculation",

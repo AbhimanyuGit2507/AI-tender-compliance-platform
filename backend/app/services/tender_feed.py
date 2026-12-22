@@ -191,7 +191,22 @@ class ITRClient:
         if res.status_code in (200, 202):
             data = res.json()
             if res.status_code == 200:
-                logger.info("itr_billed_call", path=path.split("?")[0], today=self.billed_today)
+                clean_path = path.split("?")[0]
+                logger.info("itr_billed_call", path=clean_path, today=self.billed_today)
+                op_name = (
+                    "itr_search" if "/search" in clean_path
+                    else ("itr_document_text" if "/documents" in clean_path
+                          else ("itr_download" if "/download" in clean_path else "itr_detail"))
+                )
+                from app.services.cost_governor import record_cost_event
+                await record_cost_event(
+                    operation_type=op_name,
+                    tier="external_api",
+                    provider="itr_feed",
+                    model_id="itr_v1",
+                    cost_inr=0.50,
+                    baseline_cost_inr=0.50,
+                )
                 if cache:
                     self._cache.set(key, data, ttl)
             return data, res.status_code == 200
