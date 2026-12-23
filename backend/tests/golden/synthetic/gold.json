@@ -1,0 +1,437 @@
+{
+ "01_cpwd_item_rate": {
+  "estimated_value_inr": 84562000,
+  "emd_inr": 1691240,
+  "closing_at": "2027-02-18T15:00",
+  "opening_at": "2027-02-19T15:30",
+  "turnover_inr": 42281000,
+  "similar_work": [
+   [
+    3,
+    40
+   ],
+   [
+    2,
+    60
+   ],
+   [
+    1,
+    80
+   ]
+  ],
+  "clause_refs": [
+   "1.1",
+   "1.2(a)",
+   "1.2(b)",
+   "1.5",
+   "2"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "02_state_pwd_percentage_rate": {
+  "estimated_value_inr": 41256000,
+  "emd_inr": 825000,
+  "tender_fee_inr": 5000,
+  "closing_at": "2027-01-22T17:00",
+  "opening_at": "2027-01-23T11:00",
+  "turnover_percent": 60,
+  "similar_work": [
+   [
+    1,
+    40
+   ]
+  ],
+  "clause_refs": [
+   "1",
+   "2",
+   "4"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "03_nhai_epc": {
+  "estimated_value_inr": 6124500000,
+  "emd_inr": 61200000,
+  "closing_at": "2027-03-05T11:00",
+  "opening_at": "2027-03-06T11:30",
+  "pre_bid_at": "2027-02-10T11:30",
+  "turnover_inr": 1224900000,
+  "similar_work": [
+   [
+    1,
+    15
+   ]
+  ],
+  "clause_refs": [
+   "1.2.1",
+   "2.2.2.2",
+   "2.2.2.3",
+   "2.2.2.5"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "04_railway_ireps": {
+  "estimated_value_inr": 73420165,
+  "emd_inr": 517100,
+  "closing_at": "2027-02-11T15:00",
+  "similar_work": [
+   [
+    3,
+    30
+   ],
+   [
+    2,
+    40
+   ],
+   [
+    1,
+    60
+   ]
+  ],
+  "doc_type": "tender_nit"
+ },
+ "05_gem_services": {
+  "estimated_value_inr": 12500000,
+  "emd_inr": 250000,
+  "closing_at": "2027-01-23T13:00",
+  "opening_at": "2027-01-23T13:30",
+  "turnover_inr": 3700000,
+  "similar_work": [
+   [
+    3,
+    40
+   ],
+   [
+    2,
+    50
+   ],
+   [
+    1,
+    80
+   ]
+  ],
+  "clause_refs": [
+   "2"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "06_nagar_nigam_hindi": {
+  "estimated_value_inr": 4550000,
+  "emd_inr": 91000,
+  "tender_fee_inr": 2360,
+  "closing_at": "2027-01-21T15:00",
+  "opening_at": "2027-01-22T11:00",
+  "turnover_inr": 2500000,
+  "similar_work": [
+   [
+    1,
+    40
+   ]
+  ],
+  "clause_refs": [
+   "1",
+   "2",
+   "4"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "07_jal_nigam_hindi_devanagari_digits": {
+  "estimated_value_inr": 12575000,
+  "emd_inr": 251500,
+  "tender_fee_inr": 4720,
+  "closing_at": "2027-02-15T14:00",
+  "opening_at": "2027-02-15T15:30",
+  "turnover_inr": 5000000,
+  "similar_work": "any",
+  "clause_refs": [
+   "1",
+   "2"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "08_psu_supply_ntpc": {
+  "emd_inr": 500000,
+  "estimated_value_inr": null,
+  "tender_fee_inr": 1125,
+  "closing_at": "2027-02-09T15:00",
+  "opening_at": "2027-02-09T16:00",
+  "turnover_inr": 35000000,
+  "similar_work": "any",
+  "clause_refs": [
+   "3.1",
+   "3.2",
+   "3.3"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "09_corrigendum_extension": {
+  "closing_at": "2027-02-03T17:30",
+  "opening_at": "2027-02-04T11:00",
+  "estimated_value_inr": null,
+  "emd_inr": null,
+  "doc_type": "tender_corrigendum",
+  "clause_refs": [
+   "1",
+   "2",
+   "3"
+  ]
+ },
+ "10_scanned_noise_municipal": {
+  "estimated_value_inr": 1840000,
+  "emd_inr": 36800,
+  "tender_fee_inr": 590,
+  "closing_at": "2027-01-28T14:00",
+  "opening_at": "2027-01-28T15:30",
+  "similar_work": "any",
+  "doc_type": "tender_nit"
+ },
+ "11_reverse_auction_coal": {
+  "estimated_value_inr": 2486317540,
+  "emd_inr": 5000000,
+  "closing_at": "2027-01-27T17:00",
+  "opening_at": "2027-01-29T11:00",
+  "similar_work": "any",
+  "clause_refs": [
+   "8"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "12_table_labels_then_values": {
+  "estimated_value_inr": 27540000,
+  "emd_inr": 550800,
+  "tender_fee_inr": 5900,
+  "closing_at": "2027-02-24T17:00",
+  "opening_at": "2027-02-25T11:00",
+  "turnover_percent": 30,
+  "similar_work": [
+   [
+    3,
+    40
+   ],
+   [
+    2,
+    50
+   ],
+   [
+    1,
+    80
+   ]
+  ],
+  "clause_refs": [
+   "5",
+   "5.1",
+   "5.2",
+   "5.2(a)",
+   "5.2(c)",
+   "5.3"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "13_consultancy_qcbs": {
+  "emd_inr": 750000,
+  "estimated_value_inr": null,
+  "tender_fee_inr": 11800,
+  "closing_at": "2027-02-12T17:00",
+  "opening_at": "2027-02-15T11:00",
+  "pre_bid_at": "2027-01-20T15:00",
+  "turnover_inr": 100000000,
+  "similar_work": "any",
+  "clause_refs": [
+   "4.1",
+   "4.1(a)",
+   "4.1(b)"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "14_mes_defence": {
+  "estimated_value_inr": 14500000,
+  "emd_inr": 222500,
+  "tender_fee_inr": 1000,
+  "closing_at": "2027-02-17T18:00",
+  "opening_at": "2027-02-19T09:00",
+  "turnover_inr": 7250000,
+  "similar_work": [
+   [
+    2,
+    40
+   ]
+  ],
+  "clause_refs": [
+   "1",
+   "3"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "15_short_quotation_school": {
+  "emd_inr": 20000,
+  "closing_at": "2027-01-29T14:00",
+  "estimated_value_inr": null,
+  "doc_type": "tender_nit"
+ },
+ "16_emd_nil_startup": {
+  "emd_inr": 0,
+  "tender_fee_inr": 0,
+  "estimated_value_inr": null,
+  "closing_at": "2027-02-03T16:00",
+  "opening_at": "2027-02-04T10:30",
+  "similar_work": "any",
+  "clause_refs": [
+   "6",
+   "6.1",
+   "9",
+   "9.1"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "17_multi_page_long_conditions": {
+  "estimated_value_inr": 964000000,
+  "emd_inr": 9640000,
+  "closing_at": "2027-03-10T15:00",
+  "opening_at": "2027-03-10T16:00",
+  "turnover_inr": 482000000,
+  "similar_work": [
+   [
+    2,
+    50
+   ],
+   [
+    1,
+    80
+   ]
+  ],
+  "clause_refs": [
+   "1.0",
+   "2.0",
+   "12.1",
+   "12.1.1",
+   "12.1.1(ii)",
+   "12.2.1"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "18_panchayat_marathi_style_english": {
+  "estimated_value_inr": 18723456,
+  "emd_inr": 187300,
+  "tender_fee_inr": 3540,
+  "closing_at": "2027-02-08T17:45",
+  "opening_at": "2027-02-10T11:00",
+  "turnover_inr": 14043000,
+  "similar_work": "any",
+  "clause_refs": [
+   "3.1",
+   "3.2",
+   "3.3"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "19_metro_rail_large": {
+  "estimated_value_inr": 4128000000,
+  "emd_inr": 41280000,
+  "closing_at": "2027-02-18T15:00",
+  "opening_at": "2027-02-19T15:00",
+  "pre_bid_at": "2027-01-25T15:00",
+  "turnover_inr": 1321000000,
+  "similar_work": "any",
+  "clause_refs": [
+   "1.1.1",
+   "1.1.2",
+   "1.1.3.2"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "20_hospital_equipment_supply": {
+  "estimated_value_inr": 75000000,
+  "emd_inr": 1500000,
+  "tender_fee_inr": 5000,
+  "closing_at": "2027-02-05T14:00",
+  "opening_at": "2027-02-05T15:00",
+  "pre_bid_at": "2027-01-15T12:00",
+  "turnover_inr": 250000000,
+  "similar_work": "any",
+  "doc_type": "tender_nit"
+ },
+ "21_forest_plantation_hindi_mixed": {
+  "estimated_value_inr": 3875000,
+  "emd_inr": 77500,
+  "tender_fee_inr": 1180,
+  "closing_at": "2027-02-02T17:00",
+  "opening_at": "2027-02-03T11:00",
+  "turnover_inr": 2000000,
+  "similar_work": "any",
+  "doc_type": "tender_nit"
+ },
+ "22_airport_om_services": {
+  "estimated_value_inr": 6438000,
+  "emd_inr": 128760,
+  "tender_fee_inr": 1770,
+  "closing_at": "2027-01-29T17:30",
+  "opening_at": "2027-02-01T11:00",
+  "turnover_inr": 966000,
+  "similar_work": "any",
+  "clause_refs": [
+   "1",
+   "2",
+   "3",
+   "5"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "23_irrigation_words_only_amount": {
+  "estimated_value_inr": 13500000,
+  "emd_inr": 270000,
+  "closing_at": "2027-02-11T16:00",
+  "opening_at": "2027-02-12T11:30",
+  "similar_work": "any",
+  "doc_type": "tender_nit"
+ },
+ "24_oil_psu_lepc": {
+  "estimated_value_inr": 21455320,
+  "emd_inr": 214500,
+  "closing_at": "2027-02-01T14:30",
+  "opening_at": "2027-02-02T15:00",
+  "turnover_inr": 9091237,
+  "similar_work": "any",
+  "doc_type": "tender_nit"
+ },
+ "25_corrigendum_value_change": {
+  "closing_at": "2027-02-08T17:00",
+  "emd_inr": 950000,
+  "doc_type": "tender_corrigendum"
+ },
+ "26_pmgsy_rural_roads": {
+  "estimated_value_inr": 61811000,
+  "emd_inr": 1240000,
+  "tender_fee_inr": 10000,
+  "closing_at": "2027-02-05T17:00",
+  "opening_at": "2027-02-08T11:00",
+  "pre_bid_at": "2027-01-20T15:00",
+  "turnover_percent": 75,
+  "similar_work": "any",
+  "clause_refs": [
+   "1",
+   "4",
+   "6"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "27_security_services_bank": {
+  "emd_inr": 150000,
+  "tender_fee_inr": 1000,
+  "estimated_value_inr": null,
+  "closing_at": "2027-01-31T16:00",
+  "opening_at": "2027-02-01T11:30",
+  "turnover_inr": 5000000,
+  "similar_work": "any",
+  "clause_refs": [
+   "3.1",
+   "3.2",
+   "3.3"
+  ],
+  "doc_type": "tender_nit"
+ },
+ "28_not_a_tender_gst_certificate": {
+  "doc_type": "company_statutory"
+ },
+ "29_not_a_tender_pan_card": {
+  "doc_type": "identity_pan"
+ }
+}

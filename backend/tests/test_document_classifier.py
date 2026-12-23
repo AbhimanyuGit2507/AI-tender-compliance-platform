@@ -81,3 +81,48 @@ def test_corrigendum_classification():
     assert result.is_tender
     assert result.doc_type == "tender_corrigendum"
 
+
+
+NIT_ASKING_FOR_IDS = (
+    "PUBLIC WORKS DEPARTMENT. NOTICE INVITING TENDER. Name of work: Resurfacing of approach road. "
+    "Estimated cost Rs. 83.20 Lakh. Earnest money Rs. 1,66,400. The bidder shall upload: Permanent Account Number "
+    "(PAN) issued by the Income Tax Department e.g. ABCDE1234F, Aadhaar number of the authorised signatory issued by "
+    "UIDAI, GST registration under the Goods and Services Tax Act, Udyam Registration certificate, Certificate of "
+    "Incorporation and a valid driving licence of the vehicle driver."
+)
+
+
+def test_nit_that_asks_for_ids_and_certificates_is_a_tender():
+    for name in ("document.pdf", "company_panchayat_road.pdf", "Unit_4_scan.pdf"):
+        result = classify_document(NIT_ASKING_FOR_IDS, filename=name)
+        assert result.is_tender and result.doc_type == "tender_nit", name
+
+
+def test_tender_issued_by_uidai_is_a_tender():
+    text = ("Unique Identification Authority of India (UIDAI) Regional Office. e-Tender Notice for hiring of manpower. "
+            "Bidders shall submit bids online. Aadhaar number of staff to be verified. EMD Rs. 50,000.")
+    assert classify_document(text, filename="notice.pdf").is_tender
+
+
+def test_hindi_only_nit_is_a_tender():
+    text = ("कार्यालय अधिशासी अभियंता, लोक निर्माण विभाग। निविदा सूचना। कार्य का नाम: ग्राम रामपुर में सीसी सड़क का निर्माण। "
+            "अनुमानित लागत रु. 45.50 लाख। धरोहर राशि रु. 91,000। निविदाकार के पास पैन कार्ड, आयकर विभाग का स्थायी लेखा संख्या होना चाहिए।")
+    result = classify_document(text, filename="scan001.pdf")
+    assert result.is_tender and result.doc_type == "tender_nit"
+
+
+def test_nit_mentioning_a_future_corrigendum_is_still_a_nit():
+    text = NIT_ASKING_FOR_IDS + " Any corrigendum will be published on the portal only."
+    assert classify_document(text, filename="nit.pdf").doc_type == "tender_nit"
+
+
+def test_real_id_cards_are_still_refused():
+    licence = "INDIAN UNION DRIVING LICENCE. Transport Department. Name: Ravi Kumar. S/O Mohan. Date of Birth 01-01-1990. Valid till 2035"
+    assert classify_document(licence, "scan.pdf").doc_type == "identity_other"
+    voter = "ELECTION COMMISSION OF INDIA Elector Photo Identity Card ABC1234567 Name Ravi Kumar"
+    assert classify_document(voter, "scan.pdf").doc_type == "identity_other"
+
+
+def test_a_resume_is_not_a_tender():
+    text = "Curriculum Vitae. Ravi Kumar, civil engineer. " + "Worked on highways and buildings with site teams. " * 12
+    assert not classify_document(text, "Unit_monitoring.pdf").is_tender

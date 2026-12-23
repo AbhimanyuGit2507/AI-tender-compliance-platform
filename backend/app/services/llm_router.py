@@ -13,9 +13,11 @@ the router automatically cascades to the next operational provider in <200ms.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from dataclasses import dataclass
+from collections.abc import AsyncIterator
 from enum import Enum
 from typing import Any
 
@@ -615,6 +617,107 @@ class LLMRouter:
             return self._stub_response(tier, settings.model_reasoning)
 
         raise ValueError(f"Unknown tier: {tier}")
+
+    # ── Streaming ────────────────────────────────────────────────────
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tenant_id: uuid.UUID | None = None,
+        tender_id: uuid.UUID | None = None,
+        operation_type: str = "unknown",
+        max_tokens: int = 2048,
+        temperature: float = 0.1,
+    ) -> AsyncIterator[str | LLMResponse]:
+        """
+        Fast-text answer as it is written: text pieces, then one LLMResponse with the whole text and its cost.
+        Providers are tried in the same order as `complete`. A provider that fails before its first word is skipped;
+        one that breaks off midway raises LLMUnavailableError, because its half answer has already been shown.
+        With no streaming provider the answer comes from `complete` in one piece.
+        """
+        from app.services.cost_governor import evaluate_tender_budget, record_cost_event
+
+        s = self._settings
+        decision = await evaluate_tender_budget(tender_id=tender_id, operation_type=operation_type, requested_max_tokens=max_tokens)
+        limit = decision.effective_max_tokens or max_tokens
+        providers: list[tuple[Any, str, str]] = []
+        if s.openrouter_api_key:
+            providers.append((self._openrouter, s.openrouter_model_fast_text, "openrouter_fast_text"))
+        if s.groq_api_key:
+            providers.append((self._groq, s.model_fast_text or s.model_fallback_groq, "groq"))
+            if s.llm_provider != "openrouter":
+                providers.reverse()  # Groq first, as in `complete`
+        if s.llm_provider == "ollama":
+            providers = [(self._ollama, s.ollama_model, "ollama_local")]
+
+        for client, model, name in providers:
+            if _cooldowns.get(name, 0.0) > time.monotonic():
+                continue
+            started = False
+            try:
+                async for item in self._stream_openai_compatible(client(), model, messages, limit, temperature, name):
+                    if isinstance(item, LLMResponse):
+                        await record_cost_event(
+                            operation_type=operation_type, tier=LLMTier.FAST_TEXT.value, provider=name, model_id=model,
+                            cost_inr=item.cost_inr, tenant_id=tenant_id, tender_id=tender_id, input_tokens=item.input_tokens,
+                            cached_tokens=item.cached_tokens, output_tokens=item.output_tokens, downgraded=decision.downgraded,
+                            downgrade_reason=decision.reason, latency_ms=item.latency_ms,
+                        )
+                    started = True
+                    yield item
+                return
+            except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as e:
+                logger.warning("llm_stream_failed", provider=name, started=started, error=str(e)[:200])
+                if _is_down(e):
+                    _cooldowns[name] = time.monotonic() + COOLDOWN_SECONDS
+                if started:
+                    raise LLMUnavailableError(LLMTier.FAST_TEXT, "the answer broke off") from e
+
+        resp = await self.complete(LLMTier.FAST_TEXT, messages, tenant_id=tenant_id, tender_id=tender_id,
+                                   operation_type=operation_type, max_tokens=max_tokens, temperature=temperature)
+        yield resp.content
+        yield resp
+
+    async def _stream_openai_compatible(
+        self, client: httpx.AsyncClient, model: str, messages: list[dict], max_tokens: int, temperature: float, name: str,
+    ) -> AsyncIterator[str | LLMResponse]:
+        t0 = time.monotonic()
+        payload = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
+                   "stream": True, "stream_options": {"include_usage": True}}
+        parts: list[str] = []
+        usage: dict[str, Any] = {}
+        finish = None
+        async with client.stream("POST", "/chat/completions", json=payload) as resp:
+            if resp.status_code >= 400:
+                await resp.aread()
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue  # blank lines and ": keep-alive" comments
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                event = json.loads(data)
+                if event.get("error"):
+                    raise RuntimeError(f"provider error in stream: {str(event['error'])[:200]}")
+                usage = event.get("usage") or (event.get("x_groq") or {}).get("usage") or usage
+                for choice in event.get("choices") or []:
+                    finish = choice.get("finish_reason") or finish
+                    if piece := (choice.get("delta") or {}).get("content"):
+                        parts.append(piece)
+                        yield piece
+        if finish is None or not parts:
+            raise RuntimeError("the stream ended without finishing" if parts else "the stream was empty")
+        text = "".join(parts)
+        tokens_in = usage.get("prompt_tokens") or sum(len(str(m["content"])) for m in messages) // 4
+        tokens_out = usage.get("completion_tokens") or len(text) // 4
+        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+        yield LLMResponse(
+            content=text, model_id=model, tier=LLMTier.FAST_TEXT, input_tokens=tokens_in, output_tokens=tokens_out,
+            latency_ms=int((time.monotonic() - t0) * 1000), provider=name, finish_reason=finish, cached_tokens=cached,
+            cost_inr=0.0 if name == "ollama_local" else estimate_cost_inr(model, tokens_in, tokens_out, cached),
+        )
 
     # ── Multimodal Page OCR ──────────────────────────────────────────
 

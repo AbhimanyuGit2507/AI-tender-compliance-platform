@@ -17,6 +17,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from app.services.money_parse import DEVANAGARI_DIGITS
+
 VERIFIED = "verified"
 RELOCATED = "relocated"
 UNVERIFIED = "unverified"
@@ -31,13 +33,15 @@ _FOLD = str.maketrans({
 })
 _LINE_HYPHEN = re.compile(r"(\w)-[ \t]*\r?\n[ \t]*(\w)")  # "word-\nbreak" -> "wordbreak"
 _SPACE = re.compile(r"\s+")
+_ELLIPSIS = re.compile(r"\s*(?:\.{3,}|…)\s*")
+_SEPARATORS = re.compile(r"[-\s|]+")  # line-break hyphens, and the bars between table cells
 
 
 def normalize(text: str | None) -> str:
     """Unicode-fold, join words hyphenated across PDF lines, lower-case and collapse whitespace."""
     if not text:
         return ""
-    t = unicodedata.normalize("NFKC", text).translate(_FOLD)
+    t = unicodedata.normalize("NFKC", text).translate(_FOLD).translate(DEVANAGARI_DIGITS)
     t = _LINE_HYPHEN.sub(r"\1\2", t)
     return _SPACE.sub(" ", t).strip().lower()
 
@@ -53,14 +57,24 @@ class PageIndex:
 
     def __init__(self, pages: list[str] | None):
         self.norm = [normalize(p) for p in (pages or [])]
-        self.bare = [n.replace("-", "") for n in self.norm]
+        self.bare = [_SEPARATORS.sub("", n) for n in self.norm]
 
     def __len__(self) -> int:
         return len(self.norm)
 
     def has(self, needle: str, page: int) -> bool:
-        # A hyphen joined at a PDF line break ("pre-\nqualification") must still match "pre-qualification".
-        return needle in self.norm[page - 1] or needle.replace("-", "") in self.bare[page - 1]
+        """Same words in the same order. Spaces, cell bars and line-break hyphens ("pre-\\nqualification") do not
+        count; a quote shortened with "..." must have every part on the page, in order."""
+        if needle in self.norm[page - 1]:
+            return True
+        at = 0
+        parts = [p for p in (_SEPARATORS.sub("", p) for p in _ELLIPSIS.split(needle)) if p]
+        for part in parts:
+            at = self.bare[page - 1].find(part, at)
+            if at < 0 or (len(parts) > 1 and len(part) < MIN_SNIPPET_CHARS // 2):
+                return False
+            at += len(part)
+        return bool(parts)
 
 
 def verify(snippet: str | None, page_number, pages: "PageIndex | list[str] | None") -> Citation:

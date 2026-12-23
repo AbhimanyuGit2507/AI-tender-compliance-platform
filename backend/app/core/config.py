@@ -98,7 +98,7 @@ class Settings(BaseSettings):
 
     model_multimodal_ocr: str = "gemini-3.5-flash-lite"
     model_ocr_groq: str = "qwen/qwen3.8-27b"  # Groq vision: reads scanned (incl. Hindi) pages with the key prod already has
-    ocr_max_pages: int = 30                    # per document; scanned pages beyond this are left unread (cost cap)
+    ocr_max_pages: int = 80                    # per document; pages beyond it are listed as unread (cost cap, about Rs 0.30 a page)
     gemini_api_key: str = ""
     # Direct-Gemini model used when every reasoning provider before it failed.
     model_fallback_gemini: str = "gemini-3.5-flash-lite"
