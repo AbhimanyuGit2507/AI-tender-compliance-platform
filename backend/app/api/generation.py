@@ -226,7 +226,7 @@ async def _compile(tender_id: uuid.UUID, tender: Tender, body: DocumentGenerateR
     await db.refresh(gen_doc)
 
     try:
-        from app.models import Tenant, User
+        from app.models import User
         from app.services.email_service import get_email_service
         from app.services.whatsapp_service import notify_user_whatsapp
         from app.core.config import get_settings

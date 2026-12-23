@@ -1,8 +1,6 @@
 """Scanned pages are read through Groq vision when it is the only provider configured."""
 from __future__ import annotations
 
-import types
-
 import pytest
 
 from app.core.config import Settings
@@ -17,7 +15,9 @@ async def test_ocr_page_uses_groq_vision_when_it_is_the_only_key(monkeypatch):
 
     async def fake_call(self, **kw):
         seen.update(model=kw["model"], provider=kw["provider_name"], content=kw["messages"][0]["content"])
-        return types.SimpleNamespace(content="कार्यालय अधिशासी अभियंता")
+        return lr.LLMResponse(content="कार्यालय अधिशासी अभियंता", model_id=kw["model"], tier=kw["tier"],
+                              input_tokens=1, output_tokens=1, latency_ms=1, cost_inr=0.0,
+                              provider=kw["provider_name"], finish_reason="stop")
 
     monkeypatch.setattr(lr.LLMRouter, "_call_openai_compatible", fake_call)
     monkeypatch.setattr(lr, "get_settings", lambda: s)

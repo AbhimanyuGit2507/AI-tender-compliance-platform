@@ -10,6 +10,7 @@ import asyncpg
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -17,10 +18,10 @@ from sqlalchemy.ext.asyncio import create_async_engine
 import app.models  # noqa: F401
 from app.core.config import get_settings
 from app.core.database import Base
-from app.core.migrations import migrate_database
+from app.core.migrations import alembic_config, migrate_database
 from app.core.schema_patches import ensure_extensions
 
-HEAD = "0008_stored_files"
+HEAD = ScriptDirectory.from_config(alembic_config()).get_current_head()
 
 
 async def _admin(sql: str) -> None:

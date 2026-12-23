@@ -26,7 +26,7 @@ class TestHealthAndPlans:
         response = client.get("/api/plans")
         assert response.status_code == 200
         plans = response.json()
-        assert len(plans) == 3
+        assert len(plans) == 4
         tiers = [p["tier_id"] for p in plans]
         assert "single_pack" in tiers
         assert "growth_pack" in tiers

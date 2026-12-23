@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, date
 from itertools import combinations
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 
 # ── Data Classes ─────────────────────────────────────────────────────

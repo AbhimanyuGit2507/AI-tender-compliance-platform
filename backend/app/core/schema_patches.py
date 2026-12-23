@@ -146,6 +146,10 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "clause_ref VARCHAR(80) NULL, body TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now())",
     "CREATE INDEX IF NOT EXISTS ix_tender_comments_tenant_id ON tender_comments (tenant_id)",
     "CREATE INDEX IF NOT EXISTS ix_tender_comments_tender_created ON tender_comments (tender_id, created_at)",
+    # 0013_model_index_parity
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_blog_posts_slug ON blog_posts (slug)",
+    "ALTER TABLE blog_posts DROP CONSTRAINT IF EXISTS blog_posts_slug_key",
+    "CREATE INDEX IF NOT EXISTS ix_tender_comments_tender_id ON tender_comments (tender_id)",
 ]
 
 
