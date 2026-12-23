@@ -347,7 +347,7 @@ SPECS: list[FormSpec] = [
              r"मुख्तारनामा|अधिकार\s*-?\s*पत्र|power\s+of\s+attorney|letter\s+of\s+authori[sz]ation|authori[sz]ation\s+(?:letter|for\s+signing)|board\s+resolution"),
     FormSpec("no_deviation", "Acceptance of conditions, no deviation", no_deviation,
              r"(?:no|nil|without\s+any|zero)[\s-]*deviation|unconditional\s+acceptance|accept(?:ance)?\s+(?:of\s+)?(?:all\s+)?(?:the\s+)?(?:tender\s+)?(?:terms|conditions)"),
-    FormSpec("non_blacklisting", "Non-blacklisting declaration", non_blacklisting, r"black\s*-?\s*list|debarred|ब्लैक\s*लिस्ट|काली\s+सूची"),
+    FormSpec("non_blacklisting", "Non-blacklisting declaration", non_blacklisting, r"(?:declar|undertak|affidavit|certif|self)[^.;]{0,160}(?:black\s*-?\s*list|debar)|\b(?:not|never|nor|no)\b[^.;]{0,60}(?:black\s*-?\s*list|debar)|(?:black\s*-?\s*list|debar)\w*[^.;]{0,80}(?:declaration|undertaking|affidavit|certificate)|ब्लैक\s*लिस्ट|काली\s+सूची"),
     FormSpec("turnover", "Turnover certificate for your CA", turnover, r"turn\s*-?over|टर्नओवर", third="ca", letterhead=False),
     FormSpec("similar_works", "Statement of similar works", similar_works, r"similar\s+(?:nature|works?|completed)|completed\s+(?:\w+\s+){0,2}works?|experience\s+(?:certificate|of\s+\w+\s+works?)|कार्य\s+(?:का\s+)?अनुभव|समान\s+(?:प्रकृति|कार्य)|समरूप\s+कार्य|पूर्ण\s+कि\S+\s+(?:गए\s+|गये\s+)?कार्य"),
     FormSpec("performance_report", "Client's performance report", performance_report, r"performance\s+report|report\s+from\s+the\s+client", third="client", letterhead=False),
@@ -359,7 +359,7 @@ SPECS: list[FormSpec] = [
     FormSpec("mse_claim", "EMD exemption request", mse_claim, None, kind="fee"),
     FormSpec("jv", "Joint venture letter of intent", jv_letter, None, letterhead=False),
     FormSpec("methodology", "Methodology and work plan", narrative("METHODOLOGY AND WORK PLAN"),
-             r"\bmethodology\b|method\s+statement|work\s+(?:programme|program|plan)\b|execution\s+plan", ai=True),
+             r"\bmethodology\b(?!\s+(?:adopted\s+)?(?:for|of)\s+(?:calculat|comput|conduct|determin))|method\s+statement|work\s+(?:programme|program|plan)\b|execution\s+plan", ai=True),
     FormSpec("quality_safety", "Quality and safety plan", narrative("QUALITY ASSURANCE AND SAFETY PLAN"),
              r"quality\s+(?:assurance|control)\s+(?:plan|programme|manual)|(?:health|safety)[^.]{0,30}\bplan\b|\bQA\s*/?\s*QC\s+plan", ai=True),
 ]
@@ -396,5 +396,5 @@ PAPERS: list[PaperSpec] = [
     PaperSpec("mii", "Local content (Make in India) declaration", r"local\s+content|make\s+in\s+india"),
     PaperSpec("land_border", "Land border declaration", r"land\s+border"),
     PaperSpec("signed_tender", "Tender document signed on every page",
-              r"(?:tender|bid|NIT)\s+documents?[^.]{0,60}(?:duly\s+)?(?:signed|sealed|stamped)|(?:sign|stamp|seal)\w*[^.]{0,40}(?:each|every|all)\s+pages?"),
+              r"(?:tender|bid|NIT)\s+documents?[^.]{0,60}(?:duly\s+)?(?:signed|sealed|stamped)|(?:sign|stamp|seal)\w*[^.]{0,40}(?:each|every|all)\s+pages?\s+(?:of\s+)?[^.]{0,40}(?:tender|bid|NIT|RFP)\b"),
 ]

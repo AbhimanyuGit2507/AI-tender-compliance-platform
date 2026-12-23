@@ -390,3 +390,59 @@ def test_rate_of_each_item_is_an_item_rate():
     i = inputs()
     rate = pack.build_sources(i, [DocPages("d1", "n.pdf", ["The bidder shall quote the rate of each item in the price bid."])])["rules"]["price"]["basis"]
     assert rate["value"] == "item"
+
+
+# A paper is asked for only when a clause asks the bidder to give it with the bid. "maybe" shows a warning, never a blocker.
+@pytest.mark.parametrize("text,paper,want", [
+    ("The contractor shall comply with the EPF Act and all labour laws.", "doc-epf", None),
+    ("The contractor shall submit monthly ESIC and EPF challans along with the running bill.", "doc-epf", None),
+    ("No running account bill shall be paid till the registration with EPFO, ESIC and BOCW Welfare Board is submitted by the contractor to the Engineer-in-charge.", "doc-epf", None),
+    ("Bidders shall upload the EPF and ESIC registration certificates along with the bid.", "doc-epf", "asked"),
+    ("Bidders must have valid EPF registration.", "doc-epf", "maybe"),
+    ("List of machinery, tools and plants to be deployed by the contractor at site.", "machinery", None),
+    ("The bidder shall furnish a list of machinery owned with the technical bid.", "machinery", "asked"),
+    ("If any information is found incorrect, he shall be liable to be debarred from tendering.", "non_blacklisting", None),
+    ("The bidder shall enclose an affidavit that the firm has not been blacklisted.", "non_blacklisting", "asked"),
+    ("A method statement for dismantling of scaffolding shall be submitted by the contractor to the Engineer-in-charge.", "methodology", None),
+    ("There is no need to upload the entire balance sheet.", "doc-balance_sheets", None),
+    ("The bidder should have satisfactorily completed three similar works in the last seven years.", "similar_works", "maybe"),
+    ("PAN Card issued by Income Tax Department Mandatory", "doc-pan", "maybe"),
+    ("Tenderers shall enclose self-attested copy of PAN Card along with their tender.", "doc-pan", "asked"),
+    ("10. Integrity Pact ................................ 45", "doc-integrity_pact", None),
+])
+def test_a_mention_is_not_an_ask(text, paper, want):
+    i = inputs()
+    s = pack.build_sources(i, [DocPages("d1", "n.pdf", [text])])
+    found = {**s["asked"], **{p["id"]: p["source"] for p in s["papers"]}}
+    assert (None if paper not in found else "maybe" if found[paper]["unsure"] else "asked") == want
+
+
+def test_a_paper_that_may_not_be_needed_warns_and_stays_out_until_the_user_says():
+    i = inputs()
+    s = pack.build_sources(i, [DocPages("d1", "n.pdf", ["Bidders must have valid EPF registration. The bidder should have completed three similar works in the last seven years."])])
+
+    def state(options):
+        checks, items = run(i, s, options=options)
+        return {x.id: x.state for x in items}, checks
+    states, checks = state({})
+    assert states["doc-epf"] == states["similar_works"] == pack.CHECK_NEED
+    ask = checks["unsure.doc-epf"]
+    assert ask.severity == "warning" and "EPF registration" in ask.detail and ask.citation["page"] == 1
+    assert "missing.doc-epf" not in checks and "similar_works" not in checks.get("blanks", ask).item_ids
+    states, checks = state({"needed": {"doc-epf": True}})
+    assert states["doc-epf"] == pack.NEEDS_YOU and checks["missing.doc-epf"].severity == "blocker"
+    states, checks = state({"left_out": {"doc-epf": ""}})
+    assert states["doc-epf"] == pack.LEFT_OUT and "unsure.doc-epf" not in checks
+
+
+@pytest.mark.parametrize("text,name", [
+    ("Demand Draft towards EMD in favour of Executive Engineer as mentioned in NIT.\nEarnest Money by Demand Draft (drawn in favour of Executive\nEngineer, CED-I, CCU, MoEF&CC, New Delhi) shall be scanned.", "Executive Engineer, CED-I, CCU, MoEF&CC, New Delhi"),
+    ("EMD by Demand Draft in favour of Executive Engineer as mentioned in NIT.", None),
+    ("EMD in favour of Director of\nDD, FDR, BG", None),
+])
+def test_a_cut_payee_is_completed_or_left_to_the_user(text, name):
+    i = inputs(instruments=[emd(mode="dd")])
+    s = pack.build_sources(i, [DocPages("d1", "n.pdf", [text])])
+    said = run(i, s)[0]["emd_beneficiary"]
+    assert (s["rules"]["emd"].get("beneficiary") or {}).get("name") == name
+    assert (name in said.detail) if name else (said.title == "Check the payee of the EMD" and said.citation)

@@ -42,6 +42,20 @@ it('fills a blank in place and shows the new state everywhere', async () => {
   expect(screen.queryByText('Ready to submit')).toBeNull();
 });
 
+it('lets the user settle a paper the tender may not ask for', async () => {
+  const unsure = item({ id: 'doc-epf', kind: 'paper', title: 'EPF and ESIC registration', state: 'check_need', has_document: false, source: { page: 7, quote: 'Bidders must have valid EPF registration.', filename: 'nit.pdf', openable: false } });
+  vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ items: [unsure] }));
+  const save = vi.spyOn(api, 'updateBidPack').mockResolvedValue(pack({ items: [unsure] }));
+  const user = userEvent.setup();
+  renderWithProviders(<BidFileTab t={t} />);
+  await user.click(await screen.findByRole('button', { name: /EPF and ESIC registration.*Check if needed/ }));
+  expect(screen.getByText(/Bidders must have valid EPF registration/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'It is needed' }));
+  expect(save).toHaveBeenCalledWith('t1', { needed: { 'doc-epf': true } });
+  await user.click(screen.getByRole('button', { name: 'Not needed' }));
+  expect(save).toHaveBeenCalledWith('t1', { left_out: { 'doc-epf': '' } });
+});
+
 it('offers a free update when the tender changed', async () => {
   vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ stale: ['A corrigendum changed the tender'] }));
   const make = vi.spyOn(api, 'compileBid').mockResolvedValue({});

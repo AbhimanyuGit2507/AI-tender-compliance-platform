@@ -34,5 +34,6 @@ it('never calls an unsigned draft done', () => {
   const base = { files: [], blank_count: 0, has_document: true };
   expect(itemStatus({ ...base, state: 'ready' }).label).toBe('Ready to sign');
   expect(itemStatus({ ...base, state: 'ready', signed_off: true }).label).toBe('Done');
+  expect(itemStatus({ ...base, state: 'check_need' }).label).toBe('Check if needed');
   expect(itemStatus({ ...base, state: 'needs_other', who: 'your CA' }).label).toBe('Needs your CA');
 });

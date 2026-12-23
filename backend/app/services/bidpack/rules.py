@@ -19,8 +19,6 @@ _ABBREV = re.compile(r"(?:\b(?:Nos?|Rs|Sr|Jr|Sl|Dr|Mr|Mrs|Ms|Smt|Er|Prof|Shri|Ho
                      r"Asst|Asstt|Supdt|Suptd?|Addl|Dy|Jt|Secy|Div|Divn|Univ|Inst|Instt|Bldg|Dist|Distt|Tal|Tq|Teh|St|Rd|Opp|Nr|Ph|Tel|Mob|Extn|Sq|Br|Admn|Mfg|Intl|Natl|Commr|Chd|Sec|Bn)|(?<![A-Za-z])(?:[A-Z]\.\s?){0,6}[A-Z]|(?<![\u0900-\u097f])[\u0900-\u097f]{1,3}(?:\.\s?[\u0900-\u097f]{1,3}){1,5})\.$")
 _ABBREV_ANY = re.compile(_ABBREV.pattern.replace("(?<![A-Za-z])(?:[A-Z]", "(?<![A-Za-z])(?-i:[A-Z]").replace("){0,6}[A-Z]|", "){0,6}(?-i:[A-Z])|"), re.I)
 _STARTS = re.compile(r"\s*[\"'“(]?(?:The|All|If|In|An|Any|Each|Every|Bids?|Bidders?|Tenders?|Tenderers?|It|This|These|No|Such|Where|When|However|Further|Only|EMD|Earnest|Payment|Contractors?|Offers?|Note|\d{1,2}[.)])\b(?!\.)")
-_SUBMIT = re.compile(r"submit|upload|furnish|enclos|attach|scanned|cop(?:y|ies)\b|produce|self[\s-]*attest|documentary|shall\s+(?:have|be|possess)|should\s+(?:have|be|possess)|"
-                     r"must\s+(?:have|be|possess)|required|mandatory|प्रस्तुत|संलग्न|अपलोड", re.I)
 
 
 @dataclass
@@ -38,8 +36,6 @@ class Sentence:
         return {"doc_id": self.doc_id, "page": self.page, "quote": self.text[:400]}
 
 
-_NOT_NOW = re.compile(r"\b(?:successful|selected|awarded)\s+(?:bidder|tenderer|contractor|agency|firm|vendor)|after\s+(?:the\s+)?(?:award|issue\s+of\s+(?:LOA|work\s+order)|acceptance\s+of\s+(?:the\s+|his\s+)?(?:bid|tender)|work\s+is\s+awarded)|whose\s+(?:bid|tender)\s+(?:is|has\s+been)\s+accepted|(?:weeks?|days?|months?)\s+(?:of|from)\s+(?:the\s+)?(?:date\s+of\s+)?(?:award|issue\s+of\s+(?:LOA|work\s+order))|(?:are|is|need)\s+not\s+(?:to\s+be\s+)?(?:required|submit\w*)|"
-                      r"shall\s+not\s+(?:be\s+)?(?:submit|upload|furnish)|during\s+(?:the\s+)?(?:execution|currency)|with\s+(?:each|every|the)\s+(?:\w+\s+)?bills?|सफल\s+(?:निविदाकार|बोलीदाता)", re.I)
 _MARK = re.compile(r"\s*(?P<m>\(?(?:\d{1,2}(?:\.\d{1,2}){0,3}|[०-९]{1,2})[.)]|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)|(?:[ivx]{1,5}|[a-z]|[A-Z]|[IVX]{2,5}|[क-ह])\.|\d{1,2}(?:\.\d{1,2}){1,3}|[•●▪◦➢➤✓*–-]|\d{1,2})(?=\s)\s*")
 # A line that starts with one of the marks begins a new item. A bare number does so only before a capital, so that
 # "during the last" + "7 years" broken over two lines stays one sentence.
@@ -152,12 +148,12 @@ class Corpus:
                     if len(said) > 3:
                         self.items.append(Sentence(d.doc_id, pno, said, lead))
 
-    def find(self, pattern: str | re.Pattern, also: str | re.Pattern | None = None, *, asked: bool = False) -> Sentence | None:
-        """The first sentence matching both patterns; with `asked`, one that tells the bidder to give something."""
+    def find(self, pattern: str | re.Pattern, also: str | re.Pattern | None = None) -> Sentence | None:
+        """The first sentence matching both patterns. Papers asked for are found by asking.py."""
         rx = re.compile(pattern, re.I) if isinstance(pattern, str) else pattern
         rx2 = re.compile(also, re.I) if isinstance(also, str) else also
         for s in self.items:
-            if rx.search(s.text) and (rx2 is None or rx2.search(s.text)) and (not asked or ((s.lead or _SUBMIT.search(s.text)) and not _NOT_NOW.search(s.context))):
+            if rx.search(s.text) and (rx2 is None or rx2.search(s.text)):
                 return s
         return None
 
@@ -184,17 +180,29 @@ def _hundreds(text: str) -> str:
 def emd_rules(c: Corpus) -> dict[str, Any]:
     """
     {"validity": {"days", "days_max", "from": "bid_validity" | "opening" | "date" | "unclear", ...cite}, "validities": [every period stated],
-     "validity_unread": cite of a validity sentence we could not read, "beneficiary": {"name", ...cite}}
+     "validity_unread": cite of a validity sentence we could not read, "beneficiary": {"name", ...cite},
+     "payee_unclear": the same when the name looks cut short}
     """
     out: dict[str, Any] = {}
     if stated := validity.emd_validity(c.items):
         out["validity"], out["validities"] = stated[0], stated[:6]
     elif s := c.find(_EMD_WORD, r"valid|वैध"):
         out["validity_unread"] = s.cite()
+    named = []
     for s in c.items:
         if re.search(_EMD_WORD + r"|demand\s+draft|\bDD\b|\bFDR\b|banker'?s?\s+cheque", s.context, re.I) and not re.search(r"performance", s.text, re.I) and (name := _payee(s.text)):
-            out["beneficiary"] = {"name": name, **s.cite()}
-            break
+            named.append((name, s))
+    if named:
+        # A table or a line wrap can cut the name. Another clause often has it whole: "Executive Engineer" -> "Executive Engineer, CED-I, New Delhi".
+        def same(x: str) -> str:
+            return re.sub(r"[^a-z0-9]", "", x.lower())
+
+        def cut(x: tuple[str, Sentence]) -> bool:
+            return bool(_CUT_NAME.search(x[0]) or re.search(re.escape(x[0]) + r"\W*\s(?:DD|FDR|BG|BC)\s*[,/]", x[1].text))
+        first = named[0]
+        if cut(first):
+            first = max((x for x in named if same(x[0]).startswith(same(first[0])) and not cut(x)), key=lambda x: len(same(x[0])), default=first)
+        out["payee_unclear" if cut(first) else "beneficiary"] = {"name": first[0], **first[1].cite()}
     if ways := emd_payment.read(c.items):
         out["ways"] = ways
     if sums := emd_payment.amounts(c.items):
@@ -203,13 +211,19 @@ def emd_rules(c: Corpus) -> dict[str, Any]:
 
 
 _FAVOUR = re.compile(r"(?:in\s+(?:the\s+)?favou?r\s+of|favouring|in\s+the\s+name\s+of|(?:drawn|made|payable|pledged)\s+(?:to|in\s+favou?r\s+of))\s*[:\-–]?\s*(?:the\s+)?[\"'“‘]?(?=[A-Z])", re.I)
-_PAYEE_END = re.compile(r"[;\"”’\n(]|\.(?=\s|$)|,?\s*\b(?:payable|from|issued|valid|drawn|on\s+any|and\s+(?:shall|should|must|payable|valid|to\s+be|the)|as\s+(?:per|EMD|earnest)|towards|or\s+(?:an?|by|in|through|as)|with\s+(?:UTR|details|a\b|the)|in\s+the\s+(?:form|format|shape)|as\s+(?:mentioned|given|specified|prescribed|detailed)|shall|should|must|which|along\s+with|encashable|for\s+(?:an?\s+|the\s+)?"
+_PAYEE_END = re.compile(r"\s(?:DD|FDR|BG|BC)\s*[,/]|[;\"”’\n(]|\.(?=\s|$)|,?\s*\b(?:payable|from|issued|valid|drawn|on\s+any|and\s+(?:shall|should|must|payable|valid|to\s+be|the)|as\s+(?:per|EMD|earnest)|towards|to\s+be\s+(?:deposited|submitted|paid|made|sent)|or\s+(?:an?|by|in|through|as)|with\s+(?:UTR|details|a\b|the)|in\s+the\s+(?:form|format|shape)|as\s+(?:mentioned|given|specified|prescribed|detailed)|shall|should|must|which|along\s+with|encashable|for\s+(?:an?\s+|the\s+)?"
                         r"(?:amount|sum|EMD)|having|is\s+to|has\s+to|is\s+required|before|with\s+validity|by\s+(?:way|means)|through|of\s+(?:Rs|₹)|along)\b", re.I)
 
 
 # "In favour of the Authority", "in the name of the bidder": a role, not a name to write on an instrument.
 _NO_NAME = re.compile(r"^(?:Authority|Bidd(?:er|ing)|Tenderer|Beneficiary|Mode\s+of|Employer|Purchaser|Buyer|Contractor|Owner|JV|Joint\s+Venture|Firm|Company|Name\s+of|Department|Client|Bank|Agency|Lead)\b(?!\s+(?:of|[A-Z][a-z]+\s+[A-Z]))|"
                       r"^Bidding|\bstamps?\b|Mode\s+of\s+Payment|^JV\b", re.I)
+
+
+# An office with no place or department, or a name that stops in the middle: not a name to write on an instrument.
+_CUT_NAME = re.compile(r"^(?:(?:The|Chief|Executive|Superintending|Assistant|Deputy|Joint|Additional|Senior|Divisional|District|Municipal|Managing|General|Finance|Accounts|Project)\s+)*"
+                       r"(?:Engineer|Registrar|Director|Commissioner|Manager|Secretary|Principal|Chairman|Officer|Controller|Treasurer|Collector|President|Superintendent|Dean|CEO|CMO|Pay\s+and\s+Accounts\s+Officer)$|"
+                       r"(?:\b(?:of|and|for|the|&)|[&/-])$", re.I)
 
 
 def _payee(text: str) -> str | None:
@@ -229,6 +243,7 @@ def _payee(text: str) -> str | None:
             continue
         break
     name = rest[:end].strip(" ,-–'’")
+    name = name if name.count("(") >= name.count(")") else name[:name.index(")")].strip(" ,")
     if _NO_NAME.search(name):
         return None
     name = name if re.search(r"(?:[A-Z]\.){2,}$|\b(?:Ltd|Pvt|Co)\.$", name) else name.rstrip(".")

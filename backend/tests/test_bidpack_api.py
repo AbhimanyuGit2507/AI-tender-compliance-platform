@@ -17,6 +17,7 @@ from app.api import generation
 from app.core.database import get_session_factory
 from app.core.security import create_access_token, hash_password
 from app.main import create_app
+from app.models.models import BidPack
 from app.models import BOQItem, CompanyFact, CreditLedgerEntry, ParsedArtifact, Tenant, Tender, TenderDocument, User
 from app.services.storage import get_storage_backend
 from tests.bidpack_fixtures import TENDER_NO, WORK, page_texts, tender_pdf
@@ -123,6 +124,21 @@ async def test_fill_once_used_everywhere_and_remembered(router):
     async with db_session() as db:
         saved = (await db.execute(select(CompanyFact.json_payload).where(CompanyFact.tenant_id == tenant, CompanyFact.fact_key == "bid_pack_answers"))).scalar_one()
     assert saved == {"place": "Nagpur", "turnover.fy2026": "98000000"}
+
+
+@pytest.mark.asyncio
+async def test_the_user_can_say_a_paper_is_needed(router):
+    _, tid, h = await setup()
+    base = f"/api/generation/{tid}"
+    async with client() as c:
+        await c.post(f"{base}/compile", json={"doc_type": "all"}, headers=h)
+        first = (await c.get(f"{base}/pack", headers=h)).json()["items"][0]["id"]
+        assert (await c.put(f"{base}/pack", json={"needed": {"no-such-paper": True}}, headers=h)).status_code == 404
+        for wanted in (True, False):
+            assert (await c.put(f"{base}/pack", json={"needed": {first: wanted}}, headers=h)).status_code == 200
+            async with db_session() as db:
+                saved = (await db.execute(select(BidPack.options_jsonb).where(BidPack.tender_id == tid))).scalar_one()
+            assert (first in saved["needed"]) is wanted
 
 
 @pytest.mark.asyncio

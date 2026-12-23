@@ -69,7 +69,7 @@ def valid_gstin(g: str) -> bool:
 def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, answers: dict, stale: list[str], now: datetime | None = None) -> list[Check]:
     """`now` is Indian time without a zone, like the tender's closing time."""
     now = now or _ist_now()
-    live = [x for x in items if x.state not in (pk.AFTER_AWARD, pk.LEFT_OUT)]
+    live = [x for x in items if x.state not in pk.NOT_IN_FILE]
     covers = {c["no"]: c for c in sources["covers"]["covers"]}
     out: list[Check] = []
     out += _deadline(i, now)
@@ -138,6 +138,9 @@ def _papers(live: list[pk.Item], items: list[pk.Item]) -> list[Check]:
     if compare:
         out.append(Check("compare", WARNING, "Compare these forms with the original", _list([x.title for x in compare]), "Your papers",
                          "They were read from a scan or an unclear page. Open the tender page beside the form and check the words.", _cite(compare[0].source), [x.id for x in compare]))
+    for x in (x for x in items if x.state == pk.CHECK_NEED):
+        out.append(Check(f"unsure.{x.id}", WARNING, f"Check if this is needed: {x.title}", f"The tender says: “{((x.source or {}).get('quote') or '')[:220]}”", "Your papers",
+                         "Read the line. Then press “It is needed” or “Not needed”. It is not in your bid file yet.", _cite(x.source), [x.id]))
     dropped = [x for x in items if x.state == pk.LEFT_OUT]
     if dropped:
         out.append(Check("left_out", WARNING, "Papers you left out", _list([x.title for x in dropped]), "Your papers", "Make sure the tender does not need them for your firm.", item_ids=[x.id for x in dropped]))
@@ -262,6 +265,8 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
                              _cite(rules.get("validity") or rules.get("validity_unread")), ["emd"]))
     if item.state == pk.NEEDS_YOU:
         out.append(Check("emd_scan", BLOCKER, "Scan of the EMD missing", "", "Your papers", item.note, item_ids=["emd"]))
+    if rules.get("payee_unclear") and inst.mode in ("dd", "bg", "fdr"):
+        out.append(Check("emd_beneficiary", WARNING, "Check the payee of the EMD", "We could not read the full name in the tender.", where, "Read the EMD clause and compare the full name with the instrument.", _cite(rules["payee_unclear"]), ["emd"]))
     if rules.get("beneficiary") and inst.mode in ("dd", "bg", "fdr"):
         name = rules["beneficiary"]["name"]
         scan = " ".join(x.text_content or "" for x in i.files if x.item_id == "emd")

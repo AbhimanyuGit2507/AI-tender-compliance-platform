@@ -6,11 +6,15 @@ const WHO = { 'your CA': 'Needs your CA', 'a notary': 'Needs a notary', 'your ba
 export function itemStatus(it) {
   if (it.state === 'after_award') return { tone: null, label: 'Only if you win' };
   if (it.state === 'left_out') return { tone: null, label: 'Not needed' };
+  if (it.state === 'check_need') return { tone: 'warn', label: 'Check if needed' };
   if (it.state === 'needs_other') return { tone: 'navy', label: WHO[it.who] || 'Needs someone else' };
   if (it.state === 'needs_you') return { tone: 'warn', label: it.blank_count ? `${it.blank_count} to fill` : 'Needs you' };
   if (it.files?.length || it.signed_off) return { tone: 'pass', label: 'Done' };
   return { tone: 'pass', label: it.has_document ? 'Ready to sign' : 'Ready' };
 }
+
+/** States that do not count in the bid file. */
+export const NOT_IN_FILE = ['after_award', 'left_out', 'check_need'];
 
 const NEEDS = { stamp_paper: 'stamp paper', notary: 'a notary', ca: 'your CA' };
 export const needsText = (needs = []) => {

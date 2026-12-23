@@ -4,6 +4,7 @@ import { Button, ErrorState, Meter, Notice, SkeletonList, useToast } from '../..
 import { useCompileBid, useGeneratedDocs } from '../../data/hooks';
 import { useBidPack, useUpdatePack } from '../../data/bidpack';
 import { formatStamp, pluralize } from '../../lib/format';
+import { NOT_IN_FILE } from '../../lib/bidpack';
 import { costState } from '../../lib/costState';
 import api from '../../services/api';
 import { Paywall } from './Paywall';
@@ -114,7 +115,7 @@ function Pack({ t, pack, onMake, making }) {
 
       {pack.covers.map((c, n) => {
         const items = pack.items.filter((x) => x.cover === c.no);
-        const live = items.filter((x) => !['after_award', 'left_out'].includes(x.state));
+        const live = items.filter((x) => !NOT_IN_FILE.includes(x.state));
         const done = live.every((x) => x.state === 'ready');
         const filled = live.some((x) => x.has_document || x.files.length || x.attachments.some((a) => a.has_file));
         return (
