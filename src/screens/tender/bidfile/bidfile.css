@@ -1,0 +1,83 @@
+/* Bid file and price screens */
+.pack-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-4) var(--s-6); align-items: center; }
+.pack-progress { display: grid; gap: var(--s-2); }
+.pack-buttons { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.pack-options { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); padding-top: var(--s-3); border-top: 1px solid var(--rule); }
+
+.pack-list, .pack-files, .shield-list { list-style: none; margin: 0; padding: 0; }
+.pack-item + .pack-item { border-top: 1px solid var(--rule); }
+.pack-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 18px;
+  gap: var(--s-3);
+  align-items: center;
+  padding: var(--s-3) var(--s-5);
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  font-size: var(--t-sm);
+}
+.pack-row:hover { background: var(--paper-2); }
+.pack-row > svg { width: 18px; height: 18px; color: var(--ink-3); transition: transform 150ms var(--ease); }
+.pack-row[aria-expanded='true'] > svg { transform: rotate(180deg); }
+.pack-title { font-weight: 600; overflow-wrap: anywhere; }
+.pack-detail { display: grid; gap: var(--s-3); padding: 0 var(--s-5) var(--s-5); }
+.pack-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.pack-add { padding: var(--s-2) var(--s-3); border-top: 1px solid var(--rule); }
+.pack-files { display: grid; gap: var(--s-2); font-size: var(--t-sm); }
+.pack-files li { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+.pack-files li > span { min-width: 0; overflow-wrap: anywhere; }
+.pack-files li > svg { width: 16px; height: 16px; flex: none; color: var(--ink-3); }
+.pack-old { padding: var(--s-3) var(--s-5); }
+.pack-old summary, .shield-fine summary { cursor: pointer; font-size: var(--t-sm); font-weight: 600; color: var(--ink-2); }
+.pack-old .pack-files { margin-top: var(--s-3); }
+
+.pack-form { display: grid; gap: var(--s-3); justify-items: start; padding: var(--s-4); background: var(--paper-2); border: 1px solid var(--rule); border-radius: var(--r-sm); }
+.pack-fields { width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--s-3) var(--s-4); }
+.pack-grid { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: var(--s-3); justify-items: start; }
+.pack-grid-row { width: 100%; display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-2); padding-bottom: var(--s-3); border-bottom: 1px solid var(--rule); }
+.pack-grid-row .field { flex: 1 1 130px; min-width: 0; }
+
+.shield-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: var(--s-3); align-items: start; padding: var(--s-3) var(--s-5); }
+.shield-row .badge { justify-self: start; }
+.shield-row p { overflow-wrap: anywhere; }
+.shield-row + .shield-row { border-top: 1px solid var(--rule); }
+.shield-fine { border-top: 1px solid var(--rule); padding: var(--s-3) 0; }
+.shield-fine summary { padding: 0 var(--s-5); }
+.shield-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); padding: var(--s-3) var(--s-5); border-top: 1px solid var(--rule); }
+
+/* Price */
+.price-form { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-4); align-items: end; }
+.price-form .field { flex: 0 1 190px; min-width: 0; }
+.price-total { display: grid; gap: var(--s-1); }
+.price-total .big { font-family: var(--font-display); font-size: var(--t-2xl); font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.price-lines { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-1) var(--s-5); margin: 0; font-size: var(--t-sm); max-width: 520px; }
+.price-lines dt { color: var(--ink-2); }
+.price-lines dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.rate-input { width: 132px; text-align: right; font-variant-numeric: tabular-nums; }
+.rate-table tr.is-heading td { background: var(--paper-2); font-weight: 600; }
+.rate-table .desc { min-width: 220px; }
+.rate-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); }
+.rate-fill { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.rate-fill .input { width: 84px; text-align: right; }
+
+@media (max-width: 767px) {
+  .pack-top { grid-template-columns: minmax(0, 1fr); }
+  .pack-buttons > .btn { flex: 1 1 auto; }
+  .pack-row, .shield-row, .pack-old, .shield-foot { padding-left: var(--s-4); padding-right: var(--s-4); }
+  .pack-detail { padding-left: var(--s-4); padding-right: var(--s-4); }
+  .shield-row { grid-template-columns: minmax(0, 1fr); gap: var(--s-2); }
+  .shield-fine summary { padding: 0 var(--s-4); }
+
+  /* Each BOQ line becomes a small card: the rate stays under the thumb, nothing scrolls sideways. */
+  .rate-table, .rate-table tbody, .rate-table tr, .rate-table td { display: block; }
+  .rate-table thead { display: none; }
+  .rate-table tr { padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--rule); }
+  .rate-table tr:last-child { border-bottom: 0; }
+  .rate-table td { padding: 2px 0; border: 0; text-align: left; }
+  .rate-table .desc { min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+  .rate-table td[data-label] { display: flex; justify-content: space-between; align-items: center; gap: var(--s-3); }
+  .rate-table td[data-label]::before { content: attr(data-label); color: var(--ink-2); font-size: var(--t-xs); }
+  .rate-table tr.is-heading { background: var(--paper-2); }
+}

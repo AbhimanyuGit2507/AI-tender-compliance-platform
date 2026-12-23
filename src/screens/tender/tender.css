@@ -128,6 +128,11 @@
 .check-row { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3) var(--s-5); }
 .check-row + .check-row { border-top: 1px solid var(--rule); }
 
+@media (max-width: 767px) {
+  .doc-row { flex-wrap: wrap; padding-left: var(--s-4); padding-right: var(--s-4); }
+  .doc-row > .grow { flex: 1 1 calc(100% - 110px); min-width: 0; overflow-wrap: anywhere; }
+}
+
 /* Ask */
 .chat { display: flex; flex-direction: column; gap: var(--s-4); }
 .msg { max-width: 760px; }

@@ -112,6 +112,10 @@ async def test_fill_once_used_everywhere_and_remembered(router):
         docx = await c.get(f"{base}/pack/items/annexure-ii/file?format=docx", headers=h)
         cells = [x.text for r in Document(io.BytesIO(docx.content)).tables[0].rows for x in r.cells]
         assert "980.00" in cells
+        pictures = (await c.get(f"{base}/pack/items/annexure-ii/preview", headers=h)).json()
+        assert pictures["total"] == 1 and pictures["pages"][0].startswith("data:image/png;base64,iVBOR")
+        form = next(x for x in p["items"] if x["id"] == "annexure-ii")
+        assert form["source"]["openable"] is True and form["source"]["page"] == 5
         # Filling blanks never makes the pack look out of date, and survives making it again.
         assert p["stale"] == []
         await c.post(f"{base}/compile", json={"doc_type": "all"}, headers=h)

@@ -5,6 +5,7 @@ POST   /api/generation/{tender_id}/compile              Make or update the bid f
 GET    /api/generation/{tender_id}/pack                 The pack: papers per cover, their state, blanks, checks
 PUT    /api/generation/{tender_id}/pack                 Save answers, choices, "done" and "not needed" marks
 GET    /api/generation/{tender_id}/pack/items/{id}/file One paper as Word or PDF
+GET    /api/generation/{tender_id}/pack/items/{id}/preview  One paper as pictures of its pages
 GET    /api/generation/{tender_id}/pack/download        Everything as ZIP, one cover as PDF, or the drafts as Word
 POST   /api/generation/{tender_id}/pack/files           Upload a final (signed) file
 DELETE /api/generation/{tender_id}/pack/files/{file_id}
@@ -17,6 +18,7 @@ Everything except /compile requires the "bid_file" stage to be paid (402 stage_l
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import re
@@ -250,6 +252,17 @@ async def download_pack_item(tender_id: uuid.UUID, item_id: str, format: Literal
     return _attachment(content, "application/pdf" if format == "pdf" else DOCX, f"{safe_name(it.title)}.{format}", inline=format == "pdf")
 
 
+@router.get("/{tender_id}/pack/items/{item_id}/preview")
+async def preview_pack_item(tender_id: uuid.UUID, item_id: str, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """The paper as pictures: phones cannot show a PDF inside a page."""
+    view = await _view(db, tender_id, user)
+    it = view.item(item_id)
+    found = await view.preview(it) if it else None
+    if found is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    return {"pages": [f"data:image/png;base64,{base64.b64encode(p).decode()}" for p in found[0]], "total": found[1]}
+
+
 @router.get("/{tender_id}/pack/download")
 async def download_pack(tender_id: uuid.UUID, format: Literal["zip", "pdf", "docx"] = "zip", cover: int | None = Query(None, ge=1, le=9),
                         db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
@@ -346,12 +359,12 @@ async def run_pre_submission_audit(tender_id: uuid.UUID, db: AsyncSession = Depe
     latest = (await db.execute(select(GeneratedDocument).where(GeneratedDocument.tender_id == tender_id, GeneratedDocument.tenant_id == user.tenant_id)
                                .order_by(GeneratedDocument.created_at.desc()).limit(1))).scalar_one_or_none()
     row = await service.get_pack(db, user.tenant_id, tender_id)
-    checks: list[shield.Check] = []
     if row is not None and row.sources_jsonb:
         view = service.View(await service.load_inputs(db, user.tenant_id, tender), row)
         checks = view.checks + await _suggestions(view, user, db)
-        findings = shield.legacy_findings(checks)
+        findings, shown = shield.legacy_findings(checks), view.checks_api(checks)
     else:
+        shown = []
         requirements = (await db.execute(select(TenderRequirement).where(TenderRequirement.tender_id == tender_id, TenderRequirement.tenant_id == user.tenant_id,
                                                                          TenderRequirement.is_superseded.is_(False)))).scalars().all()
         facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id))).scalars().all()
@@ -364,7 +377,7 @@ async def run_pre_submission_audit(tender_id: uuid.UUID, db: AsyncSession = Depe
         await db.commit()
     critical = sum(f["severity"] == "critical" for f in findings)
     return {"tender_id": str(tender_id), "total_findings": len(findings), "critical_blockers": critical, "warnings": sum(f["severity"] == "warning" for f in findings),
-            "is_submission_ready": critical == 0, "findings": findings, "checks": [c.to_dict() for c in checks]}
+            "is_submission_ready": critical == 0, "findings": findings, "checks": shown}
 
 
 # ── Earlier versions ─────────────────────────────────────────────────

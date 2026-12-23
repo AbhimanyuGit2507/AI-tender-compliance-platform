@@ -150,17 +150,29 @@ class View:
     def texts(self) -> dict[str, str]:
         return {x.id: blocks_text(x.blocks) for x in self.items if x.blocks and x.state != pack.AFTER_AWARD}
 
+    def _where(self, cite: dict | None) -> dict | None:
+        """The citation with its file name. `openable`: the page viewer shows this file (it holds the main tender file only)."""
+        if not cite:
+            return None
+        docs = {str(d.id): d for d in self.i.documents}
+        main = min((d for d in self.i.documents if d.doc_category in ("nit", "tender")), key=lambda d: d.created_at, default=None)
+        doc = docs.get(str(cite.get("doc_id")))
+        return {**cite, "filename": doc.filename if doc else None, "openable": bool(doc and main and doc.id == main.id and doc.filename.lower().endswith(".pdf"))}
+
     def to_api(self) -> dict:
         live = [x for x in self.items if x.state not in (pack.AFTER_AWARD, pack.LEFT_OUT)]
         return {
             "compiled": True, "compiled_at": self.row.compiled_at.isoformat() + "Z", "stale": self.stale, "covers": self.covers,
-            "covers_assumed": self.sources["covers"]["assumed"], "covers_source": self.sources["covers"]["source"],
-            "items": [x.to_api() for x in self.items], "checks": [c.to_dict() for c in self.checks], "ready": shield.ready(self.checks),
+            "covers_assumed": self.sources["covers"]["assumed"], "covers_source": self._where(self.sources["covers"]["source"]),
+            "items": [{**x.to_api(), "source": self._where(x.source)} for x in self.items], "checks": self.checks_api(self.checks), "ready": shield.ready(self.checks),
             "ready_count": sum(x.state == pack.READY for x in live), "total_count": len(live),
             "blank_count": len({f["key"] for x in live for f in x.blanks if not x.files and not x.signed_off}),
             "options": {"jv": bool(self.options.get("jv")), "mse_claim": any(x.id == "mse_claim" for x in self.items)},
             "tender_readable": self.sources.get("readable", True),
         }
+
+    def checks_api(self, checks: list[shield.Check]) -> list[dict]:
+        return [{**c.to_dict(), "citation": self._where(c.citation)} for c in checks]
 
     # ── files ──
     async def parts(self, covers: set[int] | None = None) -> tuple[list[files.Part], list[files.Part]]:
@@ -207,6 +219,19 @@ class View:
         if paper is None:
             return None
         return await asyncio.to_thread(render_docx.render, [paper]) if fmt == "docx" else await asyncio.to_thread(render_pdf.render, paper)
+
+
+    async def preview(self, it: pack.Item, limit: int = 12) -> tuple[list[bytes], int] | None:
+        """(PNG pages, number of pages) of one draft."""
+        pdf = await self.item_file(it, "pdf")
+        return await asyncio.to_thread(_pictures, pdf, limit) if pdf else None
+
+
+def _pictures(pdf: bytes, limit: int) -> tuple[list[bytes], int]:
+    import pymupdf
+
+    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+        return [doc[n].get_pixmap(dpi=110, colorspace=pymupdf.csGRAY).tobytes("png") for n in range(min(limit, len(doc)))], len(doc)
 
 
 async def priced_boq(i: pack.Inputs, price: dict) -> tuple[str, bytes] | None:
