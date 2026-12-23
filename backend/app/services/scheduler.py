@@ -24,6 +24,8 @@ KIND_DAILY_DIGEST = "daily_digest"
 KIND_DAILY_REMINDERS = "daily_reminders"
 KIND_LEDGER_RECONCILE = "ledger_reconcile"
 KIND_DAILY_LIFECYCLE = "daily_lifecycle"
+KIND_GUEST_CLEANUP = "guest_cleanup"
+KIND_WEEKLY_SUMMARY = "weekly_summary"
 
 
 def now_ist(now: datetime | None = None) -> datetime:
@@ -68,7 +70,10 @@ async def tick(now: datetime | None = None) -> list[str]:
         (KIND_DAILY_REMINDERS, "reminders", settings.reminder_hour_ist),
         (KIND_LEDGER_RECONCILE, "ledger-reconcile", settings.reconcile_hour_ist),
         (KIND_DAILY_LIFECYCLE, "lifecycle", settings.lifecycle_hour_ist),
+        (KIND_GUEST_CLEANUP, "guest-cleanup", settings.reconcile_hour_ist),
     )
+    if local.weekday() == 0:  # Mondays
+        schedule += ((KIND_WEEKLY_SUMMARY, "weekly", settings.weekly_summary_hour_ist),)
     from app.services.jobs import _session, wake
     created: list[str] = []
     async with _session() as db:

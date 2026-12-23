@@ -3,7 +3,8 @@ BidBharo — Daily reminders: create in-app notifications (deduped per tenant) a
 
   company document expiring within 30 / 7 / 0 days, or already expired doc-exp:{id}:{30|7|0|expired}
   instrument (active / refund_due) expiring within 30 / 7 / 0 days     inst-exp:{id}:{30|7|0}
-  instrument in refund_due for more than 30 days                       inst-refund:{id}:{refund_due date}
+  EMD or guarantee due back: when the tender's due date passes          inst-refund-due:{id}:{due date}
+  and every 30 days while it is still not back                         inst-refund:{id}:{refund_due date}[:{60|90|...}]
   tender in new/reviewing/preparing closing within 3 / 1 days          tender-close:{id}:{3|1}
 
 Days are IST calendar days. Thresholds are "days left <= n" and only the tightest one crossed is emitted, so a
@@ -97,11 +98,23 @@ async def collect(db, today: date) -> list[dict[str, Any]]:
                             link="/instruments"))
         if i.status == "refund_due":
             since = ist_date(i.status_changed_at)
-            if (today - since).days > REFUND_FOLLOW_UP_DAYS:
+            waited = (today - since).days
+            months = (waited - 1) // REFUND_FOLLOW_UP_DAYS
+            overdue = i.refund_due_on is not None and i.refund_due_on < today
+            if months >= 1:
+                suffix = f":{months * REFUND_FOLLOW_UP_DAYS}" if months > 1 else ""
                 out.append(dict(tenant_id=i.tenant_id, kind="refund_follow_up",
-                                dedupe_key=f"inst-refund:{i.id}:{since.isoformat()}",
-                                title=_title("Follow up the refund"),
-                                body=f"{label} has been due for refund since {since:%d %b %Y}.",
+                                dedupe_key=f"inst-refund:{i.id}:{since.isoformat()}{suffix}",
+                                title=_title(f"{label} is not back after {waited} days"),
+                                body=f"It has been due for refund since {since:%d %b %Y}. "
+                                     + ("The tender's own refund date has passed. " if overdue else "")
+                                     + "Make the next letter from EMD and guarantees.",
+                                link="/instruments"))
+            elif overdue:
+                out.append(dict(tenant_id=i.tenant_id, kind="refund_follow_up",
+                                dedupe_key=f"inst-refund-due:{i.id}:{i.refund_due_on.isoformat()}",
+                                title=_title(f"{label} should have been refunded"),
+                                body=f"By the tender it was due by {i.refund_due_on:%d %b %Y}. Ask for it from EMD and guarantees.",
                                 link="/instruments"))
 
     tenders = (await db.execute(
@@ -125,13 +138,12 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
     today = date.fromisoformat(payload["date"]) if payload and payload.get("date") else today_ist()
     from app.services.credit_expiry import run_credit_expiry
     await run_credit_expiry()  # first, so its warnings go out in this run's email
-    created = 0
+    created_ids: set[uuid.UUID] = set()
     async with _session() as db:
         for r in await collect(db, today):
             stmt = pg_insert(Notification).values(id=uuid.uuid4(), user_id=None, **r).on_conflict_do_nothing(
                 constraint="uq_notifications_tenant_dedupe").returning(Notification.id)
-            if (await db.execute(stmt)).first() is not None:
-                created += 1
+            created_ids.update((await db.execute(stmt)).scalars())
         await db.commit()
 
         # Everything not yet emailed (new now, or a send that failed on an earlier run).
@@ -160,11 +172,13 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
                     sent_tenants.add(tenant_id)
                 else:
                     logger.error("reminder_email_failed", tenant_id=str(tenant_id), error=str(res.get("error"))[:300])
-                if items:
+                # An email that failed is sent again tomorrow; the WhatsApp message of a reminder goes out once.
+                new = [n for n in by_tenant[tenant_id] if n.id in created_ids]
+                if new:
                     await notify_user_whatsapp(
                         u,
                         "deadline_reminder",
-                        [str(len(items)), items[0]["title"][:80], items[0]["link"]],
+                        [str(len(new)), new[0].title[:80], f"{base}{new[0].link}"],
                         related_id=f"reminders:{today.isoformat()}:{tenant_id}",
                     )
             except Exception as exc:
@@ -174,5 +188,5 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
             await db.execute(update(Notification).where(Notification.id.in_(sent_ids))
                              .values(emailed_at=datetime.now(timezone.utc)))
             await db.commit()
-    logger.info("reminders_done", created=created, emails=emails)
-    return {"created": created, "emails": emails}
+    logger.info("reminders_done", created=len(created_ids), emails=emails)
+    return {"created": len(created_ids), "emails": emails}

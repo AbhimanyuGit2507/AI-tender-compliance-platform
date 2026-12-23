@@ -35,6 +35,7 @@ from app.api import (
     team,
     tenders,
     trial,
+    verdicts,
     whatsapp,
     workspaces,
 )
@@ -181,7 +182,7 @@ def create_app() -> FastAPI:
             )
 
         duration_ms = (time.perf_counter() - start_time) * 1000
-        if request.url.path != "/api/health":
+        if not request.url.path.startswith("/api/health"):
             route = getattr(request.scope.get("route"), "path", request.url.path)
             logger.info("http_request", method=request.method, route=route, status=response.status_code,
                         ms=round(duration_ms))
@@ -269,6 +270,8 @@ def create_app() -> FastAPI:
     origins = settings.cors_origins_list
     # Always allowed besides CORS_ORIGINS; previews go by cors_origin_regex.
     for default_origin in [
+        "https://bidbharo.vercel.app",
+        "https://bidkaro.vercel.app",
         "https://bidkaro-jade.vercel.app",
         "http://localhost:5173",
         "http://localhost:3000",
@@ -310,6 +313,7 @@ def create_app() -> FastAPI:
     app.include_router(market_intel.router)
     app.include_router(team.router)
     app.include_router(members.router)
+    app.include_router(verdicts.router)
     app.include_router(workspaces.router)
 
     # No public /storage mount: uploads and generated bids are tenant data. Generated DOCX files are
@@ -319,6 +323,13 @@ def create_app() -> FastAPI:
     @app.get("/api/health", tags=["health"])
     async def health():
         return {"status": "ok", "service": "BidKaro API", "version": "1.0.0"}
+
+    @app.get("/api/health/ready", tags=["health"])
+    async def ready():
+        """Database, file storage and job queue. 503 when any of them cannot do its work."""
+        from app.services.readiness import check_readiness
+        ok, checks = await check_readiness()
+        return JSONResponse(status_code=200 if ok else 503, content={"status": "ok" if ok else "unavailable", "checks": checks})
 
     return app
 

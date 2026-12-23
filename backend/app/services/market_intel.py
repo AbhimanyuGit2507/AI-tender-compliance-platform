@@ -52,19 +52,19 @@ async def _fetch_cached(
         return {"available": True, "cached": True, "data": row.payload_jsonb}
 
     if not (s.itr_api_key or "").strip():
-        return {"available": False, "cached": False, "reason": "Awards data API key is not configured.", "data": None}
+        return {"available": False, "cached": False, "code": "not_connected", "reason": "Awards data API key is not configured.", "data": None}
     if not _consume_intel_budget():
-        return {"available": False, "cached": False, "reason": "Daily market intelligence lookup cap reached.", "data": None}
+        return {"available": False, "cached": False, "code": "daily_limit", "reason": "Daily market intelligence lookup cap reached.", "data": None}
 
     url = f"{s.itr_base_url.rstrip('/')}{path}"
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
             res = await client.get(url, params=params or {}, headers={"X-API-Key": s.itr_api_key})
         if res.status_code == 404:
-            return {"available": False, "cached": False, "reason": "Award history unavailable for this record.", "data": None}
+            return {"available": False, "cached": False, "code": "not_found", "reason": "Award history unavailable for this record.", "data": None}
         if res.status_code != 200:
             logger.warning("itr_intel_http_error", path=path, status=res.status_code)
-            return {"available": False, "cached": False, "reason": f"Upstream awards API returned HTTP {res.status_code}.", "data": None}
+            return {"available": False, "cached": False, "code": "provider_error", "reason": f"Upstream awards API returned HTTP {res.status_code}.", "data": None}
         payload = res.json()
         await record_cost_event(
             operation_type="itr_market_intel",
@@ -87,7 +87,30 @@ async def _fetch_cached(
         return {"available": True, "cached": False, "data": payload}
     except Exception as exc:
         logger.warning("itr_intel_fetch_failed", path=path, error=str(exc)[:200])
-        return {"available": False, "cached": False, "reason": "Could not reach awards data provider.", "data": None}
+        return {"available": False, "cached": False, "code": "provider_error", "reason": "Could not reach awards data provider.", "data": None}
+
+
+def _number(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def normalise_awards(payload: Any) -> dict[str, Any]:
+    """
+    Provider's AwardStats {group_by, total, groups: [{key, name, contracts, tenders, value_inr, share_of_value_pct,
+    url}], note} in our field names. A row without a name is dropped; a number that is not stated stays null.
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    total = payload.get("total") if isinstance(payload.get("total"), dict) else {}
+    groups = payload.get("groups") if isinstance(payload.get("groups"), list) else []
+    return {
+        "items": [{"name": str(g.get("name") or g.get("key")), "contracts": _number(g.get("contracts")),
+                   "total_value_inr": _number(g.get("value_inr")), "share_pct": _number(g.get("share_of_value_pct")),
+                   "url": g.get("url") if str(g.get("url") or "").startswith("https://") else None}
+                  for g in groups if isinstance(g, dict) and (g.get("name") or g.get("key"))],
+        "total": {"contracts": _number(total.get("contracts")), "winners": _number(total.get("winners")),
+                  "value_inr": _number(total.get("value_inr"))},
+        "note": payload.get("note") if isinstance(payload.get("note"), str) else None,
+    }
 
 
 async def get_awards_stats(
@@ -102,9 +125,10 @@ async def get_awards_stats(
     if state:
         params["state"] = state
     if category:
-        params["category"] = category
+        params["cat"] = category
     key = f"awards:{g}:{state or 'all'}:{category or 'all'}"
-    return await _fetch_cached(db, key, "/stats/awards", params=params)
+    res = await _fetch_cached(db, key, "/stats/awards", params=params)
+    return {**res, "data": normalise_awards(res["data"]) if res["available"] else None}
 
 
 async def get_winner_profile(db: AsyncSession, slug: str) -> dict[str, Any]:

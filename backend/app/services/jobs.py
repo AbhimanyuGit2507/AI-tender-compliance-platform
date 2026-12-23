@@ -134,7 +134,7 @@ UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_at = now(), 
 WHERE id = (
     SELECT id FROM jobs
     WHERE status = 'queued' AND run_after <= now() {extra}
-    ORDER BY CASE WHEN kind IN ('daily_digest', 'daily_reminders', 'ledger_reconcile') THEN 1 ELSE 0 END,
+    ORDER BY CASE WHEN kind IN ('daily_digest', 'daily_reminders', 'ledger_reconcile', 'guest_cleanup', 'weekly_summary') THEN 1 ELSE 0 END,
              run_after, created_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -430,3 +430,17 @@ async def _run_daily_lifecycle(payload: dict[str, Any], ctx: JobContext) -> None
 
 register("ledger_reconcile", _run_ledger_reconcile)
 register("daily_lifecycle", _run_daily_lifecycle)
+
+
+async def _run_guest_cleanup(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.guest_cleanup import remove_empty_guests
+    await remove_empty_guests()
+
+
+async def _run_weekly_summary(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.weekly_summary import run_weekly_summary
+    await run_weekly_summary(payload, ctx)
+
+
+register("guest_cleanup", _run_guest_cleanup)
+register("weekly_summary", _run_weekly_summary)

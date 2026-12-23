@@ -77,6 +77,24 @@ async def _check_and_consume_trial(fingerprint: str, settings) -> tuple[bool, in
     return True, 0
 
 
+async def _return_trial(fingerprint: str, settings) -> None:
+    """The free read gave nothing: hand the slot back."""
+    _MEMORY_TRIAL_STORE.pop(fingerprint, None)
+    if settings.redis_url:
+        try:
+            r = aioredis.from_url(settings.redis_url, decode_responses=True)
+            await r.delete(f"trial:v2:{fingerprint}")
+            await r.aclose()
+        except Exception as exc:
+            logger.warning("trial_slot_not_returned", error=str(exc))
+
+
+FILE_UNREADABLE_DETAIL = {
+    "code": "file_unreadable",
+    "message": "We could not read any text in this PDF. It may be a scan or damaged. Your free read is still available.",
+}
+
+
 class TrialStatusResponse(BaseModel):
     available: bool
     message: str
@@ -155,10 +173,21 @@ async def guest_analyze(
     """
     settings = get_settings()
 
-    # ── 1. Fingerprint + Rate limit ───────────────────────────────────
+    # ── 1. Validate the file (a refused file does not use up the free read) ──
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No file provided.")
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=415, detail="Only PDF files are accepted for trial analysis.")
+    contents = await file.read(MAX_FILE_BYTES + 1)
+    if len(contents) > MAX_FILE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large. Maximum allowed size is {MAX_FILE_BYTES // (1024*1024)}MB.",
+        )
+
+    # ── 2. One free read per device per day ───────────────────────────
     fingerprint = _get_client_fingerprint(request)
     allowed, reset_secs = await _check_and_consume_trial(fingerprint, settings)
-
     if not allowed:
         hours = round(reset_secs / 3600, 1)
         raise HTTPException(
@@ -171,41 +200,22 @@ async def guest_analyze(
             },
         )
 
-    # ── 2. Validate file ──────────────────────────────────────────────
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="No file provided.")
-
-    ext = (file.filename or "").rsplit(".", 1)[-1].lower()
-    if ext not in ("pdf",):
-        raise HTTPException(
-            status_code=415,
-            detail="Only PDF files are accepted for trial analysis.",
-        )
-
-    contents = await file.read()
-    if len(contents) > MAX_FILE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File too large. Maximum allowed size is {MAX_FILE_BYTES // (1024*1024)}MB.",
-        )
-
-    # ── 3. Quick extraction + AI analysis ────────────────────────────
+    # ── 3. Quick extraction + AI analysis; the slot goes back if it fails ──
     from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
     try:
-        result = await _run_quick_analysis(contents, file.filename or "tender.pdf", settings)
-    except LLMUnavailableError:
-        raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL)
-    except HTTPException:
-        raise
-    except Exception as exc:
+        result = await _run_quick_analysis(contents, file.filename, settings)
+        tender_id, anon_session_id = await _save_guest_tender(db, contents, file.filename, result)
+    except BaseException as exc:
+        await _return_trial(fingerprint, settings)
+        if isinstance(exc, LLMUnavailableError):
+            raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
+        if isinstance(exc, HTTPException) or not isinstance(exc, Exception):
+            raise
         logger.error("trial_analysis_failed", error=str(exc))
-        raise HTTPException(
-            status_code=500,
-            detail="Analysis failed. Please try again or upload a clearer PDF.",
-        )
+        raise HTTPException(status_code=500, detail={
+            "code": "analysis_failed", "message": "Something went wrong on our side. Your free read is still available."}) from exc
 
     trial_id = uuid.uuid4().hex[:12]
-    tender_id, anon_session_id = await _save_guest_tender(db, contents, file.filename or "tender.pdf", result)
     logger.info(
         "trial_analysis_complete",
         trial_id=trial_id,
@@ -290,6 +300,8 @@ async def _run_quick_analysis(pdf_bytes: bytes, filename: str, settings) -> dict
 
     # Extract text
     text_snippet = _extract_pdf_text(pdf_bytes, max_pages=30)
+    if not re.search(r"\w", re.sub(r"\[p\.\d+\]", "", text_snippet)):
+        raise HTTPException(status_code=422, detail=FILE_UNREADABLE_DETAIL)
     word_count = len(text_snippet.split())
     page_count = _estimate_page_count(pdf_bytes)
 

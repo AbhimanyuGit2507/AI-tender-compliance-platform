@@ -104,7 +104,7 @@ async def run_lifecycle_emails(payload: dict[str, Any] | None = None, ctx=None) 
                             "Your daily screening pass covers your first summary free.",
                         ],
                         cta_label="Upload Your First Tender",
-                        cta_url=f"{base}/workspace",
+                        cta_url=f"{base}/tenders",
                         tenant_id=tenant.id,
                         related_id=rel,
                     )
@@ -163,6 +163,7 @@ async def run_lifecycle_emails(payload: dict[str, Any] | None = None, ctx=None) 
                     PaymentOrder.created_at >= now - timedelta(days=7),
                     User.email.is_not(None),
                     User.is_anonymous.is_(False),
+                    User.marketing_opt_in.is_(True),
                 )
                 .order_by(PaymentOrder.created_at.desc())
             )
@@ -232,9 +233,8 @@ async def run_lifecycle_emails(payload: dict[str, Any] | None = None, ctx=None) 
                 rel = f"roi:{month_key}:{user.id}"
                 if await _already_sent(db, "monthly_roi", rel):
                     continue
-                hours_saved = max(1, analyzed * 4)
                 paras = [
-                    f"Last month on BidBharo: {analyzed} tender(s) analyzed (estimated ~{hours_saved} hours saved vs manual review).",
+                    f"Last month on BidBharo: {analyzed} tender(s) analyzed.",
                     f"Current credit balance: {int(tenant.credit_balance or 0)} credits.",
                 ]
                 if blog_lines:
@@ -246,7 +246,7 @@ async def run_lifecycle_emails(payload: dict[str, Any] | None = None, ctx=None) 
                     heading=f"Your {month_key} Tender Activity Summary",
                     paragraphs=paras,
                     cta_label="Open Pipeline",
-                    cta_url=f"{base}/dashboard",
+                    cta_url=f"{base}/tenders",
                     tenant_id=tenant.id,
                     related_id=rel,
                 )

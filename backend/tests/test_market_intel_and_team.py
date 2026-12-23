@@ -33,7 +33,7 @@ async def test_market_intel_cache_and_team_workflow():
         db.add(Tender(id=tender_id, tenant_id=tenant_id, title="Bridge Work", status="ready"))
         db.add(MarketIntelCache(
             cache_key=cache_key,
-            payload_jsonb={"results": [{"name": "L&T Infra", "count": 4, "total_value_inr": 50000000}]},
+            payload_jsonb={"groups": [{"name": "L&T Infra", "contracts": 4, "value_inr": 50000000}]},
             fetched_at=datetime.utcnow(),
         ))
         await db.commit()
@@ -47,7 +47,7 @@ async def test_market_intel_cache_and_team_workflow():
             assert mi.status_code == 200
             assert mi.json()["available"] is True
             assert mi.json()["cached"] is True
-            assert mi.json()["data"]["results"][0]["name"] == "L&T Infra"
+            assert mi.json()["data"]["items"][0]["name"] == "L&T Infra"
 
             # 2. Tenant isolation on team notes
             iso = await client.get(f"/api/tenders/{tender_id}/team", headers=other_hdr)

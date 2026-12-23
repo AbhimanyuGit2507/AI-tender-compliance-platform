@@ -414,7 +414,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
           <li>Upload your first tender (NIT/RFP).</li>
           <li>Add your company documents so eligibility checks use your real numbers.</li>
         </ul>
-        {self._button(self._url("/workspace"), "Open BidBharo")}
+        {self._button(self._url("/today"), "Open BidBharo")}
         """
         return await self._send_brevo_email(
             to_email=to_email,
@@ -453,7 +453,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         inner = f"""
         <h1 style="font-size:20px;margin:0 0 12px;">Credits expiring soon</h1>
         <p>{_e(expiring_credits)} credits on the {_e(company_name)} account expire on <strong>{_e(expiry_date_str)}</strong>.</p>
-        {self._button(self._url("/workspace"), "Use them on a tender")}
+        {self._button(self._url("/today"), "Use them on a tender")}
         """
         return await self._send_brevo_email(
             to_email=to_email,
@@ -473,7 +473,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         <h1 style="font-size:20px;margin:0 0 12px;">Your tender has been read</h1>
         <p><strong>{_e(tender_title)}</strong></p>
         <p>Readiness score: <strong>{_e(readiness_score)}%</strong></p>
-        {self._button(self._url(f"/workspace/{tender_id}"), "Open the tender")}
+        {self._button(self._url(f"/tenders/{tender_id}/overview"), "Open the tender")}
         """
         return await self._send_brevo_email(
             to_email=to_email,
@@ -552,7 +552,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         <p><strong>{_e(corrigendum_title)}</strong> for <strong>{_e(tender_title)}</strong>.</p>
         <p>{_e(impact_summary)}</p>
         <p>Check dates, eligibility and BOQ against the change before you submit.</p>
-        {self._button(self._url(f"/workspace/{tender_id}"), "See what changed")}
+        {self._button(self._url(f"/tenders/{tender_id}/overview"), "See what changed")}
         """
         return await self._send_brevo_email(
             to_email=to_email,
@@ -571,7 +571,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         inner = f"""
         <h1 style="font-size:20px;margin:0 0 12px;">Pre-bid queries drafted</h1>
         <p>{_e(query_count)} draft queries are ready for <strong>{_e(tender_title)}</strong>. Review them before sending.</p>
-        {self._button(self._url(f"/workspace/{tender_id}"), "Review the queries")}
+        {self._button(self._url(f"/tenders/{tender_id}/overview"), "Review the queries")}
         """
         return await self._send_brevo_email(
             to_email=to_email,
@@ -590,7 +590,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         inner = f"""
         <h1 style="font-size:20px;margin:0 0 12px;">Your bid file is ready</h1>
         <p>The bid file for <strong>{_e(tender_title)}</strong> is ready to download. Check every document before you upload it to the portal.</p>
-        {self._button(self._url(f"/workspace/{tender_id}"), "Download the bid file")}
+        {self._button(self._url(f"/tenders/{tender_id}/overview"), "Download the bid file")}
         """
         return await self._send_brevo_email(
             to_email=to_email,
@@ -769,6 +769,25 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             tenant_id=tenant_id,
         )
 
+    async def send_weekly_summary(
+        self, to_email: str, companies: list[dict[str, Any]], related_id: str,
+    ) -> dict[str, Any]:
+        """companies: [{company, lines}]. The link in the email switches off this email only."""
+        from app.services.email.tokens import make_token
+        off = self._url("/api/newsletter/weekly-summary/off?token=" + make_token(to_email.strip().lower(), "weekly_summary_off", ttl_days=180))
+        blocks = "".join(
+            f'<h2 style="font-size:16px;margin:16px 0 8px;">{_e(c["company"])}</h2><ul style="padding-left:18px;">'
+            + "".join(f'<li style="margin:0 0 8px;">{_e(line)}</li>' for line in c["lines"]) + "</ul>"
+            for c in companies
+        )
+        inner = (f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">Your week ahead</h1>{blocks}'
+                 f"{self._button(self._url('/today'), 'Open BidBharo', accent=True)}")
+        return await self._send_brevo_email(
+            to_email=to_email, subject="Your week ahead: deadlines, EMD and papers", template_type="weekly_summary",
+            html_content=self._base_email_shell("Your week ahead", "Weekly summary", inner, unsubscribe_url=off),
+            related_id=related_id,
+            extra_headers={"List-Unsubscribe": f"<{off}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"})
+
     # ── Lifecycle & growth drips ──
 
     async def send_lifecycle_email(
@@ -804,6 +823,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         subject: str,
         body_text: str,
         badge: str = "Announcement",
+        related_id: str | None = None,
     ) -> dict[str, Any]:
         paras = [line.strip() for line in (body_text or "").splitlines() if line.strip()]
         inner = f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">{_e(subject)}</h1>' + "".join(
@@ -815,6 +835,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             subject=subject,
             html_content=self._base_email_shell(subject, badge, inner, unsubscribe_url=unsub),
             template_type="broadcast",
+            related_id=related_id,
             extra_headers=self._list_unsub_headers(to_email),
         )
 

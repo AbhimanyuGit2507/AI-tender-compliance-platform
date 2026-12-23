@@ -109,12 +109,12 @@ async def test_a_token_without_a_session_start_is_not_renewed():
 async def test_the_role_comes_from_the_database_and_a_renewal_responses_are_not_cacheable():
     from sqlalchemy import update
     from app.core.database import get_session_factory
-    from app.models import User
+    from app.models import TenantMembership
     async with _client() as c:
         token, body = await _register(c)
         uid = jwt.get_unverified_claims(token)["sub"]
         async with get_session_factory()() as db:
-            await db.execute(update(User).where(User.id == uuid.UUID(uid)).values(role="viewer"))
+            await db.execute(update(TenantMembership).where(TenantMembership.user_id == uuid.UUID(uid)).values(role="viewer"))
             await db.commit()
         old = _aged(token, left=timedelta(days=1), started_ago=timedelta(days=6))
         res = await c.get("/api/auth/me", headers=_auth(old))

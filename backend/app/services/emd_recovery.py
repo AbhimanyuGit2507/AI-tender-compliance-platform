@@ -168,11 +168,15 @@ def _d(value: date | None) -> str:
     return value.strftime("%d %B %Y") if value else ""
 
 
-def _inr(v) -> str:
-    """Rupees with Indian digit grouping: 12,34,567."""
+def inr_digits(v) -> str:
+    """Indian digit grouping: 12,34,567."""
     n = f"{int(round(float(v)))}"
     head, tail = n[:-3], n[-3:]
-    return "Rs. " + (re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", head) + "," if head else "") + tail
+    return (re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", head) + "," if head else "") + tail
+
+
+def _inr(v) -> str:
+    return f"Rs. {inr_digits(v)}"
 
 
 def _ask(what: str) -> str:
