@@ -136,6 +136,13 @@ def _class_match(text: str) -> re.Match | None:
     return next((m for m in found if m.group(1)), found[0] if found else None)
 
 
+def classes_in(text: str) -> list[str]:
+    """Every class of a list any one of which will do: "'A' class or 'Special' class", "Class I or Class II"."""
+    found = [m for m in _CLASS_RE.finditer(text) if m.group(1) or not re.match(r"a\s+(?:class|category|grade)", m.group(0))]
+    joined = all(re.fullmatch(r"[\s,'\"‘’“”]*(?:or|/|,)[\s,'\"‘’“”]*(?:in\s+|a\s+)?", text[x.end():y.start()], re.I) for x, y in zip(found, found[1:]))
+    return list(dict.fromkeys(class_in(m.group(0)) for m in found)) if len(found) > 1 and joined else [class_in(text)]
+
+
 def class_in(text: str) -> str:
     m = _class_match(text)
     raw = (m.group(1) or m.group(2)) if m else ""
@@ -163,6 +170,8 @@ def compare_class(need: str, have: str) -> str:
     if not have:
         return "unknown"
     n, h = _class_parts(need), _class_parts(have)
+    if n and h and n[0] == "top" and h[0] != "top":
+        return "lower"
     if need.upper().replace("-", "") == have.upper().replace("-", "") or n and n == h:
         return "same"
     if n is None or h is None:
@@ -232,19 +241,19 @@ def parse(text: str | None) -> list[list[Credential]]:
     elec = _ELEC_RE.search(t)
     if elec:
         hits.append((elec.start(), elec.end(), Credential("electrical", klass=class_in(t), state=state_in(t), or_above=bool(_OR_ABOVE_RE.search(t)))))
-    con = _CONTRACTOR_RE.search(t)
+    con = _CONTRACTOR_RE.search(t) or (re.search(r"\b(?:registration|registered|enlist\w*|enrol\w*)\b", t, re.I) if _class_match(t) and not elec else None)
     # "Class A electrical contractor licence" is the licence, unless a works department is named too.
     if con and elec and not any(rx.search(t) for _, rx in _AUTH_RX):
         con = None
     if con and not (elec and elec.start() <= con.start() <= elec.end()):
         auths = [(k, rx.search(t)) for k, rx in _AUTH_RX]
         named = [(k, a.start(), a.end()) for k, a in auths if a]
-        klass, state, trade, up = class_in(t), state_in(t), trade_in(t), bool(_OR_ABOVE_RE.search(t))
+        klasses, state, trade, up = classes_in(t), state_in(t), trade_in(t), bool(_OR_ABOVE_RE.search(t))
         if named:
             hits += [(s, e, Credential("contractor", klass=klass, authority=k,
-                                       state=state if k not in ("cpwd", "mes", "railway") else "", trade=trade, or_above=up)) for k, s, e in named]
+                                       state=state if k not in ("cpwd", "mes", "railway") else "", trade=trade, or_above=up)) for k, s, e in named for klass in klasses]
         else:
-            hits.append((con.start(), con.end(), Credential("contractor", klass=klass, state=state, trade=trade, or_above=up)))
+            hits += [(con.start(), con.end(), Credential("contractor", klass=klass, state=state, trade=trade, or_above=up)) for klass in klasses]
     for kind, rx in _SIMPLE_RX:
         if m := rx.search(t):
             hits.append((m.start(), m.end(), Credential(kind, state=state_in(t) if kind == "gst" else "")))
@@ -292,6 +301,8 @@ def understood(text: str | None) -> list[str]:
         out += [m.group(0) for m in _CMMI_RE.finditer(t)]
     if kinds & {"contractor", "electrical"}:
         out += [m.group(0) for m in (_class_match(t), _WORD_CLASS_RE.search(t)) if m][:1]
+        if len(classes_in(t)) > 1:
+            out += [m.group(0) for m in _CLASS_RE.finditer(t)]
         # Enlistment with any of the named departments is enough, so naming one is understood once it was matched.
         out += [m.group(0) for c in creds if c.authority for k, rx in _AUTH_RX if k == c.authority for m in rx.finditer(t)]
         out += [m.group(0) for c in creds if c.trade for k, p in _TRADES if k == c.trade for m in re.finditer(p, t, re.I)]

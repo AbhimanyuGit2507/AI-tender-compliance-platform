@@ -224,6 +224,9 @@ CASES = [
     Case("state PWD class one step lower", "N", [req("Registration", "legal", "Bidder shall be enlisted in Class AA with PWD Rajasthan.")],
          [cert("PWD Rajasthan Class A")]),
 
+    Case("solvency certificate older than the notice", "N", [req("Solvency certificate", text="Solvency certificate of Rs. 4 crore issued after publication of this "
+         "notice.")], [fact("financial", "solvency_inr", num=6 * CR, payload={"issued_on": "2026-11-10"})]),
+
     # what was not read
     Case("pages that could not be read", "O", [R_TURN], turnover(**T3), tender(read_coverage={"pages_total": 90, "pages_read": 84, "pages_scanned": 10,
          "pages_unreadable": 6})),

@@ -42,7 +42,13 @@ rs inr rupees amount amounts value figure figures sum
 निविदाकार निविदा का की के को में से है हैं हो होना होनी होने चाहिए चाहिये एवं और तथा द्वारा पर ठेकेदार फर्म प्रमाण पत्र प्रति संलग्न करना करें जिसकी जिसका जो ही पात्र होंगे होगा
 जिसमें न्यूनतम अनिवार्य आवश्यक रु रू रुपये राशि के का की पास वैध जिनमें जिनकी जिनका प्रत्येक गया गयी गई किया अथवा या यदि इस उस निम्न निम्नानुसार निम्नलिखित बोलीदाता संविदाकार
 category categories following any applying apply able order inter alia clearly further moreover hereby herewith aforesaid said above below mentioned stated specified indicated given
-immediate immediately present participate participation participating eligible entitled undertaken indian mentioned respectively hereunder hereinafter called referred therefore thereof respective
+immediate immediately present participate participation participating eligible entitled undertaken indian
+herein hereof hereto thereto thereunder hereinabove hereinbelow wherein whereby thereafter hereafter interalia viz latest recent table note notes kindly aforementioned foregoing pertaining concerning
+strictly necessarily invariably properly adequately adequate sufficient sufficiently capable sound reputed experienced established establish demonstrate demonstrated prove proved proven confirm confirming
+ensure credentials credential capability undersigned signatory techno commercial annexed appended placed regards counted reckoned arrive arriving arrived against purpose purposes case cases accordingly
+निविदादाता निविदादाताओं निविदाकर्ता निविदादाताओ बोलीदाताओं आवेदक इच्छुक छायाप्रति छायाप्रतियां स्वप्रमाणित सत्यापित अपलोड प्रस्तुत संलग्न चार्टर्ड अकाउंटेंट अकाउण्टेंट एकाउंटेंट लेखाकार सीए प्रमाणित लेखा परीक्षित
+बैलेंस शीट सफलतापूर्वक संतोषजनक संतोषप्रद स्वयं अपने उसके उसकी उनके जाना जाएगा जायेगा जावेगा अपेक्षित पात्रता शर्त शर्तें शर्तों हेतु लिए साथ रखता रखते धारक दस्तावेज अभिलेख
+mentioned respectively hereunder hereinafter called referred therefore thereof respective
 """)
 
 # Condition words are understood only inside these phrases.
@@ -114,6 +120,7 @@ _AUDIT_DAY = (r"(?:\b(?:for\s+the\s+(?:year|period)\s+)?(?:ending|ended|as\s+on|
 _LAST_AUDIT = (r"\b(?:as\s+per\s+|as\s+on\s+|in\s+|from\s+)?(?:the\s+)?(?:date\s+of\s+)?(?:the\s+)?(?:last|latest|preceding)\s+audited\s+(?:balance\s+sheets?|accounts?|financial\s+statements?)")
 _BID_DAY = (r"\b(?:as\s+)?(?:on|at|upto|up\s+to|till|as\s+on|as\s+of)\s+(?:the\s+)?(?:last\s+|due\s+|closing\s+)?(?:date|day|time)(?:\s+and\s+time)?(?:\s+of)?(?:\s+(?:the\s+)?(?:bid|tender|offer)s?)?\s+"
             r"(?:submission|opening|closing|receipt)(?:\s+of\s+(?:the\s+)?(?:bid|tender|offer)s?)?")
+_DAYS = tuple(re.compile(p, re.I) for p in (_AUDIT_DAY, _LAST_AUDIT, _BID_DAY, r"\bone\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)"))
 _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for p in v) for k, v in {
     "turnover": (_AUDIT_DAY, _LAST_AUDIT, r"\b(?:in|on|from)\s+(?:all\s+classes\s+of\s+)?(?:civil\s+)?(?:engineering\s+)?construction\s+works?\b(?:\s+only)?", r"\bequal\s+to\b",
                  r"\b(?:shall\s+)?means?\s+(?:the\s+)?(?:total\s+)?revenue\s+from\s+operations?\b(?:\be\.?g\.?|[^;.]|\.(?!\s))*", r"\b(?:shall\s+be\s+)?(?:calculated|computed|worked\s+out|taken)\s+as\s+(?:an?\s+|the\s+)?average\s+of\s+[“\"‘']?(?:the\s+)?total\s+contractual\s+payments?[”\"’']?", r"\(?\s*(?:excluding|exclusive\s+of|net\s+of)\s+gst\s*\)?", r"\bon\s+construction\s+works?\b", r"\byears?\s+in\s+which\s+no\s+turn\s*-?\s*over\s+is\s+shown\s+(?:would|will|shall)\s+also\s+be\s+considered\s+for\s+working\s+out\s+the\s+average", PCT_OF_BASE_RE.pattern,
@@ -123,18 +130,19 @@ _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for 
     "solvency": (r"\bfrom\s+any\b|\bany\s+(?=(?:nationali|schedul|commerc|bank))", r"\b(?:nationali[sz]ed|scheduled|commercial)\b(?=[\s/,]*(?:or\b|and\b|/|,|nationali|schedul|commerc|bank|\s)*)",
                  PCT_OF_BASE_RE.pattern),
     "working_capital": (_AUDIT_DAY, _LAST_AUDIT, r"\b(?:nationali[sz]ed|scheduled|commercial)\s+banks?", PCT_OF_BASE_RE.pattern),
-    "profit": (_AUDIT_DAY, _LAST_AUDIT, r"\(?\s*\bprofit\s+after\s+tax\s+(?:should|shall|must)\s+be\s+positive\s*\)?", r"\bavailable\b", r"\(?\s*standalone\s+(?:financial\s+)?(?:statements?|accounts?|balance\s+sheets?)\s*\)?", r"\bnot\s+(?:have\s+)?(?:incurred|incur)\s+(?:any\s+)?(?:loss\w*)?", r"\bconsecutive\b", r"\bin\s+(?:not\s+)?more\s+than\s+(?:one|two|three|\d)\s*(?:\(\s*\w+\s*\)\s*)?years?"),
+    "profit": (r"\b(?:ending|ended)\s+(?:on\s+|with\s+)?(?:the\s+)?(?:financial\s+year|fy)\b(?!\s*\d)", _AUDIT_DAY, _LAST_AUDIT, r"\(?\s*\bprofit\s+after\s+tax\s+(?:should|shall|must)\s+be\s+positive\s*\)?", r"\bavailable\b", r"\(?\s*standalone\s+(?:financial\s+)?(?:statements?|accounts?|balance\s+sheets?)\s*\)?", r"\bnot\s+(?:have\s+)?(?:incurred|incur)\s+(?:any\s+)?(?:loss\w*)?", r"\bconsecutive\b", r"\bin\s+(?:not\s+)?more\s+than\s+(?:one|two|three|\d)\s*(?:\(\s*\w+\s*\)\s*)?years?"),
     "bid_capacity": (r"\bat\s+(?:the\s+)?current\s+price\s+level", r"\bmore\s+than\s+(?=(?:the\s+)?(?:total\s+)?(?:bid|estimated|tender|amount|value))", r"\bin\s+any\s+one\s+(?:financial\s+)?year\b",
                      r"\bduring\s+(?:the\s+)?(?:next\s+)?n\s+years?|\bduring\s+(?:the\s+)?(?:completion\s+)?period\s+of\s+completion\b|\bfor\s+(?:which\s+)?(?:the\s+)?(?:bids?|tenders?)\s+(?:is|are|has\s+been)?\s*invited",
                      r"\bas\s+well\s+as\b", r"\bonly\s+if\b", r"\bnext\b(?=[^.;]{0,20}\byears?)"),
-    "similar_work": (r"\bnon\s*-?\s*(?:cpwd\s+)?(?:registered|enlisted)\s+(?:contractors?|bidders?|firms?)\b", r"\b(?:any\s+(?:one\s+)?|either\s+(?:one\s+)?|one\s+)of\s+the\s+(?:following|above|below)(?:\s+(?:criteria|conditions|options))?|\beither\b", r"\bcompleted\s+or\s+substantially\s+completed\b",
+    "similar_work": (r"\b(?:one|a)\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)", r"\bnon\s*-?\s*(?:cpwd\s+)?(?:registered|enlisted)\s+(?:contractors?|bidders?|firms?)\b", r"\b(?:any\s+(?:one\s+)?|either\s+(?:one\s+)?|one\s+)of\s+the\s+(?:following|above|below)(?:\s+(?:criteria|conditions|options))?|\beither\b", r"\bcompleted\s+or\s+substantially\s+completed\b",
                      r"\beach\b(?=\s*(?:\(|of\b|cost|valu|work|contract|i\.?\s*e|not\b|at\s*least|having|worth|with\b|amount|minimum|equal|\x01|≥|>|rs|₹|inr|,|;|\.|or\b|$|\d|in\s+(?:the\s+)?last|during|completed))",
                      r"\b(?:from|by)\s+(?:the\s+)?(?:client|employer|owner)s?\b", r"\b(?:ongoing|on\s*-?\s*going|incomplete|running)\s+works?\s+(?:shall|will|are|is)\s+not\s+(?:be\s+)?(?:considered|counted|accepted|eligible)", _PCT,
                      r"\b(?:in|under|through|by|against)\s+(?:a\s+|one\s+)?single\s+(?:contract|work\s*order|order|agreement)\b", r"\bas\s+(?:a\s+)?(?:prime|main|sole)\s+contractor\b",
                      r"\b(?:the\s+)?(?:(?:work|completion|experience|performance)\s+)*certificates?\s+(?:to\s+be\s+|shall\s+be\s+|should\s+be\s+|must\s+be\s+|duly\s+)*(?:signed|issued|certified|countersigned)\s+by\s+"
                      r"(?:an?\s+|the\s+)?(?:officer|authority)?\s*(?:not\s+below|of|in)?\s*(?:the\s+)?(?:rank\s+of\s+)?(?:an?\s+|the\s+)?(?:executive\s+engineer|competent\s+authority|engineer\s*-?\s*in\s*-?\s*charge|client|employer)"
                      r"(?:\s+or\s+(?:equivalent|above|its\s+equivalent))?", r"\b(?:signed|issued)\s+by\s+(?:an?\s+)?officer\s+not\s+below\s+(?:the\s+)?(?:rank\s+of\s+)?executive\s+engineer"),
-    "certificate": (_BID_DAY, r"\bissued\s+by\s+(?:the\s+)?(?:income\s*-?\s*tax\s+(?:department|authorit\w+)|(?:competent|concerned|appropriate|respective)\s+(?:\w+\s+)?(?:authorit\w+|department)|(?:an?\s+)?(?:accredited|recogni[sz]ed)\s+(?:body|agency|certification\s+body))",
+    "certificate": (_BID_DAY, r"\bissued\s+by\s+(?:the\s+|any\s+)?(?:(?:central|state)\s*(?:government|govt)?\s*(?:/|or|and)\s*(?:the\s+)?){1,2}(?:(?:central|state|electricity|electrical|government|govt)\.?\s*)*(?:authority|authorities|government|govt|board|department)\b",
+                    r"\bin\s+the\s+name\s+of\s+(?:the\s+)?(?:bidder|tenderer|contractor|firm|agency|company|applicant)\b", r"\bissued\s+by\s+(?:the\s+)?(?:income\s*-?\s*tax\s+(?:department|authorit\w+)|(?:competent|concerned|appropriate|respective)\s+(?:\w+\s+)?(?:authorit\w+|department)|(?:an?\s+)?(?:accredited|recogni[sz]ed)\s+(?:body|agency|certification\s+body))",
                     r"\bfrom\s+(?:an?\s+)?(?:accredited|recogni[sz]ed)\s+(?:body|agency|certification\s+body)", r"\bemployees?['’]?s?\s+provident\s+fund(?:\s+organi[sz]ation)?", r"\bemployees?['’]?s?\s+state\s+insurance(?:\s+corporation)?", r"\bto\s+participate\b", r"\(\s*regulation\s+(?:and|&)\s+abolition\s*\)", r"\b(?:or|and)\s+(?:above|higher)(?:\s+(?:class|category|grade))?\b", r"\bif\s+(?:applicable|any)\b|\bwherever\s+applicable\b", r"\bact,?\s*(?:19|20)\d\d\b",
                     r"\bor\s+(?:its\s+)?equivalent\b", r"\b(?:any\s+)?(?:(?:central|state)\s*(?:/|or|and)?\s*){0,2}(?:government|govt)\s+(?:departments?|organi[sz]ations?|bod(?:y|ies))",
                     r"\bany\s+(?=state\s)|\bstate\b(?=\s+(?:pwd|public|government|govt))"),
@@ -207,6 +215,9 @@ def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pat
     known = _COMMON.union(*(_VOCAB.get(k, frozenset()) for k in kinds)) | {w.lower() for w in words}
     known |= {m.lower() for m in re.findall(r"\(\s*([A-Z]{2,8})\s*\)", t)} & {"maat", "aat", "atc", "nit", "udin", "psu", "psus", "ecpt", "ecv", "pac", "fy", "bds", "ca", "epc"}
     known = known | {singular(w) for w in known}
+    for rx in _DAYS:        # read whole, before the period rules take a part of them
+        for m in rx.finditer(t):
+            _cut(shown, m.start(), m.end())
     for item in read:
         if not item:
             continue

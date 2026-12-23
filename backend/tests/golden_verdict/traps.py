@@ -69,7 +69,6 @@ TRAPS = [
     *_open("solvency", "Solvency certificate", "financial", SOLV, [
         "Solvency certificate of Rs. 4 crore issued by State Bank of India only.",
         "Solvency certificate of Rs. 4 crore issued by the District Collector.",
-        "Solvency certificate of Rs. 4 crore issued after publication of this notice.",
         "Solvency certificate of Rs. 4 crore specifically mentioning this tender.",
         "Solvency certificate of Rs. 4 crore from a bank branch in Lucknow.",
         "Solvency certificate of Rs. 4 crore valid till completion of the work.",
