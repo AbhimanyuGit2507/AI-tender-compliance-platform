@@ -134,7 +134,7 @@ UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_at = now(), 
 WHERE id = (
     SELECT id FROM jobs
     WHERE status = 'queued' AND run_after <= now() {extra}
-    ORDER BY CASE WHEN kind IN ('daily_digest', 'daily_reminders', 'ledger_reconcile', 'guest_cleanup', 'weekly_summary') THEN 1 ELSE 0 END,
+    ORDER BY CASE WHEN kind IN ('daily_digest', 'daily_reminders', 'ledger_reconcile', 'guest_cleanup', 'verdict_refresh', 'weekly_summary') THEN 1 ELSE 0 END,
              run_after, created_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -443,4 +443,12 @@ async def _run_weekly_summary(payload: dict[str, Any], ctx: JobContext) -> None:
 
 
 register("guest_cleanup", _run_guest_cleanup)
+
+
+async def _run_verdict_refresh(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.eligibility import refresh_open_verdicts
+    await refresh_open_verdicts()
+
+
+register("verdict_refresh", _run_verdict_refresh)
 register("weekly_summary", _run_weekly_summary)

@@ -160,7 +160,7 @@ export function OverviewTab({ t }) {
             <dt>Published</dt><dd>{when(s.publish_date)}</dd>
             <dt>Pre-bid meeting</dt><dd>{when(s.pre_bid_meeting_date)}<FactCite c={cites.pre_bid_meeting} /></dd>
             <dt>Bid closes</dt><dd>{orUnclear(t.closingAt || s.closing_date_text, note('closing_at'), when)}<FactCite c={cites.closing_at} /><FactNote text={note('closing_at')} /></dd>
-            <dt>Bid opens</dt><dd>{when(s.bid_opening_date || s.opening_date)}</dd>
+            <dt>Bid opens</dt><dd>{when(s.bid_opening_date || s.opening_date)}<FactCite c={cites.bid_opening} /></dd>
           </dl>
         </section>
 

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+import structlog
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +27,8 @@ from app.services.clause_text import sentences
 from app.services.company_profile import CompanyProfile
 from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage
 from app.services.scheduler import today_ist
+
+logger = structlog.get_logger(__name__)
 
 _TERM_RE = re.compile("|".join(rf"\b{re.escape(t.strip())}" for t in verdict.PASSAGE_TERMS), re.I)
 
@@ -130,6 +133,50 @@ async def rerun_if_unlocked(db: AsyncSession, tender_id: uuid.UUID, tenant_id: u
         return None
     a, _ = await store(db, await load(db, tender_id, tenant_id))
     return a
+
+
+async def refresh_if_stale(db: AsyncSession, tender_id: uuid.UUID, tenant_id: uuid.UUID, *, always: bool = False) -> bool:
+    """
+    Save the verdict again, free, when the papers, the tender or our rules changed since it was saved. The tender list, the
+    page header, Ask and the bid file read the saved one. Only for a paid check of a bid still being prepared: after that the
+    saved verdict is the record of what we said. `always`: also when only the calendar moved (a certificate has expired).
+    """
+    from app.services import credits as credits_svc
+    from app.services.desk import OPEN_STAGES
+
+    tender = (await db.execute(select(Tender).where(
+        Tender.id == tender_id, Tender.tenant_id == tenant_id, Tender.bid_stage.in_(OPEN_STAGES),
+        Tender.summary_jsonb["eligibility_verdict"].astext.is_not(None),
+    ).with_for_update(skip_locked=True).execution_options(populate_existing=True))).scalar_one_or_none()
+    if tender is None or "eligibility" not in (await credits_svc.unlocked_stages(db, tenant_id, [tender_id])).get(tender_id, []):
+        return False
+    data = await load(db, tender_id, tenant_id)
+    if not always and (tender.summary_jsonb or {}).get("eligibility_fingerprint") == data.fingerprint():
+        return False
+    await store(db, data)
+    return True
+
+
+async def refresh_open_verdicts() -> int:
+    """Nightly: every paid check of an open tender, each in its own transaction. Returns how many were saved."""
+    from app.core.database import db_session
+    from app.core.deadlines import still_open
+    from app.services.desk import OPEN_STAGES
+
+    async with db_session() as db:
+        rows = (await db.execute(select(Tender.id, Tender.tenant_id).where(
+            Tender.bid_stage.in_(OPEN_STAGES), or_(Tender.closing_at.is_(None), still_open(Tender.closing_at)),
+            Tender.summary_jsonb["eligibility_verdict"].astext.is_not(None)))).all()
+    saved = 0
+    for tender_id, tenant_id in rows:
+        try:
+            async with db_session() as db:
+                saved += await refresh_if_stale(db, tender_id, tenant_id, always=True)
+                await db.commit()
+        except Exception as exc:  # one odd tender must not keep the others from being refreshed
+            logger.warning("verdict_refresh_failed", tender_id=str(tender_id), error=str(exc)[:200])
+    logger.info("verdicts_refreshed", saved=saved, looked_at=len(rows))
+    return saved
 
 
 def view(data: Loaded, a: verdict.Assessment, today: date | None = None) -> dict[str, Any]:

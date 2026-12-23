@@ -352,7 +352,7 @@ async def test_scheduler_enqueues_each_day_once():
     try:
         assert await scheduler.tick(day.replace(hour=2)) == []
         # 02:30 IST: nightly ledger reconciliation, and removal of unused guest sessions
-        assert await scheduler.tick(day.replace(hour=7)) == ["ledger-reconcile:2099-01-01", "guest-cleanup:2099-01-01"]
+        assert await scheduler.tick(day.replace(hour=7)) == ["ledger-reconcile:2099-01-01", "guest-cleanup:2099-01-01", "verdict-refresh:2099-01-01"]
         assert await scheduler.tick(day.replace(hour=7, minute=45)) == ["digest:2099-01-01"]
         assert await scheduler.tick(day.replace(hour=8, minute=30)) == ["reminders:2099-01-01"]
         assert await scheduler.tick(day.replace(hour=9)) == ["lifecycle:2099-01-01"]

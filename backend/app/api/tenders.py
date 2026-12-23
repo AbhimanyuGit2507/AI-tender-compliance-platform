@@ -27,6 +27,7 @@ from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import BidPackFile, ComplianceResult, GeneratedDocument, KnowledgeChunk, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
+from app.services import eligibility
 from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
 from app.services.storage import get_storage_backend, make_storage_key
@@ -409,6 +410,14 @@ async def get_tender(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Get full tender details including requirements, generated documents, and compliance results."""
+    tender = await _owned_tender(db, tender_id, user)
+    try:  # the stamp in the header must agree with the Eligibility tab
+        async with db.begin_nested():
+            refreshed = await eligibility.refresh_if_stale(db, tender_id, user.tenant_id)
+        if refreshed:
+            await db.commit()
+    except Exception as exc:  # the page still opens, with the saved verdict
+        logger.warning("verdict_refresh_failed", tender_id=str(tender_id), error=str(exc)[:200])
     tender = await _owned_tender(db, tender_id, user)
 
     # Fetch documents with page count from parsed_artifacts
