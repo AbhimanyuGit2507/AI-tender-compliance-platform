@@ -236,6 +236,7 @@ export function AdminModals({
                   <div style={{ color: 'var(--text-tertiary)', marginBottom: 2 }}>Credit Balance</div>
                   <div style={{ fontWeight: 700, color: '#10b981', fontFamily: 'var(--font-mono)' }}>
                     {selectedTenantDossier.tenant?.credit_balance} credits
+                    {selectedTenantDossier.tenant?.credits_owed > 0 && ` (owes ${selectedTenantDossier.tenant.credits_owed})`}
                   </div>
                 </div>
                 <div>

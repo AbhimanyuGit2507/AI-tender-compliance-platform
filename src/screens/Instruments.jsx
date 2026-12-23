@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Landmark, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
+import { Plus, Landmark, MoreHorizontal, Pencil, Trash2, History } from 'lucide-react';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Menu, MenuItem, SkeletonList, useToast } from '../ui';
 import { INSTRUMENT_MODES, kindLabel, statusOf, useDeleteInstrument, useInstrumentSummary, useInstruments, useUpdateInstrument } from '../data/phase2';
 import { closingInfo, formatDate, formatINRShort } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import { InstrumentDialog } from './instruments/InstrumentDialog';
+import { HistorySheet, Recovery } from './instruments/Recovery';
+import { canEdit, canManage } from '../data/platform';
+import { useAuth } from '../context/AuthContext';
 import './screens.css';
 
 const FILTERS = [
@@ -20,9 +23,13 @@ export default function Instruments() {
   useTitle('EMD and guarantees');
   const [filter, setFilter] = useState('');
   const [dialog, setDialog] = useState(null); // {} for new, record for edit
+  const [historyId, setHistoryId] = useState(null);
+  const { user } = useAuth();
+  const editable = canEdit(user);
   const list = useInstruments();
   const summary = useInstrumentSummary();
 
+  const opened = (list.data || []).find((r) => r.id === historyId);
   const rows = (list.data || []).filter((r) => (filter === 'closed' ? CLOSED.includes(r.status) : !filter || r.status === filter));
 
   return (
@@ -31,7 +38,7 @@ export default function Instruments() {
         <div>
           <p>Money you have deposited with departments, and when it should come back.</p>
         </div>
-        <Button variant="primary" icon={Plus} onClick={() => setDialog({})}>Add record</Button>
+        {editable && <Button variant="primary" icon={Plus} onClick={() => setDialog({})}>Add record</Button>}
       </div>
 
       {list.isLoading ? (
@@ -42,7 +49,7 @@ export default function Instruments() {
         <EmptyState
           icon={Landmark}
           title="No EMD or guarantees recorded"
-          actions={<Button variant="primary" icon={Plus} onClick={() => setDialog({})}>Add your first record</Button>}
+          actions={editable && <Button variant="primary" icon={Plus} onClick={() => setDialog({})}>Add your first record</Button>}
         >
           Record each EMD and bank guarantee you give. You will see how much money is locked with departments, get a reminder before a guarantee expires, and know when to ask for a refund. When you mark a tender lost or dropped, its EMD moves to “Refund due” by itself.
         </EmptyState>
@@ -55,6 +62,8 @@ export default function Instruments() {
               <div><dt>Expiring in 30 days</dt><dd>{summary.data.expiring_30d?.length || 0}</dd></div>
             </dl>
           )}
+
+          <Recovery stuck={summary.data?.stuck} canEdit={editable} onOpen={setHistoryId} />
 
           <div className="filters" role="group" aria-label="Show">
             {FILTERS.map(([id, label]) => (
@@ -77,19 +86,20 @@ export default function Instruments() {
               </thead>
               <tbody>
                 {rows.length === 0 && <tr><td colSpan={7} className="muted">Nothing in this group.</td></tr>}
-                {rows.map((r) => <Row key={r.id} r={r} onEdit={() => setDialog(r)} />)}
+                {rows.map((r) => <Row key={r.id} r={r} editable={editable} canDelete={canManage(user)} onEdit={() => setDialog(r)} onHistory={() => setHistoryId(r.id)} />)}
               </tbody>
             </table>
           </div>
         </div>
       )}
 
+      {opened && <HistorySheet record={opened} canEdit={editable} onClose={() => setHistoryId(null)} />}
       {dialog && <InstrumentDialog open initial={dialog.id ? dialog : null} onClose={() => setDialog(null)} />}
     </div>
   );
 }
 
-function Row({ r, onEdit }) {
+function Row({ r, editable, canDelete, onEdit, onHistory }) {
   const update = useUpdateInstrument();
   const del = useDeleteInstrument();
   const { toast } = useToast();
@@ -115,17 +125,19 @@ function Row({ r, onEdit }) {
         ) : <span className="faint">—</span>}
       </td>
       <td>
-        {r.status === 'refund_due' ? (
+        {r.status === 'refund_due' && editable ? (
           <Button size="sm" loading={update.isPending}
             onClick={() => update.mutate({ id: r.id, patch: { status: 'refunded' } }, { onSuccess: () => toast('Marked refunded'), onError: (e) => toast(e.message, 'error') })}>
             Mark refunded
           </Button>
         ) : <Badge tone={st.tone}>{st.label}</Badge>}
+        {r.status === 'refund_due' && r.refund_due_on && <div className="xsmall muted">Due back by {formatDate(r.refund_due_on)}</div>}
       </td>
       <td className="num">
         <Menu label="Record actions" trigger={(p) => <button type="button" className="icon-btn" aria-label="Record actions" {...p}><MoreHorizontal aria-hidden="true" /></button>}>
-          <MenuItem icon={Pencil} onClick={onEdit}>Edit</MenuItem>
-          <MenuItem icon={Trash2} danger onClick={() => setConfirm(true)}>Delete</MenuItem>
+          <MenuItem icon={History} onClick={onHistory}>Letters and history</MenuItem>
+          {editable && <MenuItem icon={Pencil} onClick={onEdit}>Edit</MenuItem>}
+          {canDelete && <MenuItem icon={Trash2} danger onClick={() => setConfirm(true)}>Delete</MenuItem>}
         </Menu>
         <Dialog
           open={confirm}

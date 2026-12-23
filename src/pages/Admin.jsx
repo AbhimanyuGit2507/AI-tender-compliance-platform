@@ -27,6 +27,7 @@ import { AdminBlogsTab } from '../components/admin/AdminBlogsTab';
 import { AdminOpsTab } from '../components/admin/AdminOpsTab';
 import { AdminCostAnalyticsTab } from '../components/admin/AdminCostAnalyticsTab';
 import { AdminCommsTab } from '../components/admin/AdminCommsTab';
+import { VerdictAccuracy } from '../components/admin/VerdictAccuracy';
 import { AdminModals } from '../components/admin/AdminModals';
 
 const ADMIN_EMAILS = ['biddingplatformai@gmail.com'];
@@ -360,6 +361,7 @@ export function Admin() {
     { id: 'plans', label: 'Plans & Pricing', icon: CreditCard },
     { id: 'blogs', label: 'Blog Posts', icon: BookOpen, badge: metrics?.blog_published ? `${metrics.blog_published}` : null },
     { id: 'ops', label: 'Ops & Health', icon: Activity, badge: metrics?.failed_jobs > 0 ? `${metrics.failed_jobs}!` : null, alert: metrics?.failed_jobs > 0 },
+    { id: 'accuracy', label: 'Verdict accuracy', icon: CheckCircle2 },
     { id: 'comms', label: 'Comms & WhatsApp', icon: MessageSquare },
     { id: 'logs', label: 'Logs & Email', icon: Terminal },
   ];
@@ -574,6 +576,7 @@ export function Admin() {
       {activeTab === 'costs' && <AdminCostAnalyticsTab refreshToken={opsRefreshToken} />}
 
       {/* ── TAB 5c: CAMPAIGNS, BROADCAST & WHATSAPP CENTER ─────────────── */}
+      {activeTab === 'accuracy' && <VerdictAccuracy />}
       {activeTab === 'comms' && <AdminCommsTab showToast={showToast} refreshToken={opsRefreshToken} />}
 
       {/* ── TAB 6: AUDIT TRAIL & EMAIL LOGS ─────────────────────────────── */}

@@ -47,7 +47,7 @@ export function SaveSearchDialog({ filters, onClose }) {
       { name: name.trim() || describe(filters), filters: pick(filters), email_digest: email },
       {
         onSuccess: () => { toast('Search saved'); onClose(); },
-        onError: (e) => setError(e.code === 'limit_reached' ? 'You can save up to 10 searches. Delete one first.' : e.message),
+        onError: (e) => setError(e.message),
       },
     );
   return (

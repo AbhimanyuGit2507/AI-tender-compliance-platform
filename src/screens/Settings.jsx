@@ -8,11 +8,16 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useTitle } from '../lib/useTitle';
 import api from '../services/api';
+import { Team } from './settings/Team';
 
 const PREF_LABEL = {
   tender_alerts_opt_in: {
     label: 'Tender alerts and deadline reminders',
     hint: 'New matching tenders and reminders before your tenders close.',
+  },
+  weekly_summary_opt_in: {
+    label: 'Weekly summary',
+    hint: 'Every Monday: tenders closing soon, EMD not back and papers expiring. For owners and admins.',
   },
   newsletter_opt_in: {
     label: 'Newsletter',
@@ -157,6 +162,9 @@ function ChannelAndLanguagePrefs() {
   const [optIn, setOptIn] = useState(false);
   const [lang, setLang] = useState('en');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [available, setAvailable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const { toast } = useToast();
@@ -169,11 +177,13 @@ function ChannelAndLanguagePrefs() {
         setPhone(d?.whatsapp_phone || '');
         setOptIn(Boolean(d?.whatsapp_opt_in));
         setLang(d?.preferred_language || 'en');
+        setAvailable(Boolean(d?.whatsapp_available));
+        setLoadError(null);
       })
-      .catch(() => { /* optional section; user can retry on save */ })
+      .catch((err) => { if (active) setLoadError(err); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [attempt]);
 
   const onSave = async (e) => {
     e.preventDefault();
@@ -188,7 +198,7 @@ function ChannelAndLanguagePrefs() {
       setPhone(res.whatsapp_phone || '');
       setOptIn(Boolean(res.whatsapp_opt_in));
       setLang(res.preferred_language || 'en');
-      toast('Saved WhatsApp & language preferences');
+      toast('Saved');
     } catch (err) {
       setError(err?.message || 'Could not save preferences.');
     } finally {
@@ -198,13 +208,18 @@ function ChannelAndLanguagePrefs() {
 
   return (
     <section className="panel" aria-labelledby="st-whatsapp">
-      <div className="panel-head"><h2 id="st-whatsapp">WhatsApp Alerts &amp; Language</h2></div>
+      <div className="panel-head"><h2 id="st-whatsapp">WhatsApp and language</h2></div>
       <form className="panel-body stack" onSubmit={onSave} noValidate>
         {loading ? (
           <SkeletonList rows={2} h={38} />
+        ) : loadError ? (
+          <ErrorState title="These settings didn’t load." error={loadError} onRetry={() => { setLoading(true); setAttempt((n) => n + 1); }} />
         ) : (
           <>
-            <Field label="WhatsApp number" hint="Use Indian mobile or E.164 format (e.g. +919876543210). Reply STOP anytime to opt out.">
+            {!available && (
+              <Notice>WhatsApp messages are not switched on yet. You can save your number and choice now; until then reminders come by email and in the app.</Notice>
+            )}
+            <Field label="WhatsApp number" hint="With country code, for example +919876543210. Reply STOP at any time to stop.">
               {(p) => (
                 <input
                   className="input"
@@ -220,15 +235,15 @@ function ChannelAndLanguagePrefs() {
               <input type="checkbox" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} />
               <span className="stack-sm">
                 <span className="strong">Send tender alerts on WhatsApp</span>
-                <span className="xsmall faint">Tender ready, deadline reminders, corrigenda, bid package ready, and low-credit alerts.</span>
+                <span className="xsmall faint">Deadline reminders, corrigenda, papers and guarantees about to expire, tender and bid file ready, low credits.</span>
               </span>
             </label>
-            <Field label="Preferred AI &amp; alert language" hint="Default language for tender summaries, Tender AI Q&amp;A, and WhatsApp alerts.">
+            <Field label="Language" hint="Used for tender summaries, answers to your questions and WhatsApp messages.">
               {(p) => (
                 <select className="input" value={lang} onChange={(e) => setLang(e.target.value)} {...p}>
                   <option value="en">English</option>
                   <option value="hi">Hindi (हिन्दी)</option>
-                  <option value="hinglish">Hinglish (Simple Mix)</option>
+                  <option value="hinglish">Hinglish</option>
                 </select>
               )}
             </Field>
@@ -276,6 +291,7 @@ export default function Settings() {
       </div>
       <div className="stack">
         <Profile key={user?.display_name || ''} user={user} refreshUser={refreshUser} />
+        <Team company={user?.company_name} />
         <EmailPrefs />
         <ChannelAndLanguagePrefs />
         <Appearance />

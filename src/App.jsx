@@ -28,6 +28,8 @@ const Company = lazy(() => import('./screens/Company'));
 const Billing = lazy(() => import('./screens/Billing'));
 const Instruments = lazy(() => import('./screens/Instruments'));
 const MarketIntel = lazy(() => import('./screens/MarketIntel'));
+const Desk = lazy(() => import('./screens/Desk'));
+const AcceptInvite = lazy(() => import('./screens/AcceptInvite'));
 const Settings = lazy(() => import('./screens/Settings'));
 const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
 
@@ -160,6 +162,8 @@ export default function App() {
                     <Route path="/company/:section" element={<Boundary><Company /></Boundary>} />
                     <Route path="/instruments" element={<Boundary><Instruments /></Boundary>} />
                     <Route path="/intel" element={<Boundary><MarketIntel /></Boundary>} />
+                    <Route path="/desk" element={<Boundary><Desk /></Boundary>} />
+                    <Route path="/invite" element={<Boundary><AcceptInvite /></Boundary>} />
                     <Route path="/billing" element={<Boundary><Billing /></Boundary>} />
                     <Route path="/settings" element={<Boundary><Settings /></Boundary>} />
                     <Route path="/admin/*" element={<Boundary><Admin /></Boundary>} />

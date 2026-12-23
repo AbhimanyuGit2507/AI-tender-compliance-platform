@@ -19,6 +19,7 @@ import { BidFileTab } from './BidFileTab';
 import { AskTab } from './AskTab';
 import { StageRail } from './StageRail';
 import { TeamStrip } from './TeamStrip';
+import { VerdictQuestion } from './VerdictQuestion';
 import './tender.css';
 
 const TABS = [
@@ -76,6 +77,7 @@ export default function TenderPage() {
         )}
         {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : (
           <>
+            {['won', 'lost'].includes(t.stage) && t.unlocked.includes('eligibility') && <VerdictQuestion tenderId={t.id} />}
             <active.C t={t} />
             <TeamStrip tenderId={t.id} />
           </>
