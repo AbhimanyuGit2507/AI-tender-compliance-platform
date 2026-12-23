@@ -23,7 +23,8 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import get_settings
-from app.models import CompanyDocument, Instrument, Notification, Tenant, Tender, User
+from app.models import CompanyDocument, Instrument, Notification, Tenant, Tender
+from app.services.memberships import people_by_company
 from app.services.scheduler import ist_date, today_ist
 
 logger = structlog.get_logger(__name__)
@@ -142,18 +143,15 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
         by_tenant: dict[uuid.UUID, list[Notification]] = defaultdict(list)
         for n in pending:
             by_tenant[n.tenant_id].append(n)
-        users = (await db.execute(
-            select(User).where(User.tenant_id.in_(list(by_tenant)), User.email.is_not(None),
-                               User.is_anonymous.is_(False))
-        )).scalars().all() if by_tenant else []
+        people = await people_by_company(db, by_tenant)
 
         base = get_settings().public_app_url.rstrip("/")
         email_svc = get_email_service()
         from app.services.whatsapp_service import notify_user_whatsapp
         emails = 0
         sent_tenants: set[uuid.UUID] = set()
-        for u in users:
-            email, tenant_id = u.email, u.tenant_id
+        for tenant_id, u in [(t, u) for t, users in people.items() for u in users]:
+            email = u.email
             items = [{"title": n.title, "body": n.body, "link": f"{base}{n.link}"} for n in by_tenant[tenant_id]]
             try:
                 res = await email_svc.send_reminders_digest(email, items, tenant_id=tenant_id)

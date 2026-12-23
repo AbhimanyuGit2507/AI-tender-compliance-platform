@@ -434,7 +434,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         <h1 style="font-size:20px;margin:0 0 12px;">Your credits are running low</h1>
         <p>{_e(company_name)} has <strong>{_e(current_credits)} credits</strong> left (below {_e(threshold)} credits).</p>
         <p>Reading a tender, checking eligibility and making a bid file each use credits.</p>
-        {self._button(self._url("/credits"), "Add credits")}
+        {self._button(self._url("/billing"), "Add credits")}
         """
         return await self._send_brevo_email(
             to_email=to_email,
@@ -691,6 +691,21 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         )
 
     # ── Saved-search daily digest ──
+
+    async def send_team_invite(
+        self, to_email: str, company_name: str, inviter: str, role: str, accept_url: str,
+        tenant_id: uuid.UUID | None = None,
+    ) -> dict[str, Any]:
+        may = {"admin": "buy credits, invite people and delete", "member": "work on tenders and spend credits",
+               "viewer": "view everything, without changing it"}[role]
+        inner = (f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">Join {_e(company_name)} on BidBharo</h1>'
+                 f"<p>{_e(inviter)} invited you to work on tenders for {_e(company_name)}. You will be able to {may}.</p>"
+                 f"{self._button(accept_url, 'Accept the invite', accent=True)}"
+                 f"<p>Sign in or sign up with {_e(to_email)}. The link works for 7 days. "
+                 "If you did not expect this, ignore this email.</p>")
+        return await self._send_brevo_email(
+            to_email=to_email, subject=f"Join {company_name} on BidBharo", template_type="team_invite",
+            html_content=self._base_email_shell(f"Join {company_name}", "Team invite", inner), tenant_id=tenant_id)
 
     async def send_tender_digest(
         self, to_email: str, sections: list[dict[str, Any]], tenant_id: uuid.UUID | None = None,

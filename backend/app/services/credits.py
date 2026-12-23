@@ -45,9 +45,9 @@ from app.models import (
     PaymentReversal,
     Tenant,
     TenantEntitlement,
-    TenantMembership,
 )
 from app.services.credit_lots import Lot, replay
+from app.services.memberships import role_in, works_in
 
 logger = structlog.get_logger(__name__)
 
@@ -172,9 +172,7 @@ def insufficient(stage: str, required: int, available: int) -> HTTPException:
 
 async def require_spender(db: AsyncSession, tenant_id, user_id) -> None:
     """403 for someone who may only view this company."""
-    role = (await db.execute(select(TenantMembership.role).where(
-        TenantMembership.tenant_id == tenant_id, TenantMembership.user_id == user_id))).scalar_one_or_none()
-    if role == "viewer":
+    if user_id is not None and await role_in(db, user_id, tenant_id) == "viewer":
         raise HTTPException(status_code=403, detail={
             "code": "role_forbidden", "message": "You can view this company but not spend its credits."})
 
@@ -293,7 +291,7 @@ async def _send_low_credit_warning_safe(tenant_id, balance: int, threshold: int)
             users = (
                 await db.execute(
                     select(User).where(
-                        User.tenant_id == tenant_id,
+                        works_in(tenant_id),
                         User.email.is_not(None),
                         User.is_anonymous.is_(False),
                     )
@@ -729,10 +727,7 @@ async def transfer(db: AsyncSession, user_id, from_id: uuid.UUID, to_id: uuid.UU
     """
     if from_id == to_id or amount <= 0:
         raise HTTPException(status_code=422, detail={"code": "invalid_transfer", "message": "Choose two different companies."})
-    owned = set((await db.execute(select(TenantMembership.tenant_id).where(
-        TenantMembership.user_id == user_id, TenantMembership.role == "owner",
-        TenantMembership.tenant_id.in_((from_id, to_id))))).scalars().all())
-    if owned != {from_id, to_id}:
+    if [await role_in(db, user_id, t) for t in (from_id, to_id)] != ["owner", "owner"]:
         raise HTTPException(status_code=403, detail={
             "code": "role_forbidden", "message": "You can move credits only between companies you own."})
     for tenant_id in sorted((from_id, to_id), key=str):  # one order, so two opposite transfers cannot deadlock

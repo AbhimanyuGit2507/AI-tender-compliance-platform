@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user
+from app.core.security import CurrentUser, get_current_user, get_manager
 from app.models import (
     CompanyFact,
     CreditLedgerEntry,
@@ -327,7 +327,7 @@ async def get_razorpay_gateway_config():
 @router.post("/razorpay/create-order", response_model=RazorpayOrderResponse)
 async def create_razorpay_order(
     body: RazorpayOrderRequest,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(get_manager),
     db: AsyncSession = Depends(get_db),
 ):
     """

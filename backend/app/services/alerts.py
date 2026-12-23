@@ -20,6 +20,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.models import SavedSearch, User
 from app.services import credits as credits_svc
+from app.services.memberships import role_in
 from app.services.scheduler import now_ist
 from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
 
@@ -148,34 +149,36 @@ async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> d
 
     async with _session() as db:
         rows = (await db.execute(
-            select(SavedSearch.id, SavedSearch.user_id)
+            select(SavedSearch.id, SavedSearch.user_id, SavedSearch.tenant_id)
             .join(User, User.id == SavedSearch.user_id)
             .where(SavedSearch.email_digest.is_(True), User.email.is_not(None), User.is_anonymous.is_(False),
                    User.tender_alerts_opt_in.is_(True),
                    SavedSearch.tenant_id.in_(credits_svc.customer_tenant_ids()))
             .order_by(SavedSearch.created_at)
         )).all()
-    by_user: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
-    for sid, uid in rows:
-        by_user[uid].append(sid)
+    by_user: dict[tuple[uuid.UUID, uuid.UUID], list[uuid.UUID]] = defaultdict(list)
+    for sid, uid, tid in rows:
+        by_user[(uid, tid)].append(sid)
 
     emails = 0
-    for user_id, search_ids in by_user.items():
+    for (user_id, tenant_id), search_ids in by_user.items():
         try:
-            emails += await _digest_for_user(feed, user_id, search_ids, _load_vault_profile, get_email_service())
+            emails += await _digest_for_user(feed, user_id, tenant_id, search_ids, _load_vault_profile, get_email_service())
         except Exception as exc:  # one user's failure must not stop the others
             logger.error("digest_user_failed", user_id=str(user_id), error=str(exc)[:300])
     logger.info("digest_done", users=len(by_user), emails=emails)
     return {"users": len(by_user), "emails": emails}
 
 
-async def _digest_for_user(feed, user_id, search_ids, load_profile, email_svc) -> int:
+async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, email_svc) -> int:
     from app.services.jobs import _session
     async with _session() as db:
         user = await db.get(User, user_id)
+        if await role_in(db, user_id, tenant_id) is None:  # left this company
+            return 0
         searches = (await db.execute(select(SavedSearch).where(SavedSearch.id.in_(search_ids))
                                      .order_by(SavedSearch.created_at))).scalars().all()
-        profile = await load_profile(db, user.tenant_id)
+        profile = await load_profile(db, tenant_id)
         ran: list[tuple[SavedSearch, list[dict[str, Any]]]] = []
         for s in searches:
             try:
@@ -186,7 +189,7 @@ async def _digest_for_user(feed, user_id, search_ids, load_profile, email_svc) -
         sent = 0
         if sections:
             try:
-                res = await email_svc.send_tender_digest(user.email, sections, tenant_id=user.tenant_id)
+                res = await email_svc.send_tender_digest(user.email, sections, tenant_id=tenant_id)
             except Exception as exc:
                 res = {"success": False, "error": str(exc)}
             if not res.get("success"):

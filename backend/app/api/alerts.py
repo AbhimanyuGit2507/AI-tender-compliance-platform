@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user
+from app.core.security import CurrentUser, get_current_user, role_forbidden
 from app.models import SavedSearch
 from app.services import alerts as alerts_svc
 from app.services import credits as credits_svc
@@ -115,6 +115,9 @@ async def update_saved_search(search_id: uuid.UUID, body: SavedSearchPatch, db: 
 @router.delete("/searches/{search_id}", status_code=204)
 async def delete_saved_search(search_id: uuid.UUID, db: AsyncSession = Depends(get_db),
                               user: CurrentUser = Depends(get_current_user)):
-    await db.delete(await _owned(db, search_id, user))
+    s = await _owned(db, search_id, user)
+    if s.user_id != user.user_id and user.role not in ("owner", "admin"):
+        raise role_forbidden("You can delete only the searches you saved.")
+    await db.delete(s)
     await db.commit()
     return Response(status_code=204)

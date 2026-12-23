@@ -34,12 +34,14 @@ from app.models import (
     GeneratedDocument,
     KnowledgeChunk,
     Tenant,
+    TenantMembership,
     Tender,
     TenderDocument,
     TenderRequirement,
     User,
 )
 from app.services import credits as credits_svc
+from app.services import memberships
 from app.services.audit_service import get_tenant_audit_logs, log_audit_event
 from app.services.email_service import generate_otp_code, get_email_service
 from app.core.rate_limiter import get_client_ip, rate_limiter
@@ -231,7 +233,8 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
 
     await db.flush()
 
-    token = create_access_token(user.id, tenant.id, user.role, token_version=user.token_version or 0)
+    db.add(TenantMembership(user_id=user.id, tenant_id=tenant.id, role="owner"))
+    token = create_access_token(user.id, tenant.id, "owner", token_version=user.token_version or 0)
     logger.info("user_registered", user_id=str(user.id), tenant=str(tenant.id))
 
     # Send Welcome Onboarding Email & Sync Brevo Opt-In
@@ -336,7 +339,8 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             },
         )
 
-    token = create_access_token(user.id, user.tenant_id, user.role, token_version=user.token_version or 0)
+    company_id, role = await memberships.session_company(db, user)
+    token = create_access_token(user.id, company_id, role, token_version=user.token_version or 0)
 
     await log_audit_event(
         action="auth.login",
@@ -366,7 +370,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     return TokenResponse(
         access_token=token,
         user_id=str(user.id),
-        tenant_id=str(user.tenant_id),
+        tenant_id=str(company_id),
         is_anonymous=False,
     )
 
@@ -443,6 +447,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
         db.add(user)
 
         await db.flush()
+        db.add(TenantMembership(user_id=user.id, tenant_id=tenant.id, role="owner"))
         if user.email_verified:
             await credits_svc.grant_signup_bonus(db, tenant.id)
 
@@ -465,7 +470,8 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
         except Exception as e:
             logger.warning("google_welcome_email_failed", error=str(e))
 
-    token = create_access_token(user.id, user.tenant_id, user.role, token_version=user.token_version or 0)
+    company_id, role = await memberships.session_company(db, user)
+    token = create_access_token(user.id, company_id, role, token_version=user.token_version or 0)
 
     await log_audit_event(
         action="auth.google_register" if is_new else "auth.google_login",
@@ -481,7 +487,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
     return TokenResponse(
         access_token=token,
         user_id=str(user.id),
-        tenant_id=str(user.tenant_id),
+        tenant_id=str(company_id),
         is_anonymous=False,
         is_new_user=is_new,
     )
@@ -576,6 +582,7 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
         db.add(user)
 
         await db.flush()
+        db.add(TenantMembership(user_id=user.id, tenant_id=tenant.id, role="owner"))
         await credits_svc.grant_signup_bonus(db, tenant.id)
 
         # Send welcome email via Brevo & Sync Opt-in
@@ -602,7 +609,8 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
         await credits_svc.grant_signup_bonus(db, user.tenant_id)
         await db.flush()
 
-    token = create_access_token(user.id, user.tenant_id, user.role, token_version=user.token_version or 0)
+    company_id, role = await memberships.session_company(db, user)
+    token = create_access_token(user.id, company_id, role, token_version=user.token_version or 0)
 
     await log_audit_event(
         action="auth.otp_register" if is_new else "auth.otp_login",
@@ -632,14 +640,18 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
     return TokenResponse(
         access_token=token,
         user_id=str(user.id),
-        tenant_id=str(user.tenant_id),
+        tenant_id=str(company_id),
         is_anonymous=False,
         is_new_user=is_new,
     )
 
 
 
-@router.post("/anonymous", response_model=TokenResponse)
+@router.post(
+    "/anonymous",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limiter(max_requests=10, window_seconds=3600, key_prefix="auth_anon"))],
+)
 async def create_anonymous_session(db: AsyncSession = Depends(get_db)):
     """
     Stage 0: Create a short-lived anonymous tenant + user for pre-signup uploads.
@@ -891,7 +903,7 @@ async def get_me(
         select(CompanyFact.raw_value).where(
             CompanyFact.tenant_id == user.tenant_id,
             CompanyFact.fact_key.in_(["gstin", "registration_gstin"]),
-        )
+        ).order_by(CompanyFact.created_at.desc()).limit(1)
     )
     gstin = gstin_res.scalar_one_or_none()
 
@@ -902,12 +914,14 @@ async def get_me(
         "display_name": u.display_name if u else None,
         "company_name": tenant.name if tenant else None,
         "gstin": gstin,
-        "role": user.role,
+        "role": u.role if u else "owner",  # platform role ("admin" opens /admin)
+        "workspace_role": user.role,
         "is_anonymous": user.is_anonymous,
         "onboarding_complete": u.onboarding_complete if u else False,
         "marketing_opt_in": u.marketing_opt_in if u else True,
         "tender_alerts_opt_in": u.tender_alerts_opt_in if u else True,
         "newsletter_opt_in": u.newsletter_opt_in if u else True,
+        "weekly_summary_opt_in": u.weekly_summary_opt_in if u else True,
         "credit_balance": tenant.credit_balance if tenant else 0,
         "plan_tier": tenant.plan_tier if tenant else "free",
     }
@@ -981,6 +995,6 @@ async def update_profile(
     if not u:
         raise HTTPException(status_code=404, detail="User not found")
     if "display_name" in body:
-        u.display_name = str(body["display_name"])[:255]
+        u.display_name = str(body["display_name"] or "").strip()[:255] or None
     await db.flush()
     return {"success": True, "display_name": u.display_name}

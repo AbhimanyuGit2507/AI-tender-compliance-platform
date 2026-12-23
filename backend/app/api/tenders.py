@@ -27,6 +27,7 @@ from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
+from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
 from app.services.storage import get_storage_backend, make_storage_key
 
@@ -35,7 +36,7 @@ router = APIRouter(prefix="/api/tenders", tags=["tenders"])
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls"}
 MAX_UPLOAD_SIZE_MB = 50
-BID_STAGES = ("new", "reviewing", "preparing", "submitted", "won", "lost", "dropped")
+BID_STAGES = ("new", "reviewing", "preparing", "submitted", "won", "lost", "dropped", "cancelled")
 STALE_PROCESSING_MINUTES = 15
 STALE_PROCESSING_MSG = "Processing was interrupted. Re-upload the document."
 
@@ -359,7 +360,7 @@ class TenderOutcome(BaseModel):
 
 
 class TenderPatchRequest(BaseModel):
-    bid_stage: Literal["new", "reviewing", "preparing", "submitted", "won", "lost", "dropped"] | None = None
+    bid_stage: Literal["new", "reviewing", "preparing", "submitted", "won", "lost", "dropped", "cancelled"] | None = None
     notes: str | None = Field(default=None, max_length=20000)
     title: str | None = Field(default=None, min_length=1, max_length=512)
     outcome: TenderOutcome | None = None
@@ -382,9 +383,9 @@ async def update_tender(
         tender.bid_stage_updated_at = now
         if body.bid_stage == "submitted" and tender.submitted_at is None:
             tender.submitted_at = now
-        if body.bid_stage in ("lost", "dropped"):
-            from app.api.instruments import mark_emds_refund_due
-            await mark_emds_refund_due(db, user.tenant_id, tender.id)
+        if body.bid_stage in OVER_FOR_US:
+            await db.flush()
+            await tender_over(db, user.tenant_id, tender.id, user.user_id)
     if "notes" in fields:
         tender.notes = body.notes
     if "title" in fields and body.title:

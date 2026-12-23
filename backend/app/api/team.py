@@ -10,8 +10,9 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user
+from app.core.security import CurrentUser, get_current_user, role_forbidden
 from app.models import Tender, TenderComment, User
+from app.services.memberships import MANAGERS, people_by_company, role_in
 
 router = APIRouter(prefix="/api/tenders", tags=["team"])
 
@@ -46,12 +47,7 @@ async def get_tender_team(
             .limit(100)
         )
     ).scalars().all()
-    members = (
-        await db.execute(
-            select(User.id, User.display_name, User.email)
-            .where(User.tenant_id == user.tenant_id, User.is_anonymous.is_(False))
-        )
-    ).all()
+    members = (await people_by_company(db, [user.tenant_id]))[user.tenant_id]
     return {
         "review_status": tender.review_status or "draft",
         "assigned_to_user_id": str(tender.assigned_to_user_id) if tender.assigned_to_user_id else None,
@@ -63,6 +59,7 @@ async def get_tender_team(
                 "clause_ref": c.clause_ref,
                 "body": c.body,
                 "created_at": c.created_at.isoformat() if c.created_at else None,
+                "can_delete": c.user_id == user.user_id or user.role in MANAGERS,
             }
             for c in comments
         ],
@@ -83,13 +80,9 @@ async def update_tender_review(
         raise HTTPException(status_code=404, detail="Tender not found")
 
     if body.assigned_to_user_id is not None:
-        assignee = (
-            await db.execute(
-                select(User.id).where(User.id == body.assigned_to_user_id, User.tenant_id == user.tenant_id)
-            )
-        ).scalar_one_or_none()
-        if assignee is None:
-            raise HTTPException(status_code=422, detail="Assignee must belong to your workspace")
+        if await role_in(db, body.assigned_to_user_id, user.tenant_id) is None:
+            raise HTTPException(status_code=422, detail={
+                "code": "not_a_member", "message": "Choose someone who works in this company."})
     tender.review_status = body.review_status
     tender.assigned_to_user_id = body.assigned_to_user_id
     await db.commit()
@@ -152,6 +145,8 @@ async def delete_tender_comment(
     ).scalar_one_or_none()
     if not c:
         raise HTTPException(status_code=404, detail="Comment not found")
+    if c.user_id != user.user_id and user.role not in MANAGERS:
+        raise role_forbidden("You can delete only your own notes.")
     await db.delete(c)
     await db.commit()
     return {"deleted": True}
