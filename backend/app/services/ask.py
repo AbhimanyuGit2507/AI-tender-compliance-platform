@@ -150,7 +150,7 @@ async def _requirement_sources(db: AsyncSession, tender: Tender, paid: bool) -> 
                 line += f" Company has: {res.company_value_display[:200]}."
             if res.rationale:
                 line += f" Why: {res.rationale[:300]}"
-        if r.page_number and r.exact_snippet:
+        if r.page_number and r.exact_snippet and r.citation_status in ("verified", "relocated"):
             sources.append(Source(f'{line} The tender says: "{r.exact_snippet[:400]}"', r.page_number, norm_ref(r.clause_ref),
                                   str(r.source_doc_id) if r.source_doc_id else None, quote=r.exact_snippet))
         else:
@@ -175,7 +175,7 @@ def build_messages(question: str, sources: list[Source], notes: list[str], histo
     if not about_eligibility:
         standing = ""
     elif paid:
-        standing = ("\n- COMPANY NOTES hold the result of the eligibility check this company paid for. Report those results as they are; "
+        standing = ("\n- NOTES hold the result of the eligibility check this company paid for. Report those results as they are; "
                     "do not work out a different verdict.")
     else:
         standing = ("\n- This company's papers have NOT been checked against this tender. Never say whether they are eligible or can bid. "
@@ -201,7 +201,7 @@ AFTER THE ANSWER write these two parts:
         blocks.append(f'<source id="{i}" {where}>\n{_safe(s.text)}\n</source>')
     body = "\n".join(blocks)
     if notes:
-        body += "\n<notes title=\"COMPANY NOTES\">\n" + "\n".join(_safe(n) for n in notes) + "\n</notes>"
+        body += "\n<notes>\n" + "\n".join(_safe(n) for n in notes) + "\n</notes>"
     past = "".join(f"{'Q' if h['role'] == 'user' else 'A'}: {_safe(h['text'][:500])}\n" for h in history[-HISTORY_TURNS:])
     if past:
         body += f"\n<conversation>\n{past}</conversation>"
@@ -263,6 +263,8 @@ class AnswerStream:
         opened = max(self.raw.rfind("[", self._pos, end), self.raw.rfind("【", self._pos, end))
         if opened >= 0 and not re.search(r"[\]】]", self.raw[opened:end]) and end - opened < 90:
             end = opened
+            while end > self._pos and self.raw[end - 1].isspace():
+                end -= 1  # the space belongs to the mark
         out = self.raw[self._pos:end]
         self._pos = end
         return _MARK.sub(self._renumber, out)
@@ -320,13 +322,11 @@ def _supporting_words(claim: str, source: str) -> str | None:
         return None
     best, best_score = None, 0.0
     lines = [ln.strip() for ln in re.split(r"\n|(?<=[a-z)\d]{2}[.;।])\s+(?=[A-Z(ऀ-ॿ])", source) if ln.strip()]
-    for i, line in enumerate(lines):
-        for candidate in (line, f"{line} {lines[i + 1]}" if i + 1 < len(lines) else line):
-            have = set(tokens(candidate))
-            share = len(want & have) / len(want)
-            score = share + (0.5 if figures and figures <= have else 0.0)
-            if score > best_score + 0.05 and len(normalize(candidate)) >= MIN_SNIPPET_CHARS:
-                best, best_score = candidate, score
+    for candidate in (*lines, *map(" ".join, zip(lines, lines[1:]))):  # one line if it is enough, else two
+        share = len(want & set(tokens(candidate))) / len(want)
+        score = share + (0.5 if figures and figures <= set(tokens(candidate)) else 0.0)
+        if score > best_score + 0.05 and len(normalize(candidate)) >= MIN_SNIPPET_CHARS:
+            best, best_score = candidate, score
     return best[:MAX_SNIPPET] if best and best_score >= 0.5 else None
 
 
@@ -440,11 +440,11 @@ async def answer_question(
     sources += await _fact_sources(db, tender)
     about_eligibility = bool(_ELIGIBILITY.search(f"{question} {rewritten}"))
     paid, notes = False, []
-    if about_eligibility:
+    if about_eligibility:  # never hint at a verdict that was not paid for: without the check, no company data at all
         paid = "eligibility" in (await credits_svc.unlocked_stages(db, tender.tenant_id, [tender.id])).get(tender.id, [])
         more, loose = await _requirement_sources(db, tender, paid)
-        sources += more
-        if paid:  # never hint at a verdict that was not paid for: without the check, no company data at all
+        sources, notes = sources + more, loose
+        if paid:
             verdict = (tender.summary_jsonb or {}).get("eligibility_verdict")
             notes = [*([f"Result of the eligibility check: {verdict}"] if verdict else []), *loose, *await _company_notes(db, tender)]
     if not sources:

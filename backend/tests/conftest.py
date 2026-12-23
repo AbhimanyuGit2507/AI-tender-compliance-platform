@@ -85,7 +85,13 @@ def fake_llm(monkeypatch):
         return LLMResponse(content=fake.content, model_id="fake", tier=tier, input_tokens=1, output_tokens=1,
                            latency_ms=1, cost_inr=0.0, provider="fake", finish_reason="stop")
 
+    async def stream(self, messages, **kw):
+        resp = await complete(self, None, messages, **kw)
+        yield resp.content
+        yield resp
+
     monkeypatch.setattr(LLMRouter, "complete", complete)
+    monkeypatch.setattr(LLMRouter, "stream", stream)
     return fake
 
 
