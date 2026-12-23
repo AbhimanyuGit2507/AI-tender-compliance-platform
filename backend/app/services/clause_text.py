@@ -65,11 +65,16 @@ def _sentences(text: str) -> list[str]:
     return out
 
 
+# "3/2/1 Similar Work", "1x80% / 2x50% / 3x40%": shorthand in the title we gave the clause, never the tender's own condition.
+_TITLE_SHORTHAND_RE = re.compile(r"\(?\b\d{1,2}(?:\s*[/x×]\s*\d{1,3}\s*%?)+(?![\d/])\)?\s*[,&/]?\s*")
+
+
 def req_text(req: Any) -> str:
     """Title and verbatim quote as one text; the title ends as its own sentence."""
     title, snip = squash(getattr(req, "title", "")), squash(getattr(req, "exact_snippet", ""))
     if not snip or snip == title:
         return title
+    title = squash(_TITLE_SHORTHAND_RE.sub("", title))
     return f"{title}; {snip}" if title else snip
 
 

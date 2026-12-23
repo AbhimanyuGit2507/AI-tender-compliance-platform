@@ -121,6 +121,11 @@ def test_demo_tender_clauses_decide():
     assert run(Case("iso", "E", [iso], [cert("ISO 9001:2015")], t)).rows[0].ev.status == "COMPLIANT"
     assert run(Case("short", "N", [ladder], [pipeline(28.5)], t)).rows[0].ev.status == "NON_COMPLIANT"
     assert run(Case("met", "E", [ladder], [pipeline(39)], t)).rows[0].ev.status == "COMPLIANT"
+    # The title is ours, often with shorthand in it: it must not make the tender's own words doubtful.
+    for title in ("3/2/1 Similar Work Experience", "Similar works (1x80% / 2x50% / 3x40%)", "Similar work 80/50/40%"):
+        named = req(title, "experience", ladder.exact_snippet)
+        assert run(Case("short", "N", [named], [pipeline(28.5)], t)).rows[0].ev.status == "NON_COMPLIANT", title
+        assert run(Case("met", "E", [named], [pipeline(39)], t)).rows[0].ev.status == "COMPLIANT", title
 
 
 # One more condition put into a clause that passes. The answer must not stay "yes".
