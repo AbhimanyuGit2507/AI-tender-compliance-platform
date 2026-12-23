@@ -143,7 +143,7 @@ _AUDIENCE = [(name, re.compile(rx, re.I)) for name, rx in (
     ("oem", r"\boems?\b|\bmanufacturer"), ("women", r"\bwom[ae]n\b|महिला"), ("lead", r"\blead\s*(?:member|partner)"), ("member", r"\b(?:other|each|any)\s*(?:member|partner)"))]
 _AT_LEAST = re.compile(r"\bat\s*-?least|\bminimum|\bnot\s*(?:be\s*)?(?:less|lower|below)|\bor\s*(?:more|above)|\bno\s*less|\bmore\s*than|\bexceed(?:s|ing)?\b|\babove\b|कम\s*से\s*कम|न्यूनतम|से\s*कम\s*(?:नहीं|न)|\bkam\s*se\s*kam|\bnot\s*fall\s*below", re.I)
 _AT_MOST = re.compile(r"\bat\s*-?most|\bmaximum|\bmax\b|\bnot\s*(?:be\s*)?(?:more|greater|exceed)|\bnot\s*exceed|\bno\s*more|\bup\s*-?to\b|\bwithin\b|के\s*(?:भीतर|अंदर)|\bke\s*andar\b|\bless\s*than|\bbelow\b|\bcapped|\blimit(?:ed)?\s*to|\bsubject\s*to\s*a\s*(?:max|limit)|\bceiling|अधिकतम|से\s*अधिक\s*(?:नहीं|न)|\bzyada\s*se\s*zyada|\badhiktam", re.I)
-_PER = re.compile(r"^\W{0,3}(?:of\s+[\w\s]{0,30}?)?(?:per|/|for\s*(?:each|every)|every|each|a|प्रति|prati|har)\s*(?:(?:complete|completed|calendar)\s*)?(day|week|month|year|annum|hour|kg|tonne|mt\b|quintal|cum|sqm|sqft|km|metre|meter|unit|nos?\b|item|bag|litre|din|hafte|mahine|saal|दिन|सप्ताह|माह|वर्ष|lot|member|bill)", re.I)
+_PER = re.compile(r"^\W{0,3}(?:of\s+[\w\s]{0,30}?)?(?:per\s+(?!day|week|month|year|hour)\w+\s+)?(?:per|/|for\s*(?:each|every)|every|each|a|प्रति|prati|har)\s*(?:(?:complete|completed|calendar)\s*)?(day|week|month|year|annum|hour|kg|tonne|mt\b|quintal|cum|sqm|sqft|km|metre|meter|unit|nos?\b|item|bag|litre|din|hafte|mahine|saal|दिन|सप्ताह|माह|वर्ष|lot|member|bill)", re.I)
 _PER_BEFORE = re.compile(r"(?:प्रति|prati|har|per)\s*(din|hafte|hafta|saptah|mahine|saal|दिन|सप्ताह|हफ्ते|माह|महीने|वर्ष|day|week|month|year|hour)[^\d,;.]{0,12}$", re.I)
 _PER_SAME = {"din": "day", "दिन": "day", "hafte": "week", "hafta": "week", "saptah": "week", "सप्ताह": "week", "हफ्ते": "week", "mahine": "month", "माह": "month",
              "महीने": "month", "saal": "year", "वर्ष": "year", "annum": "year"}
@@ -375,6 +375,8 @@ def _computed(fig: Figure, near: list[Figure], stated: list[Figure]) -> bool:
         for shown, rest in ((near, stated), (stated, near)):
             for p in (f for f in shown if f.kind == "percent"):
                 for b in (f.value for f in rest if f.kind == fig.kind):
+                    if fig.kind == "number" and fig.value > 1 and abs(fig.value - b * p.value / 100) < 1 and fig.value == int(fig.value):
+                        return True  # 40% of 62 workers is "about 25"
                     if any(equal(x) for x in (b * p.value / 100, b * (1 + p.value / 100), b * (1 - p.value / 100))):
                         return True
         both = [f.value for f in near if f.kind == fig.kind]
@@ -393,7 +395,8 @@ def _computed(fig: Figure, near: list[Figure], stated: list[Figure]) -> bool:
     return False
 
 
-def _stands(fig: Figure, text: str, figs: tuple[Figure, ...], stated: list[tuple[Unit, Figure]], whole: str) -> str:
+def _stands(fig: Figure, text: str, figs: tuple[Figure, ...], stated: list[tuple[Unit, Figure]], whole: str,
+            before: tuple[Figure, ...] = ()) -> str:
     """"yes": the source holds this figure in this unit; "calc": it follows from its figures; "unsure"; or "no"."""
     same = [(u, o) for u, o in stated if fig.same(o)]
     if not same and fig.kind == "money":
@@ -415,7 +418,7 @@ def _stands(fig: Figure, text: str, figs: tuple[Figure, ...], stated: list[tuple
             return "unsure"
     if fig.kind == "duration" and any(o.kind == "duration" and _hours(o) == _hours(fig) for _, o in stated):
         return "yes"
-    if _computed(fig, list(figs), [o for _, o in stated]):
+    if _computed(fig, [*figs, *before], [o for _, o in stated]):
         return "calc"
     if fig.kind == "number":
         if any(o.value == fig.value for _, o in stated if o.kind in ("duration", "percent")):
@@ -542,10 +545,12 @@ def _against_own_verdict(text: str, own: list[str]) -> bool:
     return (_turned(text[:m.end()]) or bool(re.search(r"\bnon\W*$", text[:m.start()], re.I))) != (result == "NOT_ELIGIBLE")
 
 
-def review(sentence: str, sources: list[tuple[str, str | None]], question: str = "", own: list[str] | None = None) -> Review:
+def review(sentence: str, sources: list[tuple[str, str | None]], question: str = "", own: list[str] | None = None,
+           before: str = "") -> Review:
     """
     One sentence against the (text, clause reference) pairs it cites. `own`: what is known about the asker's company; it
-    backs only words about the company ("you have ..."), never what the tender asks for.
+    backs only words about the company ("you have ..."), never what the tender asks for. `before`: the sentence before
+    it, whose figures a sum may use ("40% of 62 workers. That is about 25.").
     """
     text = plain(sentence).strip()
     if not re.search(r"\w", text):
@@ -558,7 +563,7 @@ def review(sentence: str, sources: list[tuple[str, str | None]], question: str =
     for fig in figs:
         if fig.kind == "number" and fig.start == 0 and re.match(r"\s*[.)]", text[fig.end:]):
             continue  # "1." of a list
-        if _stands(fig, text, figs, stated, whole) != "no":
+        if _stands(fig, text, figs, stated, whole, figures(plain(before))) != "no":
             continue
         if any(fig.same(o) for o in mine) and _HAVE.search(text[:fig.start]) and not _ASKED.search(re.split(r"\bbut\b|,", text[:fig.start])[-1]):
             continue
@@ -603,7 +608,7 @@ def objection(sentence: str, proof: str, sources: list[str] | None = None) -> st
     said, there = _found(_TURNS, text), _found(_TURNS, shown)
     denied = _denies(text, said), _denies(shown, there)
     for fig in figs:
-        if _stands(fig, text, figs, [(unit, o) for o in held], shown) == "no" and _stands(fig, text, figs, stated, whole) != "calc":
+        if _stands(fig, text, figs, [(unit, o) for o in held], shown) == "no" and _stands(fig, text, figs, stated, whole) == "yes":
             return "figure"  # the source holds it, but not in the words that are said to prove it
         same = [o for o in held if fig.same(o)]
         if len(same) == 1 and not any(denied) and {_bound(text, fig), _bound(shown, same[0])} == {"most", "least"}:

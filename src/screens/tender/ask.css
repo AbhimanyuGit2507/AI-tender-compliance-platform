@@ -47,6 +47,10 @@ button.cite-num:hover { background: var(--navy); color: var(--on-navy); }
 .source .cite-num { flex: none; margin-top: 2px; }
 .source-text { min-width: 0; display: flex; flex-direction: column; }
 .source-quote { color: var(--ink-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+/* An answer to compare: the tender's words are shown whole, right under it. */
+.compare { margin: var(--s-4) 0 0; padding-top: var(--s-3); border-top: 1px solid var(--rule); font-size: var(--t-sm); font-weight: 600; }
+.compare + .sources { margin-top: 0; padding-top: var(--s-2); border-top: 0; }
+.sources.in-full .source-quote { display: block; overflow: visible; }
 
 .ask-end { scroll-margin-bottom: 140px; }
 .answer-foot svg { width: 15px; height: 15px; }

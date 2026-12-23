@@ -10,7 +10,7 @@ import re
 
 from app.services import ask, claim_check, second_reader
 
-SETS = ("set_a",)
+SETS = ("set_a", "set_b")
 
 
 def load(name: str) -> tuple[dict, list[dict]]:

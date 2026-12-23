@@ -210,7 +210,6 @@ W("jj boq3", "What is the reservoir capacity?", "The elevated service reservoir 
 # Trim to 80/80 before the first run: three awkwardly worded cases by name, the rest by fixed seed.
 import random as _r
 def _trim():
-    awkward = {"Kya": 0}
     named = [c["id"] for c in CASES if "shaam nahi" in c["a"] or "opening of the financial bid" in c["a"] or c["q"] == "Is turnover a maximum?"]
     rng = _r.Random(42)
     for ok in (True, False):

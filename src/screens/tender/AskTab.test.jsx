@@ -62,6 +62,16 @@ describe('AskTab', () => {
     expect(screen.queryByText(/Page null/)).toBeNull();
   });
 
+  it.each([['MEDIUM', /^Compare with the tender’s words/], ['LOW', /^We left out a part/], ['HIGH', null], [undefined, null]])(
+    'an answer that is %s asks the reader to compare only when it is not certain', async (confidence, line) => {
+      saved = [{ id: 'a', role: 'user', text: 'EMD?' }, { id: 'b', role: 'assistant', text: 'Rs 5 lakh [1].', answered: true, confidence, citations: [CITE] }];
+      mount();
+      expect(await screen.findByText(CITE.snippet)).toBeInTheDocument();
+      if (line) expect(screen.getByText(line)).toBeInTheDocument();
+      else expect(screen.queryByText(/tender’s words/)).toBeNull();
+    },
+  );
+
   it('says when the tender has no answer and that it was not charged', async () => {
     saved = [
       { id: 'a', role: 'user', text: 'Is there a canteen?' },

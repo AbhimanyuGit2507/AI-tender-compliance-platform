@@ -449,7 +449,7 @@ def _checked_lines(body: str, sources: list[Source], notes: list[str], question:
             numbers = _marks(sentence, sources) or _marks(line, sources) or cited_anywhere
             texts = [(sources[n - 1].text, sources[n - 1].clause_ref) for n in numbers]
             own = [*filter(None, (sources[n - 1].own for n in numbers)), *notes]
-            got = claim_check.review(said, texts, question, own)
+            got = claim_check.review(said, texts, question, own, stay[-1].said if stay else "")
             if got.level == "no":
                 dropped += 1
                 continue

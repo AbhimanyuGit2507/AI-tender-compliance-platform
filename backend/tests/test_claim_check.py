@@ -89,6 +89,8 @@ def test_a_figure_the_source_does_not_hold_is_cut_even_when_the_number_stands_in
     ("Defect liability period: 03 (Three calendar) Months", "The defect liability period is 3 months", "close"),
     ("A penalty of Rs. 500 per day per unit shall be charged", "The penalty is Rs. 500 per hour", "no"),
     ("Department's rate: Rs. 92.35 per kg", "The rate is Rs. 92.35 per tonne", "no"),
+    ("Rs. 1,000 per worker per day shall be deducted", "Rs. 1,000 per worker per month is deducted", "no"),
+    ("Deploy 62 workers, of which 40% shall be women", "40% of 62 workers is about 25", "open"),
     ("Department's rate: Rs. 92.35", "The rate is Rs. 92.35 per kg", "open"),
     ("The plant must be within 60 km of the site", "The plant must be at least 60 km from the site", "open"),
     ("अनुरक्षण अवधि दो वर्ष होगी", "अनुरक्षण अवधि 2 वर्ष है", "close"),
