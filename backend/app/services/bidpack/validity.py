@@ -16,7 +16,7 @@ from app.services.money_parse import _SMALL, _hi, fold_digits
 
 _WORD = "|".join(sorted((re.escape(w) for w in _SMALL if len(w) > 1), key=len, reverse=True))
 _NUMBER = rf"(?:\d{{1,3}}|(?:one\s+)?hundred(?:\s+and)?(?:[\s-]+(?:{_WORD}))*|(?:{_WORD})(?:[\s-]+(?:{_WORD}))*(?:\s+hundred(?:\s+and)?(?:[\s-]+(?:{_WORD}))*)?)"
-_PERIOD = re.compile(rf"(?<![\w.,/])(?P<n>{_NUMBER})(?:\s*[/(\[]+\s*[\w\s-]{{1,40}}?[)\]]+)?\s*(?:calendar\s+|clear\s+|consecutive\s+)?(?P<u>days?|weeks?|months?|years?|दिनो?ं?|दिवस|माह|महीने|वर्ष)(?![\w])", re.I)
+_PERIOD = re.compile(rf"(?<![\w.,/])(?P<n>{_NUMBER})(?:\s*[/(\[]+\s*[\w\s-]{{1,40}}?[)\]]+)?\s*[(\[]?\s*(?:calendar\s+|clear\s+|consecutive\s+)?(?P<u>days?|weeks?|months?|years?|दिनो?ं?|दिवस|माह|महीने|वर्ष)(?![\w])", re.I)
 _EMD = r"\bE\.?M\.?D\b\.?|earnest\s+money(?:\s+deposit)?|bid[\s-]*(?:security|guarantee|bond)|tender\s+(?:security|guarantee)|बयाना|धरोहर|अमानत"
 _OTHER = (r"performance\s+(?:\w+\s+)?(?:security|guarantee|bond)|\be?PBG\b|security\s+deposit|defects?\s+liability|warranty|guarantee\s+period|\bDLP\b|insurance|solvency|certificates?|licen[cs]es?|"
           r"digital\s+signature|\bDSC\b|agreement|contract\s+period|retention|registration|rate\s+contract|निष्पादन")
@@ -84,6 +84,28 @@ def _tied(text: str, a: int, b: int) -> bool:
     return len(span) - last.end() <= 110 and not _BREAK.search(span[max(0, last.start() - 45):])
 
 
+_SINCE = [(re.compile(p, re.I), says) for p, says in (
+    (r"(?:last\s+date|due\s+date|closing|deadline|end\s+date|final\s+date|अंतिम\s+(?:तिथि|दिनांक))", "the last date of submission of bids"),
+    (r"opening\s+of\s+(?:the\s+)?(?:price|financial|commercial)|(?:price|financial|commercial)\s+(?:bids?\s+)?opening", "the date of opening of price bids"),
+    (r"opening\s+of\s+(?:the\s+)?(?:technical|techno|qualification|pre-?qualification)|technical\s+(?:bids?\s+)?opening", "the date of opening of technical bids"),
+    (r"opening|\bopened\b|खुलने|खोलने|खोले", "the date of opening of bids"),
+    (r"date\s+of\s+(?:\w+\s+)?(?:submission|receipt)|submission\s+date|bid\s+date", "the date of submission of the bid"),
+    (r"date\s+of\s+(?:the\s+)?(?:issue\s+of\s+)?(?:NIT|tender\s+notice|notice|publication)", "the date of the tender notice"))]
+
+
+def _since(text: str, subject: int, p: Period) -> str | None:
+    """From when the tender counts the period: the words after it, else those between the subject and the period, else those before."""
+    after = re.match(r"[^.;।]{0,30}?\b(?:from|after|since|reckoned|counted|beyond|following|of)\b(?P<x>[^.;।]{0,90})", text[p.end:], re.I)
+    tail = re.split(r"\band\b|\bor\b|,", after["x"])[0] if after else ""
+    middle = text[subject:p.start]
+    ahead = re.search(r"\bfrom\b(?P<x>[^.;।]{0,90})$", text[max(0, subject - 120):subject], re.I)
+    for place in (tail, middle if re.search(r"\bfrom\b|\bafter\b|से", middle, re.I) else "", ahead["x"] if ahead else ""):
+        for rx, says in _SINCE if place else ():
+            if rx.search(place):
+                return says
+    return None
+
+
 def _read(items: list[Any]) -> list[tuple[str, dict]]:
     """[("emd" | "bid", {"days", "days_max", "from", ...cite})] in reading order."""
     out: list[tuple[str, dict]] = []
@@ -130,7 +152,7 @@ def _read(items: list[Any]) -> list[tuple[str, dict]]:
             else:
                 start = "opening" if kind == "bid" or p.days >= 90 else "unclear"
             if start:
-                out.append((kind, {"days": p.days, "days_max": p.days_max, "from": start, **s.cite()}))
+                out.append((kind, {"days": p.days, "days_max": p.days_max, "from": start, "since": _since(text, a, p) if kind == "bid" else None, **s.cite()}))
         for m in re.finditer(r"valid[^.;]{0,30}?\b(?:up\s*to|till|until|through)\b", text, re.I):
             ahead = [x for x in subjects if x[1] <= m.start()]
             on = find_dates(text[m.end():m.end() + 30])
@@ -147,7 +169,11 @@ def bid_validity(items: list[Any]) -> dict | None:
     if not found:
         return None
     best = max(found, key=lambda x: x["days"])
-    out = {k: v for k, v in best.items() if k != "from"}
+    out = {k: v for k, v in best.items() if k not in ("from", "since")}
+    # The starting point is repeated in our letters only when every place in the tender agrees on it.
+    since = {x["since"] for x in found if x.get("since")}
+    if len(since) == 1:
+        out["since"] = since.pop()
     if len({x["days"] for x in found}) > 1:
         out["conflict"] = sorted({x["days"] for x in found})
     return out

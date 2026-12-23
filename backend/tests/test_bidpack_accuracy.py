@@ -286,10 +286,22 @@ def test_an_unexplained_amount_in_the_technical_part_is_a_warning_and_a_known_on
     assert run(i, s)[0][f"price_leak.file-{i.files[0].id}"].severity == "blocker"
 
 
+SINCE = [
+    ("Bids shall remain valid for 120 days from the last date of submission of bids.", "the last date of submission of bids"),
+    ("The offer shall be valid for 120 days after the bid due date.", "the last date of submission of bids"),
+    ("Tenders shall be open for acceptance for 120 days from the date of opening of technical bids.", "the date of opening of technical bids"),
+    ("From the date of opening of price bids, the tender shall remain valid for 120 days.", "the date of opening of price bids"),
+    ("Bid Offer Validity (From End Date) 120 (Days)", "the last date of submission of bids"),
+]
+
+
 def test_letters_name_the_validity_only_when_the_tender_is_consistent():
     def letter(text):
         i = inputs()
         s = pack.build_sources(i, [DocPages("d1", "n.pdf", ["NIT. " + text])])
         return next(blocks_text(x.blocks) for x in run(i, s)[1] if x.id == "cover_letter")
-    assert "120 days from the date of opening" in letter("Bids shall be valid for 120 days.")
+    # An earlier version of this test expected "from the date of opening", which this tender does not say.
+    assert "a period of 120 days, as stated in the tender." in letter("Bids shall be valid for 120 days.")
+    for said, wanted in SINCE:
+        assert f"120 days from {wanted}, as stated in the tender" in letter(said)
     assert "the period stipulated in the tender documents" in letter("Bids shall be valid for 90 days.")

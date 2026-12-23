@@ -14,6 +14,7 @@ from typing import Any
 from app.core.deadlines import closes
 from app.services.bidpack import pack as pk
 from app.services.bidpack.blocks import blocks_text
+from app.services.bidpack.emd_payment import NAMES
 from app.services.bidpack.fields import real
 from app.services.bidpack.money import dec, group
 from app.services.bidpack.price_leak import find_leaks, leaks_added
@@ -223,16 +224,15 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
     where = "EMD tracker"
     if any(x.id == "mse_claim" for x in live) or (inst is not None and inst.mode == "exempt"):
         said = sources.get("mse") or {}
-        if said.get("outcome") == "exempt" and said.get("sure") != "clear":
-            return [*out, Check("emd_exemption", WARNING, "Check the EMD exemption", "By the general rule your firm need not pay it, but this tender does not give the exemption in clear words.", where,
-                                "Ask the department in writing, or deposit the EMD to be safe. A bid without EMD is rejected if the exemption is refused.", _cite(said.get("quote")), ["emd"])]
-        if said.get("outcome") == "unknown" and said.get("mse") and said.get("sure") != "denied":
-            return [*out, Check("emd_exemption", WARNING, "Check the EMD exemption", "The tender gives micro and small firms some relief, but part of it or only to some firms.", where,
-                                "Read the clause. Deposit the EMD unless it clearly frees your firm in full.", _cite(said.get("quote")), ["emd"])]
-        if said.get("outcome") != "exempt":
-            return [*out, Check("emd_exemption", BLOCKER, "EMD exemption is not confirmed", "Either the tender does not give it, or your micro / small status is not in your company profile.", where,
-                                "Deposit the EMD, or add your Udyam certificate and check that the tender allows the exemption.", _cite((sources.get("mse") or {}).get("quote")), ["emd"])]
-        return [*out, Check("emd", OK, "EMD exemption claimed", "Your request and Udyam certificate go in the file.", citation=_cite((sources.get("mse") or {}).get("quote")))]
+        who = "startup" if said.get("as") == "startup" else "micro / small"
+        if said.get("outcome") == "exempt" and said.get("sure") == "clear":
+            return [*out, Check("emd", OK, "EMD exemption claimed", "Your request and certificate go in the file.", citation=_cite(said.get("quote")))]
+        maybe = said.get("outcome") == "exempt" or (said.get("outcome") == "unknown" and said.get("sure") != "denied" and (said.get("mse") or said.get("startup")))
+        if maybe:
+            return [*out, Check("emd_exemption", WARNING, "Check the EMD exemption", said.get("why") or "This tender does not give the exemption in clear words.", where,
+                                said.get("fix") or "Read the clause and ask the department in writing, or deposit the EMD to be safe. A bid without EMD is rejected if the exemption is refused.", _cite(said.get("quote")), ["emd"])]
+        return [*out, Check("emd_exemption", BLOCKER, "EMD exemption is not confirmed", said.get("why") or f"The tender does not give it, or your {who} status is not in your company profile.", where,
+                            said.get("fix") or "Deposit the EMD.", _cite(said.get("quote")), ["emd"])]
     if inst is None:
         if item.files or item.signed_off:
             return [*out, Check("emd_unrecorded", WARNING, "EMD not recorded", "You uploaded the proof, but we cannot check its amount and validity.", where, "Add it to the EMD tracker. We also remind you to get it back.", item_ids=["emd"])]
@@ -241,6 +241,11 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
     amount = dec(inst.amount_inr) or 0
     if amount < need:
         out.append(Check("emd_amount", BLOCKER, "EMD is short", f"You recorded Rs. {group(amount)}. The tender asks for Rs. {group(need)}.", where, "Arrange the balance, or correct the amount if it was typed wrong.", item_ids=["emd"]))
+    else:
+        higher = next((x for x in rules.get("amounts") or [] if x["value"] > amount), None)
+        if higher:
+            out.append(Check("emd_amount", WARNING, "The tender also names a higher EMD", f"You recorded Rs. {group(amount)}. One line says Rs. {group(higher['value'])}.", where, "Read the line. It may be for another part of the tender.", _cite(higher), ["emd"]))
+    out += _emd_way(rules.get("ways"), inst.mode, where)
     if inst.expires_on is None and inst.mode == "bg":
         out.append(Check("emd_validity", WARNING, "EMD validity not recorded", "A bank guarantee must stay valid for the period the tender states.", where, "Enter the expiry date from the guarantee.", _cite(rules.get("validity")), ["emd"]))
     elif inst.expires_on:
@@ -249,6 +254,8 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
             out.append(Check("emd_validity", BLOCKER, "EMD expires before the tender closes", f"It expires on {_day(inst.expires_on)}.", where, "Get it extended by the bank.", _cite(rules.get("validity")), ["emd"]))
         elif surely and inst.expires_on < surely:
             out.append(Check("emd_validity", BLOCKER, "EMD validity is too short", f"It expires on {_day(inst.expires_on)}. It must be valid till {_day(surely)} ({reason}).", where, "Get it extended by the bank before you submit.", _cite(rules.get("validity")), ["emd"]))
+        elif until is None and inst.mode in ("dd", "online") and not rules.get("validity_unread") and not rules.get("validity"):
+            pass  # the tender asks for no period, and a draft is paid in at once
         elif until is None or inst.expires_on < until:
             detail = f"It expires on {_day(inst.expires_on)}. " + (f"By one reading of the tender it must be valid till {_day(until)}." if until else "We could not work out from the tender how long it must be valid.")
             out.append(Check("emd_validity", WARNING, "Check the EMD validity yourself", detail, where, "Read the EMD clause and count the days. Many tenders ask for 45 days beyond the bid validity.",
@@ -256,10 +263,32 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
     if item.state == pk.NEEDS_YOU:
         out.append(Check("emd_scan", BLOCKER, "Scan of the EMD missing", "", "Your papers", item.note, item_ids=["emd"]))
     if rules.get("beneficiary") and inst.mode in ("dd", "bg", "fdr"):
-        out.append(Check("emd_beneficiary", WARNING, "Check the name on the EMD", f"It must be in favour of {rules['beneficiary']['name']}.", where, "Compare the name letter by letter with the instrument.", _cite(rules["beneficiary"]), ["emd"]))
+        name = rules["beneficiary"]["name"]
+        scan = " ".join(x.text_content or "" for x in i.files if x.item_id == "emd")
+        if not (scan and _squash(name) and _squash(name) in _squash(scan)):
+            seen = " We did not find this name in the scan you uploaded." if len(scan) > 60 else ""
+            out.append(Check("emd_beneficiary", WARNING, "Check the name on the EMD", f"It must be in favour of {name}.{seen}", where, "Compare the name letter by letter with the instrument.", _cite(rules["beneficiary"]), ["emd"]))
     if len(out) == before:
         out.append(Check("emd", OK, f"EMD of Rs. {group(amount)} recorded"))
     return out
+
+
+def _emd_way(ways: dict | None, mode: str, where: str) -> list[Check]:
+    """The form in which the EMD was given against the forms the tender takes."""
+    if not ways:
+        return []
+    took, given = NAMES.get(mode, mode), ways["allowed"]
+    takes = " or ".join(NAMES[x] for x in given)
+    fix = f"Give the EMD by {takes} before the last date." if takes else "Read the clause and give the EMD in a form the tender takes."
+    if mode in ways["refused"] and mode in given:
+        return [Check("emd_mode", WARNING, "Check the form of the EMD", f"You recorded a {took}. One line of the tender takes it and another does not.", where, "Read both lines, or ask the department.", _cite(ways["no_cite"]), ["emd"])]
+    if mode in ways["refused"] or (ways["only"] and mode not in given):
+        return [Check("emd_mode", BLOCKER, "The tender does not take this form of EMD", f"You recorded: {took}." + (f" The tender takes: {takes}." if takes else ""), where, fix, _cite(ways["no_cite"] if mode in ways["refused"] else ways["cite"]), ["emd"])]
+    if given and mode not in given:
+        return [Check("emd_mode", WARNING, "Check the form of the EMD", f"You recorded: {took}. The tender names: {takes}.", where, "Read the EMD clause. Some departments refuse any other form.", _cite(ways["cite"]), ["emd"])]
+    if mode in ways["part"]:
+        return [Check("emd_mode", WARNING, "Only a part of the EMD may be a bank guarantee", "The tender takes it for a part of the amount, by our reading.", where, "Read the clause and check how much must be given in another form.", _cite(ways["cite"]), ["emd"])]
+    return []
 
 
 def _emd_until(i: pk.Inputs, sources: dict) -> tuple[Any, Any, str]:
