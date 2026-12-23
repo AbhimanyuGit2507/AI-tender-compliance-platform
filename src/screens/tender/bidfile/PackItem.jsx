@@ -57,7 +57,8 @@ export function PackItem({ tenderId, item, onPreview }) {
   const download = (format) => api.downloadPackItem(tenderId, item.id, format, `${item.title.replace(/[^\w-]+/g, '_').slice(0, 60)}.${format}`).catch(fail.onError);
   const out = item.state === 'left_out';
   const after = item.state === 'after_award';
-  const canSign = item.has_document && !item.files.length && !item.blank_count && !out && !after;
+  const unsure = item.state === 'check_need';
+  const canSign = item.has_document && !item.files.length && !item.blank_count && !out && !after && !unsure;
 
   return (
     <li className="pack-item">
@@ -69,7 +70,9 @@ export function PackItem({ tenderId, item, onPreview }) {
       {open && (
         <div id={id} className="pack-detail">
           {(item.note || item.needs.length > 0) && <p className="small muted">{[needsText(item.needs), item.note].filter(Boolean).join(' ')}</p>}
-          {item.source && <p className="small row"><span className="muted">{item.kind === 'form' ? 'The tender’s own form' : 'Asked in the tender'}</span> <Source cite={item.source} /></p>}
+          {item.source && <p className="small row"><span className="muted">{item.kind === 'form' ? 'The tender’s own form' : unsure ? 'The tender says' : 'Asked in the tender'}</span> <Source cite={item.source} /></p>}
+
+          {unsure && item.source?.quote && <p className="small">“{item.source.quote}”</p>}
 
           {item.attachments.length > 0 && !item.files.length && (
             <ul className="pack-files">
@@ -88,13 +91,15 @@ export function PackItem({ tenderId, item, onPreview }) {
             </ul>
           )}
 
-          {!out && !after && !item.files.length && <BlankForm key={String(edit)} tenderId={tenderId} item={item} all={edit} onSaved={() => setEdit(false)} />}
+          {!out && !after && !unsure && !item.files.length && <BlankForm key={String(edit)} tenderId={tenderId} item={item} all={edit} onSaved={() => setEdit(false)} />}
 
           <div className="pack-actions">
             {out ? (
               <Button size="sm" icon={Undo2} loading={update.isPending} onClick={() => update.mutate({ left_out: { [item.id]: null } }, fail)}>Put it back</Button>
             ) : (
               <>
+                {unsure && <Button size="sm" loading={update.isPending} onClick={() => update.mutate({ needed: { [item.id]: true } }, fail)}>It is needed</Button>}
+                {unsure && <Button size="sm" variant="ghost" loading={update.isPending} onClick={() => update.mutate({ left_out: { [item.id]: '' } }, fail)}>Not needed</Button>}
                 {item.has_document && <Button size="sm" icon={Eye} onClick={() => onPreview(item)}>Preview</Button>}
                 {item.has_document && <Button size="sm" icon={Download} onClick={() => download('docx')}>Word</Button>}
                 {!after && item.kind !== 'extra' && item.kind !== 'price' && (
@@ -111,8 +116,8 @@ export function PackItem({ tenderId, item, onPreview }) {
                 {item.kind !== 'extra' && (
                   <Menu label={`More for ${item.title}`} trigger={(p) => <button type="button" className="icon-btn" aria-label={`More for ${item.title}`} {...p}><MoreHorizontal aria-hidden="true" /></button>}>
                     {item.has_document && <MenuItem icon={Download} onClick={() => download('pdf')}>Download PDF</MenuItem>}
-                    {item.fields.some((f) => !f.blank) && !item.files.length && !after && <MenuItem icon={Pencil} onClick={() => setEdit(!edit)}>{edit ? 'Show only blanks' : 'Change filled details'}</MenuItem>}
-                    {!after && <MenuItem icon={Trash2} onClick={() => update.mutate({ left_out: { [item.id]: '' } }, fail)}>Not needed for my bid</MenuItem>}
+                    {item.fields.some((f) => !f.blank) && !item.files.length && !after && !unsure && <MenuItem icon={Pencil} onClick={() => setEdit(!edit)}>{edit ? 'Show only blanks' : 'Change filled details'}</MenuItem>}
+                    {!after && !unsure && <MenuItem icon={Trash2} onClick={() => update.mutate({ left_out: { [item.id]: '' } }, fail)}>Not needed for my bid</MenuItem>}
                   </Menu>
                 )}
               </>

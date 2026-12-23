@@ -180,6 +180,7 @@ class PackUpdate(BaseModel):
     answers: dict[str, str | list[list[str]] | None] = Field(default_factory=dict)  # blank key -> text or table rows; null clears
     signed_off: dict[str, bool] = Field(default_factory=dict)                        # paper id -> signed and done
     left_out: dict[str, str | None] = Field(default_factory=dict)                    # paper id -> reason; null brings it back
+    needed: dict[str, bool] = Field(default_factory=dict)                            # paper id -> the user says the tender needs it
     jv: bool | None = None
     mse_claim: bool | None = None
 
@@ -218,7 +219,14 @@ async def update_bid_pack(tender_id: uuid.UUID, body: PackUpdate, db: AsyncSessi
         left.pop(item_id, None)
         if reason is not None:
             left[item_id] = reason.strip()[:200]
-    options |= {"signed_off": signed, "left_out": left}
+    needed = dict(options.get("needed") or {})
+    for item_id, wanted in body.needed.items():
+        if view.item(item_id) is None:
+            raise HTTPException(status_code=404, detail="Paper not found")
+        needed.pop(item_id, None)
+        if wanted:
+            needed[item_id] = True
+    options |= {"signed_off": signed, "left_out": left, "needed": needed}
     options |= {k: v for k in ("jv", "mse_claim") if (v := getattr(body, k)) is not None}
     row.answers_jsonb, row.options_jsonb = answers, options
     if body.answers:

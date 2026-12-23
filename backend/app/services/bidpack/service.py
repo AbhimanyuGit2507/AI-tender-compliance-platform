@@ -98,8 +98,8 @@ async def make(db: AsyncSession, i: pack.Inputs, row: BidPack, router: Any, fiel
     old = row.sources_jsonb or {}
     sources = await asyncio.to_thread(pack.build_sources, i, docs)
     corpus = rules.Corpus(docs)
-    if only and only not in sources["asked"]:
-        sources["asked"][only] = None
+    if only and (only not in sources["asked"] or (sources["asked"][only] or {}).get("unsure")):
+        sources["asked"][only] = None  # the user wants it
     unchanged = bool(old) and all(old["basis"].get(k) == sources["basis"][k] for k in ("documents", "corrigenda"))
     changes = [f"{c.field_name}: {c.updated_text}" for c in i.changes if c.updated_text]
     errors: list[Exception] = []
@@ -163,7 +163,7 @@ class View:
         return {x.id: blocks_text(x.blocks) for x in self.items if x.blocks and x.state != pack.AFTER_AWARD}
 
     def to_api(self) -> dict:
-        live = [x for x in self.items if x.state not in (pack.AFTER_AWARD, pack.LEFT_OUT)]
+        live = [x for x in self.items if x.state not in pack.NOT_IN_FILE]
         return {
             "compiled": True, "compiled_at": self.row.compiled_at.isoformat() + "Z", "stale": self.stale, "covers": self.covers,
             "covers_assumed": self.sources["covers"]["assumed"], "covers_source": where(self.i, self.sources["covers"]["source"]),
@@ -183,7 +183,7 @@ class View:
         company = {str(d.id): d for d in self.i.company_docs}
         now, later = [], []
         for it in self.items:
-            if it.state == pack.LEFT_OUT or (covers and it.cover not in covers):
+            if it.state in (pack.LEFT_OUT, pack.CHECK_NEED) or (covers and it.cover not in covers):
                 continue
             found: list[tuple[str, bytes]] = []
             for f in it.files:
@@ -214,7 +214,7 @@ class View:
 
     async def docx(self, cover_no: int | None = None, only: str | None = None) -> bytes:
         """Our drafts in Word: the whole pack, one cover, or one paper."""
-        papers = [self.paper(x) for x in self.items if x.blocks and x.state not in (pack.AFTER_AWARD, pack.LEFT_OUT) and (cover_no is None or x.cover == cover_no) and (only is None or x.id == only)]
+        papers = [self.paper(x) for x in self.items if x.blocks and x.state not in pack.NOT_IN_FILE and (cover_no is None or x.cover == cover_no) and (only is None or x.id == only)]
         return await asyncio.to_thread(render_docx.render, [p for p in papers if p])
 
     async def item_file(self, it: pack.Item, fmt: str) -> bytes | None:

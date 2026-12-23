@@ -16,7 +16,7 @@ from typing import Any
 import structlog
 
 from app.services.bidpack import annexures as ax
-from app.services.bidpack import exemption
+from app.services.bidpack import asking, exemption
 from app.services.bidpack import rules as tr
 from app.services.bidpack.blocks import blocks_text, fields_in
 from app.services.bidpack.boq_pricing import compute, price_values
@@ -31,9 +31,11 @@ from app.services.bidpack.works import last_years
 logger = structlog.get_logger(__name__)
 
 READY, NEEDS_YOU, NEEDS_OTHER, AFTER_AWARD, LEFT_OUT = "ready", "needs_you", "needs_other", "after_award", "left_out"
+CHECK_NEED = "check_need"  # the tender may not ask for it: the user says so, or uploads it, before it counts
+NOT_IN_FILE = (AFTER_AWARD, LEFT_OUT, CHECK_NEED)
 SKIP_CATEGORIES = {"boq", "prebid", "company"}
 ANSWERS_FACT = "bid_pack_answers"
-READER = "3"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
+READER = "4"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
 _MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.(?:value|share_value)|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
 _REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
 
@@ -162,15 +164,17 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
 
     asked: dict[str, dict | None] = {}
     for spec in SPECS:
-        if spec.asks and spec.id not in prescribed and (hit := corpus.find(spec.asks, asked=True)):
-            asked[spec.id] = {**hit.cite(), "stamp_paper": "stamp_paper" in ax.needs(hit.text), "notary": "notary" in ax.needs(hit.text)}
+        if spec.asks and spec.id not in prescribed and (found_ask := asking.find(corpus, spec.asks)):
+            hit, unsure = found_ask
+            asked[spec.id] = {**hit, "unsure": unsure, "stamp_paper": "stamp_paper" in ax.needs(hit["quote"]), "notary": "notary" in ax.needs(hit["quote"])}
     if "cover_letter" not in prescribed:
         asked["cover_letter"] = None
 
     papers: list[dict] = []
     for p in PAPERS:
-        if p.id not in prescribed and (hit := corpus.find(p.asks, asked=True)):
-            papers.append({"id": f"doc-{p.id}", "spec": p.id, "title": p.title, "kind": p.kind, "source": hit.cite()})
+        if p.id not in prescribed and (found_ask := asking.find(corpus, p.asks)):
+            hit, unsure = found_ask
+            papers.append({"id": f"doc-{p.id}", "spec": p.id, "title": p.title, "kind": p.kind, "source": {**hit, "unsure": unsure}})
     known = [re.compile(x.asks, re.I) for x in (*PAPERS, *SPECS) if x.asks] + list(ax.TOPICS.values()) + [re.compile(r"\bEMD\b|earnest|tender\s+fee|cost\s+of\s+tender|\bBOQ\b|price\s+bid", re.I)]
     for name in (s.get("key_documents_required") or [])[:25]:
         name = re.sub(r"\s+", " ", str(name)).strip()[:120]
@@ -293,6 +297,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     answers = {**answers}
     price = compute(i.boq, pricing, price_rules(sources), i.tender.estimated_value_inr)
     out_ids: dict = options.get("left_out") or {}
+    needed: dict = options.get("needed") or {}
     signed: dict = options.get("signed_off") or {}
     uploads: dict[str, list[Any]] = {}
     for f in i.files:
@@ -314,6 +319,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
             it.state, it.note = LEFT_OUT, str(out_ids[it.id] or "")
         elif it.state == AFTER_AWARD or it.files or it.signed_off:
             it.state = it.state if it.state == AFTER_AWARD else READY
+        elif (it.source or {}).get("unsure") and it.id not in needed and not (it.attachments and it.state == READY):
+            it.state, it.note = CHECK_NEED, "We are not sure the tender asks for this paper. Read the line, then say if you need it."
         elif it.state == READY and it.blanks:
             it.state = NEEDS_YOU
         elif it.state == READY and (third or "notary" in it.needs or "stamp_paper" in it.needs):
@@ -343,7 +350,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     ctx = FormContext(
         corrigenda=sources["corrigenda"], covers=0 if sources["covers"].get("assumed") else len(covers), validity=(sources["rules"] or {}).get("validity"), emd_line=_emd_line(inst, i), turnover_years=sources.get("turnover_years", 3),
         period_years=str(i.tender.contract_period_years) if i.tender.contract_period_years else None, capacity=(sources["rules"] or {}).get("capacity"),
-        asks_net_worth=any(p["id"] == "doc-net_worth" for p in sources["papers"]), asks_solvency=False, requirements=sources.get("requirements") or [],
+        asks_net_worth=any(p["id"] == "doc-net_worth" and not (p["source"] or {}).get("unsure") for p in sources["papers"]), asks_solvency=False, requirements=sources.get("requirements") or [],
         mse_quote=(mse.get("quote") or {}).get("quote", "") if mse.get("sure") == "clear" else "", relief_as=mse.get("as") or "mse", startup_no=mse.get("startup_no") or "")
     if claim_mse:
         ctx.emd_line = "We claim exemption from the Earnest Money Deposit as a " + ("recognised startup. Our request and DPIIT certificate are enclosed." if ctx.relief_as == "startup" else

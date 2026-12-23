@@ -11,7 +11,7 @@ import structlog
 
 from app.services.bidpack import render_docx, render_pdf
 from app.services.bidpack.blocks import heading, para, run, table
-from app.services.bidpack.pack import AFTER_AWARD, LEFT_OUT, NEEDS_OTHER, NEEDS_YOU, Item
+from app.services.bidpack.pack import NEEDS_OTHER, NEEDS_YOU, NOT_IN_FILE, Item
 from app.services.bidpack.render_docx import Paper
 from app.services.bidpack.shield import BLOCKER, OK, Check
 
@@ -133,7 +133,7 @@ def todo_paper(items: list[Item], checks: list[Check], ref: str, company: str) -
         rows: list[list] = [["", "What", "How to fix"]]
         rows += [["Must fix" if c.severity == BLOCKER else "Check", f"{c.title}. {c.detail}".strip(), c.how_to_fix] for c in open_checks]
         blocks.append(table(rows, widths=[12, 48, 40]))
-    blanks = [(it.title, f["label"]) for it in items if it.state not in (AFTER_AWARD, LEFT_OUT) and not it.files for f in it.blanks]
+    blanks = [(it.title, f["label"]) for it in items if it.state not in NOT_IN_FILE and not it.files for f in it.blanks]
     if blanks:
         blocks += [heading("Still to fill", 2), table([["Paper", "Blank"], *[list(b) for b in blanks]], widths=[45, 55])]
     if not open_checks and not blanks:
