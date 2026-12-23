@@ -22,6 +22,7 @@ class Answer:
     fix: str = ""
     have: str | None = None
     proof: str = ""
+    read: str = ""          # words of the clause this answer already covers
 
 
 def number(raw: str) -> int:
@@ -122,8 +123,10 @@ def office(text: str, company: Any) -> Answer | None:
     if not company.location:
         return Answer("NEEDS_REVIEW", need, "Your office address is not in your papers.", "Add your address in Company › Details, then check again.")
     mine, wanted = _places(company.location), _places(asked)
+    # "in Mumbai / Thane Municipal Corporation / Vasai": more places, any one of which will do.
+    more = re.match(r"(?:\s*(?:(?:/\s*)+|\bor\b)\s*(?-i:[A-Z])\w*(?:\s+(?-i:[A-Z])\w*)*\s*)+(?=[.;]|$)", text[m.end("where"):], re.I)
     if any(w == p for w in wanted for p in mine) or wanted == ["india"] or any(w == _CITY_STATE.get(p) for w in wanted for p in mine):
-        return Answer("COMPLIANT", need, f"Your address in Company › Details is {company.location}.", have=company.location, proof=f"Address: {company.location}")
+        return Answer("COMPLIANT", need, f"Your address in Company › Details is {company.location}.", have=company.location, proof=f"Address: {company.location}", read=more.group(0) if more else "")
     home = lambda p: _CITY_STATE.get(p) or state_in(p)  # noqa: E731
     my_state = next((s for p in mine if (s := home(p))), "")
     # Only places we know can be told apart: another State, or another city of the same State when both cities are known.
@@ -189,7 +192,7 @@ def known_place(name: str, client: str | None) -> str | None:
 
 # ── Age ──────────────────────────────────────────────────────────────
 
-_AGE = r"(?:for\s+|since\s+|of\s+|from\s+)?(?:a\s+)?(?:the\s+)?(?:at\s*least\s+|atleast\s+|last\s+|past\s+|minimum\s+(?:period\s+)?(?:of\s+)?|(?:a\s+)?period\s+of\s+|not\s+less\s+than\s+|more\s+than\s+)*"
+_AGE = r"(?:for\s+|since\s+|of\s+|from\s+)?(?:a\s+)?(?:the\s+)?(?:a\s+(?=min)|(?:the\s+)?(?:last|past|preceding|previous)\s+(?!\w+\s+(?:works?|contracts?))|at\s*least\s+(?:for\s+)?|atleast\s+|last\s+|past\s+|minimum\s+(?:period\s+)?(?:of\s+)?|(?:a\s+)?period\s+of\s+|not\s+less\s+than\s+|more\s+than\s+)*"
 _YEARS = r"(?:consecutive\s+)?(?:financial\s+)?(?:years?|yrs?)\b"
 _STANDING = r"(?:existence|business|operation|market|trade|industry|incorporat\w+|establish\w+|registered|standing|experience|field)"
 _AGE_RES = (re.compile(rf"\b{_STANDING}\b[^.;]{{0,200}}?\b{_AGE}{_N}\s*{_YEARS}", re.I),

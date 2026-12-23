@@ -10,6 +10,7 @@ from app.services.requirement_rules import Passage
 from app.services.verdict import assess, make_context
 from tests.golden_verdict.cases import CASES, CR, PAN, Case, cert, req, tender, work
 from tests.golden_verdict.clause_kit import Q, X
+from tests.golden_verdict.fourth_blind import FOURTH
 from tests.golden_verdict.fresh_clauses import FRESH_1, FRESH_2, FRESH_3, FRESH_4, FRESH_5, FRESH_6
 from tests.golden_verdict.fresh_seven import FRESH_7
 from tests.golden_verdict.ordinary import ORDINARY
@@ -124,7 +125,7 @@ def test_the_second_blind_set_has_no_wrong_answer():
         assert sum(1 for _, e, v in got if e == v) / len(got) >= floor, [g for g in got if g[1] != g[2]]
 
 
-@pytest.mark.parametrize("book, floors", [(THIRD, (0.91, 0.91)), (FRESH_7, (0.93, 1.0))], ids=["third blind", "fresh 7"])
+@pytest.mark.parametrize("book, floors", [(THIRD, (0.91, 0.91)), (FRESH_7, (0.93, 1.0)), (FOURTH, (0.68, 0.94))], ids=["third blind", "fresh 7", "fourth blind"])
 def test_books_of_quoted_notices_have_no_wrong_answer(book, floors):
     """Raise the floors, never lower them."""
     for cases, floor in zip((book.ordinary, book.traps), floors):
@@ -159,8 +160,8 @@ INSIDE = ("from works in this district", "in coastal areas", "from foreign clien
 
 def test_a_condition_added_to_a_clause_that_passes_is_noticed():
     missed_sentence, missed_words, tried = [], [], 0
-    for book in (*BOOKS.values(), THIRD, FRESH_7):
-        for c in (*book.ordinary, *(book.traps if book is THIRD else ())):
+    for book in (*BOOKS.values(), THIRD, FRESH_7, FOURTH):
+        for c in (*book.ordinary, *(book.traps if book in (THIRD, FOURTH) else ())):
             if len(c.reqs) != 1 or run(c).verdict != "ELIGIBLE":
                 continue
             base = c.reqs[0].exact_snippet.rstrip(" .")

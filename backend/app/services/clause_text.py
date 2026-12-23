@@ -86,7 +86,7 @@ _PCT_BASE_RE = re.compile(r"estimated|\bE\b|\becv\b|\becpt\b|tender(?:ed)?\s+(?:
                           r"value\s+of\s+(?:the\s+)?(?:work|contract|tender)|project\s+cost|bid\s+value|"
                           r"अनुमानित|निविदा", re.I)
 # "a solvency equal to the estimated cost"
-_WHOLE_COST_RE = re.compile(r"\bequal\s+to\s+(?:the\s+)?estimated\s+cost\b|अनुमानित\s+लागत\s+के\s+बराबर", re.I)
+WHOLE_COST_RE = re.compile(r"\b(?:equal|equivalent)\s+to\s+(?:the\s+)?(?:full\s+)?estimated\s+cost\b(?:\s+of\s+(?:the\s+)?works?(?:\s+for\s+which\s+(?:the\s+)?(?:bids?|tenders?)\s+(?:has|have|is|are)\s+(?:been\s+)?invited)?)?|अनुमानित\s+लागत\s+के\s+बराबर", re.I)
 # "at least twice the estimated cost", "two times the amount put to tender"
 TIMES_RE = re.compile(r"(?:\b(?:at\s*least|a?\s*minimum\s+of|not\s+less\s+than)\s+)?\b(?:(twice|thrice|double)|(two|three|four|five|[2-5](?:\.\d+)?)\s*(?:times|x))\s+(?:of\s+)?(?:the\s+|that\s+of\s+the\s+)?(?=(?:estimated|tender|advertised|amount\s+put|value\s+of\s+the\s+(?:work|tender)|cost\s+of\s+the\s+work|nit|bid\s+value))", re.I)
 _STRICT_RE = re.compile(r"(?<!not\s)(?<!no\s)\b(?:more\s+than|exceed\w*|greater\s+than|in\s+excess\s+of)\b", re.I)
@@ -149,7 +149,7 @@ def money_threshold(text: str, *, extracted: int | None, estimated_inr: float | 
     if not pcts and (m := TIMES_RE.search(text)):
         word = (m.group(1) or m.group(2)).lower()
         pcts = [100 * float({"twice": 2, "double": 2, "thrice": 3}.get(word) or WORD_NUM.get(word) or word)]
-    if not pcts and not figures and _WHOLE_COST_RE.search(text):
+    if not pcts and not figures and WHOLE_COST_RE.search(text):
         pcts = [100.0]
     if extracted and not any(near(extracted, f) for f in figures):
         figures.append(extracted)

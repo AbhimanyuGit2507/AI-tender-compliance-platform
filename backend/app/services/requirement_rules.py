@@ -24,6 +24,7 @@ from app.services import clause_cases, clause_company, clause_repair, relief_fie
 from app.services.clause_text import (
     FY_RE,
     TIMES_RE,
+    WHOLE_COST_RE,
     WORD_NUM,
     YEARS_PRIOR_RE,
     Threshold,
@@ -323,7 +324,7 @@ def _own_words(text: str, figure: float | None, ctx: Context) -> tuple[list[str]
     """Words of a money clause that need no check: its figure under a "Rs. in lakhs" heading, the latest balance sheet date, the authority's name."""
     read = [m.group(0) for m in _AS_ON_RE.finditer(text) if ctx.tender.bid_date and int(m.group(1) or m.group(2)) == last_completed_fy(ctx.tender.bid_date)]
     if figure:
-        read.append(TIMES_RE)
+        read += [TIMES_RE, WHOLE_COST_RE]
         scale = header_scale(text)
         read += [m.group(0) for m in re.finditer(r"(?<![\d.,/])\d[\d,]*(?:\.\d+)?(?![\d%])", text)
                  if any(abs(float(m.group(0).rstrip(",").replace(",", "")) * k - figure) < 1 for k in {1, scale})]
@@ -410,7 +411,7 @@ _PER_YEAR_RE = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*(?:%|per\s*cent|percent)[^.;]{
 
 _RAISING_WORDS = set("""values figures brought bring bringing current present price prices level levels costing cost enhancing enhanced enhancement escalating escalated escalation updating updated update updation indexed index weightage given
 simple compound compounded rate rates per annum p a year yearly every each calculated from date completion executed actual upto up to till previous day last tenders receipt submission factor factors table based worked multiplying multiplied adding added
-increased increase increasing arrive arrived arriving present day add percent percentage cent weight age ages them given giving completed older earlier past base indicated considered inflation""".split())
+increased increase increasing arrive arrived arriving present day add percent percentage cent weight age ages them given giving completed older earlier past base indicated considered inflation raised raise raising interest closing""".split())
 
 
 def _raising_left(sentence: str) -> list[str]:
@@ -585,7 +586,7 @@ def _some_years(clause: str, ctx: Context, th: Threshold, some: re.Match) -> Eva
 
 
 # "Where the firm was formed less than three years ago, the average shall be taken only over the financial years completed since its formation"
-_YOUNG_FIRM_RE = re.compile(r"\b(?:formed|incorporated|established|registered|started|constituted)\b[^.;]{0,30}?\bless\s+than\b[^.;]{0,30}?\byears?\b[^.;]{0,60}?\baverage\b[^.;]{0,60}?\b(?:completed\s+)?since\s+(?:its|their|the)\s+(?:formation|incorporation|inception|establishment)", re.I)
+_YOUNG_FIRM_RE = re.compile(r"\b(?:formed|incorporated|established|registered|started|constituted|set\s+up|founded)\b[^.;]{0,30}?\bless\s+than\b[^.;]{0,30}?\byears?\b[^.;]{0,60}?\baverage\b[^.;]{0,60}?\b(?:(?:completed\s+)?since\s+(?:its|their|the)\s+(?:formation|incorporation|inception|establishment)|years?\s+(?:that\s+)?(?:it|they|the\s+firm|the\s+company)\s+(?:has|have)\s+(?:completed|been\s+in\s+existence))", re.I)
 _YEARS_OF_RE = re.compile(r"\b(?:during|for|in|of|over)\s+(?:the\s+)?(?:last|previous|preceding|past)\s+\w+\s+(?:consecutive\s+)?(?:financial\s+)?years?\b(?:\s+(?:ending|ended)\s+(?:on\s+)?[\d./-]{8,10})?", re.I)
 
 
@@ -615,7 +616,7 @@ def _turnover_at(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation
         plain = " ; ".join(s for s in sentences(text) if young.group(0) not in s)
         shown = " and ".join(fy_label(y) for y in lived)
         row = _turnover_at(req, f"{_YEARS_OF_RE.sub(' ', plain)} during {', '.join(f'{y - 1}-{y % 100:02d}' for y in lived)}", ctx, primary)
-        return replace(row, read=[*row.read, *_period_words(text, span), young.group(0)], rationale=f"{row.rationale} Your company started in {c.registration_year}, so the clause counts only {shown}.")
+        return replace(row, read=[*row.read, *_period_words(text, span), re.compile(rf"(?:\b(?:if|where|when|in\s+case)\s+)?(?:the\s+|a\s+)?(?:(?:firm|company|bidder|agency)\s+)?(?:(?:is|was|has\s+been|were)\s+)?{re.escape(young.group(0))}", re.I)], rationale=f"{row.rationale} Your company started in {c.registration_year}, so the clause counts only {shown}.")
     if span is None:
         return replace(row, have=_years_text(c.turnover), confirmable=True,
                        rationale="The closing date was not found, so we cannot tell which years count.",
@@ -631,6 +632,8 @@ def _turnover_at(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation
         each = re.search(r"\b(?:lakhs?|lacs?|crores?|cr|/-)\.?\s*(?:p\.?\s*a\b|per\s+(?:annum|year)|every\s+year|each\s+year|annually)", clause, re.I)
         if each:
             row.read.append(re.compile(r"\bp\.?\s*a\b\.?|\bper\s+(?:annum|year)\b|\bannually\b", re.I))
+    if both := re.search(r",?\s*\bboth\s+(?=(?:over|for|during|in)\s+the\s+(?:last|past|previous|preceding)\b)", clause, re.I):
+        row.read.append(both.group(0))
     best = re.search(r"\b(?:any\s+one|at\s*least\s+one|any\s+of\s+the|(?:the\s+)?(?:highest|peak)\s+(?:(?:annual|yearly|financial)\s+)*turn\s*-?\s*over(?:\s+(?:reached|achieved|attained))?)\b", clause, re.I)
     total = _TOTAL_RE.search(clause)
     years = ", ".join(fy_label(y) for y in span.years)
@@ -644,7 +647,9 @@ def _turnover_at(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation
         have, label, missing_ok = sum(top) / n, f"Average of your best {n} years" if n > 1 else "Best year", True
         readings = [have]
     elif best and known:
-        row.read.append(re.compile(re.escape(best.group(0)) + r"(?:\s+(?:financial\s+)?years?)?", re.I))
+        row.read += [re.compile(r"\bin\s+at\s*least\s+one\s+(?=of\s+(?:the\s+)?(?:last|past|preceding|previous))", re.I), re.compile(re.escape(best.group(0)) + r"(?:\s+(?:financial\s+)?years?)?", re.I)]
+        if not re.search(r"\bnot\b|\bnever\b|\bno\b", clause, re.I):
+            row.read.append(re.compile(r"\b(?:should|must|shall)\s+have\s+(?:crossed|reached|touched|recorded)\b", re.I))
         have, label, missing_ok = max(known.values()), "Best year", True
         readings = [have]
     elif missing:
@@ -729,6 +734,10 @@ _ONE_YEAR_PROFIT_RE = re.compile(r"\b(?:earned|made|shown|recorded|have|had)\s+(
 _LOSS_RUN_RE = re.compile(r"\b(?:(?:for|in|during)\s+)?(?:any\s+)?(?:consecutive(?:ly)?\s+(two|three|2|3)|(?<!last\s)(?<!preceding\s)(?<!previous\s)(?<!past\s)(?<!immediate\s)\b(two|three|2|3)\s*(?:\(\s*\w+\s*\)\s*)?consecutive)\s+(?:financial\s+)?years\b", re.I)
 
 
+# "in two consecutive financial years out of the last five"
+_RUN_OF_RE = re.compile(r"\bconsecutive\s+(?:financial\s+)?years\s+out\s+of\b", re.I)
+
+
 # "लगातार लाभ में रही हो", "किसी भी वर्ष में हानि न हो", "किसी एक वर्ष में हानि होने पर निविदा अमान्य"
 _HI_NO_LOSS_RE = re.compile(r"(?:लगातार|प्रत्येक\s+(?:वित्तीय\s+)?वर्ष|सभी\s+वर्षों?)\s+(?:में\s+)?(?:शुद्ध\s+)?लाभ|किसी\s+(?:भी\s+)?(?:एक\s+)?(?:वित्तीय\s+)?वर्ष\s+(?:में\s+)?(?:भी\s+)?(?:हानि|घाटा)(?:\s+(?:नहीं|न(?=\s)|होने\s+पर))")
 
@@ -801,7 +810,7 @@ def _profit_at(clause: str, ctx: Context) -> Evaluation:
         n = WORD_NUM.get((run.group(1) or run.group(2)).lower()) or int(run.group(1) or run.group(2))
         if 1 < n < len(span.years):
             streak = max((k for y in losses for k in range(1, len(span.years) + 1) if all(y - i in losses for i in range(k))), default=0)
-            row.read.append(run.group(0))
+            row.read += [run.group(0), *([re.compile(r"\bout\s+of\s+(?:the\s+)?(?:last|past|preceding|previous)\s+\w+\b(?:\s+(?:financial\s+)?years?)?", re.I)] if window_years(clause) in (None, len(span.years)) and _RUN_OF_RE.search(clause) else [])]
             ok = streak < n
             return replace(row, status="COMPLIANT" if ok else "NON_COMPLIANT", confirmable=False, how_to_fix=None if ok else "Past accounts cannot be changed. A joint venture partner is the usual route, if this tender allows one.",
                            evidence=_ev("finance", f"No {n} loss years in a row in {', '.join(fy_label(y) for y in reversed(span.years))}") if ok else [],
@@ -1025,7 +1034,7 @@ _AGG_RE = re.compile(r"\b(?<!work of )(?<!works of )(?:aggregate|cumulative|comb
 _SUBSTANTIAL_RE = re.compile(r"substantial\w*\s+complet\w+", re.I)
 _SUB_RE = re.compile(r"sub\s*-?\s*contract\w*|sub\s*-?\s*let|\bback\s*-?\s*to\s*-?\s*back\b|\bthrough\s+another\s+contractor\b", re.I)
 _SUB_NO_RE = re.compile(r"(?:not|never)\s+(?:be\s+)?(?:merit\w*|recogni\w*|entertain\w*|taken|reckon\w*|consider\w*|accept\w*|count\w*|eligible|qualify|valid|allowed)|no\s+sub|excluding\s+sub|not\s+(?:have\s+)?(?:been\s+)?(?:got\s+)?executed\s+through\s+another", re.I)
-_SUB_YES_RE = re.compile(r"(?:shall|will|may|can|also|is|are)\s+(?:also\s+)?(?:be\s+)?(?:consider\w*|accept\w*|count\w*|eligible|acceptable)|"
+_SUB_YES_RE = re.compile(r"\b(?:whether|either)\s+as\s+(?:an?\s+)?(?:main|prime|principal)\s+contractors?\s+or\s+(?:as\s+)?(?:an?\s+)?sub\s*-?\s*contractors?\b|(?:shall|will|may|can|also|is|are)\s+(?:also\s+)?(?:be\s+)?(?:consider\w*|accept\w*|count\w*|eligible|acceptable)|"
                          r"approved\s+sub", re.I)
 _JV_WORK_RE = re.compile(r"\bjoint\s*[-–]?\s*venture|\bconsorti|\bjv\b", re.I)
 _SHARE_ONLY_RE = re.compile(r"\b(?:extent|proportion\w*|share|percentage)\b", re.I)
@@ -1259,6 +1268,8 @@ def _count_work(w: CompanyWork, text: str, spec: Any, windows: list[tuple[date, 
         why.append(reason)
     elif not w.hypothetical and (word := _missing_special(text, w.name)):
         why.append(f"the clause asks for “{word}” and the name of this work does not show it")
+    if not w.hypothetical and (asked := work_client.kind_asked(text)) and not asked[1].search(w.client or ""):
+        why.append(f"the clause counts work done for {asked[0]} and the client's name does not show that")
     if not w.hypothetical and (place := clause_company.work_place(text)) is not None:
         inside_it = place.takes(clause_company.known_place(w.name, w.client))
         if inside_it is False:
@@ -1346,8 +1357,8 @@ _GOVT_WORDS_RE = re.compile(r"\b(?:for|in|with|under|of|from|by)\s+(?:any\s+)?(?
 _NAMED_GOVT_RE = re.compile(r"\b(?:in|with|for|under|of)\s+(?-i:[A-Z]{3,8})\s*[/,]\s*(?=(?:semi|govt|government|public|central|state|psu))", re.I)
 _NAMED_GOVT_LIST_RE = re.compile(_NAMED_GOVT_RE.pattern + r"(?:(?:central|state|semi|local|public|sector|govt|government|psus?|undertakings?|departments?|bod(?:y|ies)|organi[sz]ations?)\b[\s,./&()-]*(?:or\s+)?)+", re.I)
 _CLIENT_OF = r"any|other|central|state|semi|public|sector|local|autonomous|reputed|leading|premier|national|educational|research|academic|technical|scientific|govt\.?|government"
-_CLIENT = (rf"(?:(?:{_CLIENT_OF})(?:\s*[-/]\s*|\s+))*(?:(?:govt|government)\b\.?|psus?\b|sebs?\b|undertakings?\b|sectors?\b|bod(?:y|ies)\b|departments?\b|organi[sz]ations?\b|institut(?:e|ion)s?\b|universit(?:y|ies)\b|colleges?\b|private\s+(?:sector\s+)?compan(?:y|ies)\b|public\s+sector\s+(?:compan(?:y|ies)|enterprises?|units?|corporations?)\b|banks?\b|(?-i:[A-Z]{{3,8}}[a-z]?)\b)"
-           r"(?:\s+of\s+repute\b)?"
+_CLIENT = (rf"(?:(?:{_CLIENT_OF})(?:\s*[-/]\s*|\s+))*(?:(?:govt|government)s?\b\.?(?:\s+of\s+(?:india|nct\s+of\s+delhi)\b)?|municipalit(?:y|ies)\b|psus?\b|sebs?\b|undertakings?\b|sectors?\b|bod(?:y|ies)\b|departments?\b|organi[sz]ations?\b|institut(?:e|ion)s?\b|universit(?:y|ies)\b|colleges?\b|private\s+(?:sector\s+)?compan(?:y|ies)\b|public\s+sector\s+(?:compan(?:y|ies)|enterprises?|units?|corporations?)\b|banks?\b|(?-i:[A-Z]{{3,8}}[a-z]?)\b)"
+           r"(?:\s+of\s+repute\b)?(?:\s+of\s+(?:the\s+)?(?:govt|government)s?\b\.?(?:\s+of\s+(?:india|nct\s+of\s+delhi)\b)?)?"
            r"(?:\s+(?:departments?|bod(?:y|ies)|organi[sz]ations?|undertakings?|institutions?)\b)*")
 # "for any project/station of NTPC/SEBs/Govt./Semi-Govt./PSU", "BMC /Semi Govt. /Govt. & Public Sector Organizations"
 _CLIENT_LIST_RE = re.compile(rf"(?:\b(?:for|in|to|with|of|at|under)\s+)?(?:any\s+)?(?:(?:project|station|unit|site)s?(?:\s*/\s*(?:project|station|unit|site)s?)*\s+(?:of|in)\s+)?{_CLIENT}(?:(?:\s*(?:/|,|&|\band\b|\bor\b|\b(?:like|such\s+as|viz\.?|namely)\b))+\s*(?:{_CLIENT}|(?:any\s+)?(?:(?:large|big|reputed)\s+)?hospitals?\b|R\s*&\s*D\s+organi[sz]ations?\b))+(?<=[a-zA-Z.])(?:\s*,?\s*etc\b\.?)?", re.I)
@@ -1482,6 +1493,7 @@ def _answered(row: Evaluation, solo: str, own: str, texts: list[str], spec: Any,
             row.read.append(s)              # none of the counted works is of the kind it shuts out
         elif _GOVT_RULE_RE.search(s) and set(re.findall(r"[a-z]+", s.lower())) <= _GOVT_TERMS and all(work_client.is_public(w.client) for w in works):
             row.read.append(s)
+    row.read.append(re.compile(r",?\s*\b(?:whether|either)\s+as\s+(?:an?\s+)?(?:main|prime|principal)\s+contractors?\s+or\s+(?:as\s+)?(?:an?\s+)?sub\s*-?\s*contractors?\b", re.I))       # lets more works in
     if any(work_client.is_public(w.client) for w in works):
         row.read.append(_ONE_GOVT_RE)
     if works and not sizes.unclear:
@@ -1829,7 +1841,7 @@ def _credentials(req: Any, text: str, ctx: Context, primary: bool, kind: str) ->
         text = " ; ".join(s for s in sentences(text) if s not in barred)
     groups = creds.parse(text)
     row = Evaluation("NEEDS_REVIEW", kind, need=" and ".join(" or ".join(dict.fromkeys(c.label for c in g)) for g in groups)[:240] or None,
-                     read=[*creds.understood(text), _DEPARTMENTS_RE, _LICENSING_BOARD_RE, _EPF_ESI_RE, *([_LIST_OF_RE] if len(groups) == 1 else [])])
+                     read=[*creds.understood(text), _DEPARTMENTS_RE, _LICENSING_BOARD_RE, _EPF_ESI_RE, *([_LIST_OF_RE] if len(groups) == 1 else []), *([one.group(0)] if len(groups) == 1 and (one := creds.any_of(text)) else [])])
     if not groups:
         return replace(row, confirmable=True, clause_unclear=False,
                        rationale="This asks for a paper we do not check automatically.",
@@ -2136,7 +2148,7 @@ def _about_company(kind: str, text: str, ctx: Context) -> Evaluation | None:
     if kind in ("other", "similar_work", "bid_capacity", "declaration") and (a := clause_company.works_in_hand(text, ctx.company)):
         return _from_answer("other", a, text)
     if kind in ("location", "other") and (a := clause_company.office(text, ctx.company)):
-        return replace(_from_answer("location", a, text), read=[clause_company._OFFICE_RE, clause_company._LIMITS_RE])
+        return replace(_from_answer("location", a, text), read=[clause_company._OFFICE_RE, clause_company._LIMITS_RE, *([a.read] if a.read else [])])
     if kind == "oem_authorisation" and (n := clause_company.years_asked(clause_company.without_maker_words(text))) and not rules.find_amounts(text):
         row = _age(text, n, ctx)        # a letter from the maker does not make the firm older
         if row and row.status == "NON_COMPLIANT":
@@ -2221,6 +2233,8 @@ def _secondary_kinds(primary: str, req: Any, ctx: Context) -> list[tuple[str, st
             out.append((kind, " ; ".join(hit)))
     if primary not in ("certificate", "registration"):
         for s in parts:
+            if primary == "location":       # "registered office in Mumbai / Mira Bhayander Municipal Corporation": places, no enlistment
+                s = re.sub(r"\bregistered\s+(?=(?:\w+\s+)?offices?\b)", " ", s, flags=re.I)
             if _MUST_HOLD_RE.search(s) and (named := [g for g in creds.parse(_WHO_BIDS_RE.sub(" ", s)) if g[0].kind not in _WEAK_CREDS]):
                 if primary in ("turnover", "similar_work", "emd", "net_worth", "solvency", "profit"):
                     named = [g for g in named if g[0].kind not in ("gst", "pan", "tan")]
@@ -2366,9 +2380,14 @@ def _choice(text: str) -> list[tuple[str, str]]:
     return min(found, key=near, default=[])
 
 
+# "Either will do."
+_EITHER_DOES_RE = re.compile(r"\s*[.;,]\s*(?:either|any\s+one)(?:\s+(?:one|of\s+(?:them|these|the\s+two|the\s+above)))?\s+(?:will|shall|would|is)\s+(?:do|suffice|be\s+(?:accepted|acceptable|sufficient|enough)|sufficient|enough|acceptable)\s*\.?\s*$", re.I)
+
+
 def _either(req: Any, parts: list[tuple[str, str]], ctx: Context) -> Evaluation:
     """Met by any one of the ways the clause offers; failed only when every one of them fails."""
     rows = []
+    parts = [(kind, _EITHER_DOES_RE.sub(".", part)) for kind, part in parts]
     for kind, part in parts:
         own = SimpleNamespace(**{**{k: getattr(req, k, None) for k in ("id", "category", "is_mandatory", "clause_ref", "page_number", "citation_status")},
                                  "title": "", "exact_snippet": part, "numeric_value": None, "unit": None})
@@ -2614,7 +2633,16 @@ def evaluate_with(req: Any, ctx: Context) -> Evaluation:
     said_here = squash(getattr(req, "exact_snippet", "") or "")
     if classify(req) in _MEASURED and (only := clause_cases.not_needed(said_here, ctx.tender.estimated_inr)):
         return Evaluation("NOT_APPLICABLE", classify(req), need="Only for bigger tenders", rationale=f"The clause says this is “{only}”. This tender is estimated at {fmt_inr(ctx.tender.estimated_inr)}.")
-    other = _under_its_own_kind(req) or (_stand_in(req, band) if classify(req) in _MEASURED and (band := clause_cases.own_band(said_here, ctx.tender.estimated_inr)) else None)
+    plainer = clause_cases.office_in_english(said_here)
+    if classify(req) in _MEASURED:
+        cost = ctx.tender.estimated_inr
+        plainer = clause_cases.own_band(said_here, cost) or clause_cases.one_of_two(said_here, cost) or clause_cases.own_size(said_here, ctx.company.msme_category) or clause_cases.never_below(said_here)
+    other = _under_its_own_kind(req)
+    if other is None and plainer:
+        other = _stand_in(req, plainer)
+        other.title = "" if clause_cases.office_in_english(said_here) else other.title
+        if getattr(other, "numeric_value", None):
+            other.numeric_value = None        # the extracted figure may be any of those the clause gives
     if other is not None:
         return evaluate_with(other, replace(ctx, requirements=[other if r is req else r for r in ctx.requirements]))
     if (own_bar := _by_group(req, ctx)) is not None:

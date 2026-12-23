@@ -90,8 +90,33 @@ def without_hindi_half(text: str) -> str | None:
     return re.sub(r"\s+", " ", english).strip()
 
 
+# "31 – 3 –2017", "2015- 16 to 2019-20": dates with gaps in them
+_GAP_DATE_RE = re.compile(r"(?<![\d.,/-])(\d{1,2})\s*[-–—]\s*(\d{1,2})\s*[-–—]\s*(20\d\d)(?!\d)")
+_GAP_FY_RE = re.compile(r"(?<![\d.,/-])(20\d\d)\s*[-–—]\s+(\d\d)(?![\d.,%/])")
+_UNITS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+_TENS = {w: 10 * i for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+_WORD_PCT_RE = re.compile(rf"\b(?:({'|'.join(_TENS)})(?:[\s-]+({'|'.join(list(_UNITS)[1:10])}))?|({'|'.join(list(_UNITS)[1:])}))\s+(?=per\s*cent\b|%)", re.I)
+_QUOTED_NUMBER_RE = re.compile(rf"[“\"”‘']({'|'.join(list(_UNITS)[1:])}|\d{{1,2}})[”\"“’'](?=\s*(?:years?|yrs?|months?)\b)", re.I)
+_RUN_ON_RE = re.compile(r"(?<![\w-])(the|of|and|not)([a-z]{7,})\b")
+
+
+def _spelled_pct(m: re.Match) -> str:
+    n = _TENS[m.group(1).lower()] + _UNITS.get((m.group(2) or "").lower(), 0) if m.group(1) else _UNITS[m.group(3).lower()]
+    return f"{n} "
+
+
+def _open_run_on(m: re.Match) -> str:
+    """"theestimated": two known words with the space lost between them."""
+    return f"{m.group(1)} {m.group(2)}" if m.group(2) in _words() and m.group(0).lower() not in _words() else m.group(0)
+
+
 def repair(text: str | None) -> str:
-    t = re.sub(r"\s+", " ", text or "").strip()
+    # Bullets from a symbol font come out as private characters.
+    t = re.sub(r"\s+", " ", re.sub("[\ue000-\uf8ff]", " ", text or "")).strip()
+    t = _GAP_DATE_RE.sub(lambda m: f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if 1 <= int(m.group(2)) <= 12 and int(m.group(1)) <= 31 else m.group(0), t)
+    t = _GAP_FY_RE.sub(lambda m: f"{m.group(1)}-{m.group(2)}" if int(m.group(2)) == (int(m.group(1)) + 1) % 100 else m.group(0), t)
+    t = _WORD_PCT_RE.sub(_spelled_pct, t)
+    t = _RUN_ON_RE.sub(_open_run_on, _QUOTED_NUMBER_RE.sub(r"\1", t))
     t = _SPLIT_VOLTS_RE.sub(lambda m: m.group(1) + m.group(2) if m.group(1) + m.group(2) in _VOLTS else m.group(0), t)
     t = _SPACED_RE.sub(_join_letters, t)
     out, pos = [], 0

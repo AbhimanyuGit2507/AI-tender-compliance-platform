@@ -261,7 +261,8 @@ def parse(text: str | None) -> list[list[Credential]]:
     hits.sort(key=lambda h: h[0])
 
     groups: list[list[Credential]] = []
-    prev_end = None
+    prev_end = prev_start = None
+    chosen = any_of(t)
     contractors = [c for *_, c in hits if c.kind == "contractor"]
     for start, end, cred in hits:
         between = t[prev_end:start] if prev_end is not None else ""
@@ -278,10 +279,23 @@ def parse(text: str | None) -> list[list[Credential]]:
             groups[-1].append(cred)          # "WHO, GMP/CE certificate": any one mark of quality
         elif groups and len(groups) == 1 and re.search(r"\beither\b", t[:start], re.I) and re.search(r"\bor\b", between, re.I) and not re.search(r"\band\b", between, re.I):
             groups[-1].append(cred)          # "either ISO 9001 certification or a valid BIS licence"
+        elif chosen and groups and prev_start is not None and prev_start >= chosen.start("list") and end <= chosen.end("list"):
+            groups[-1].append(cred)
         elif [cred] not in groups:
             groups.append([cred])
+        prev_start = start
         prev_end = end
     return groups
+
+
+# "should hold any one of these: ISO 9001, BIS licence, or ZED certificate"
+_ANY_OF_RE = re.compile(r"\bany\s+(?:one\s+)?of\s+(?:these|the\s+(?:following|below|undermentioned)(?:\s+\w+)?|the\s+certificates?(?:\s+\w+)?)\s*[:-]\s*(?P<list>[^.;:]+)", re.I)
+
+
+def any_of(text: str | None) -> re.Match | None:
+    """The list any one paper of which is enough; None when an "and" in it may ask for more than one."""
+    m = _ANY_OF_RE.search(text or "")
+    return m if m and not re.search(r"\b(?:and|also|with|plus)\b|&", m.group("list"), re.I) else None
 
 
 def understood(text: str | None) -> list[str]:
