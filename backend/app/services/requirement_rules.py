@@ -170,7 +170,7 @@ _MSE_WORDS = r"(?:mses?|msmes?|micro\s*(?:,|and|&|/)?\s*(?:and\s+)?small(?:\s*(?
 _RESERVED_RE = re.compile(rf"\b(?:tender|bid|procurement|participation|work|contract|nit|it)\b[^.;]{{0,40}}?\b(?:reserved|restricted|limited|open|set\s+aside|earmarked|meant)\b[^.;]{{0,40}}?\b{_MSE_WORDS}|"
                           rf"\bonly\s+(?:the\s+)?(?:registered\s+|eligible\s+)?{_MSE_WORDS}\b[^.;]{{0,60}}?\b(?:participate|eligible|bid|quote|apply|allowed|permitted)", re.I)
 _SIMILAR_RE = re.compile(r"\bsimilar\b|\bcompleted\s+works?\b|समान\s+कार्य", re.I)
-_HINDI_KINDS = (("turnover", "टर्नओवर|वार्षिक कारोबार"), ("net_worth", "नेट वर्थ|शुद्ध संपत्ति"), ("solvency", "सॉल्वेंसी|हैसियत प्रमाण"),
+_HINDI_KINDS = (("turnover", "टर्न\\s*ओवर|वार्षिक कारोबार"), ("net_worth", "नेट वर्थ|शुद्ध संपत्ति"), ("solvency", "सॉल्वेंसी|हैसियत प्रमाण|ऋणशोधन"),
                 ("similar_work", "समान कार्य|कार्य अनुभव"), ("emd", "धरोहर राशि|बयाना"), ("registration", "पंजीयन|पंजीकृत|पंजीकरण"), ("profit", "हानि|घाटा"))
 _FROM_ROUTE = {"personnel": "manpower"}
 
@@ -228,7 +228,7 @@ def classify(req: Any) -> str:
 
 _JV_SENT_RE = re.compile(r"\bjoint\s*[-–]?\s*venture|\bconsorti|\bjv\b|\blead\s+(?:partner|member)|\beach\s+partner", re.I)
 _WORDS = {
-    "turnover": r"turn\s*-?\s*over|टर्नओवर|कारोबार", "net_worth": r"net\s*-?\s*worth|नेट वर्थ|शुद्ध संपत्ति", "solvency": r"solven|सॉल्वेंसी|हैसियत",
+    "turnover": r"turn\s*-?\s*over|टर्न\s*ओवर|कारोबार", "net_worth": r"net\s*-?\s*worth|नेट वर्थ|शुद्ध संपत्ति", "solvency": r"solven|सॉल्वेंसी|हैसियत|ऋणशोधन",
     "working_capital": r"working\s+capital|credit\s+(?:line|facilit)|liquid\s+asset", "profit": r"profit|\bloss",
 }
 
@@ -812,6 +812,10 @@ _ENDS_LAST_MONTH_RE = re.compile(r"\b(?:ending|ended|upto|up\s+to|till)\s+(?:on\
 _DONE_AFTER_RE = re.compile(r"\bcomplet\w+\s+(?P<how>on\s+or\s+after|after|since)\s+(?:the\s+)?(?P<day>\d{1,2}[./-]\d{1,2}[./-]20\d\d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\.?,?\s+20\d\d)", re.I)
 
 
+_DAY = r"(?:\d{1,2}[./-]\d{1,2}[./-]20\d\d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\.?,?\s+20\d\d)"
+_BETWEEN_RE = re.compile(rf"\bcomplet\w+\s+(?:between|from|during)\s+{_DAY}\s+(?:and|to|till|upto)\s+{_DAY}", re.I)
+
+
 def _windows(text: str, ctx: Context, years: int) -> list[tuple[date, date]]:
     """
     The look-back period(s) to test. The period ends on the date the clause gives, or on the last day of the month
@@ -822,6 +826,8 @@ def _windows(text: str, ctx: Context, years: int) -> list[tuple[date, date]]:
     dates = find_dates(m.group(0)) if m else []
     if (after := _DONE_AFTER_RE.search(text)) and ctx.tender.bid_date and (day := find_dates(after.group("day"))):
         return [(day[0].date() + timedelta(days=1 if after.group("how").lower() == "after" else 0), ctx.tender.bid_date)]
+    if (span := _BETWEEN_RE.search(text)) and len(ends := find_dates(span.group(0))) == 2 and ends[0] < ends[1]:
+        return [(ends[0].date(), ends[1].date())]
     if not dates and ctx.tender.bid_date and (day := _ENDS_AT_BID_RE.search(text)):
         end = ctx.tender.bid_date - timedelta(days=1 if day.group("before") else 0)
         return [(date(end.year - years, end.month, min(end.day, 28)) + timedelta(days=1), end)]
@@ -943,12 +949,14 @@ def _count_work(w: CompanyWork, text: str, spec: Any, windows: list[tuple[date, 
     else:
         inside = [s <= d <= e for s, e in windows for d in (w.earliest, w.latest)]
         if not any(inside) and not any(w.earliest < s and w.latest > e for s, e in windows):
-            if spec.window_stated or _DONE_AFTER_RE.search(text):
+            if spec.window_stated or _DONE_AFTER_RE.search(text) or _BETWEEN_RE.search(text):
                 return None
             why.append(f"it was completed more than {spec.window_years} years ago")
         elif not all(inside):
             why.append("its completion is close to the edge of the period; add the exact date")
     similar, reason = work_nature.compare(w.name, w.category, need)
+    if not similar and (not need.kinds or not work_nature.nature_of(w.name).kinds - {"civil"}) and work_nature.same_words(w.name, definitions[0] if definitions else ctx.tender.title):
+        similar = True
     if not similar and not w.hypothetical:
         why.append(reason)
     elif not w.hypothetical and (word := _missing_special(text, w.name)):
@@ -1065,10 +1073,15 @@ def _size_words(text: str, s: work_size.Size) -> re.Pattern:
                       r"(?:[\s,]*\b(?:or\s+(?:above|more|higher)|and\s+(?:above|more)|dia(?:meter)?|span|length|long|capacity|in\s+length|size|each)\b)*", re.I)
 
 
+_ONE_GOVT_RE = re.compile(r",?\s*\b(?:out\s+)?of\s+which\s+(?:at\s*least\s+)?one\s+(?:work\s+)?(?:must|should|shall)\s+(?:be|have\s+been)\s+(?:for|with|in)\s+(?:a\s+|any\s+)?(?:government|govt\.?)(?:\s+(?:department|body|organi[sz]ation|client))?", re.I)
+# "no enhancement for later years is allowed"
+_NO_RAISE_RE = re.compile(r"\b(?:and\s+)?no\s+(?:enhancement|escalation|updation|indexation)\b[^.;]*", re.I)
+
+
 def _answered(row: Evaluation, solo: str, own: str, texts: list[str], spec: Any, sub_text: list[str], works: list[CompanyWork], sizes: work_size.Needed) -> None:
     """Tell the leftover check what the matched works answer, and add what a definition elsewhere in the tender still asks."""
     row.words, row.unread = set.intersection(*(_name_words(w) for w in works)) if works else set(), []
-    row.read = [_ENDS_AT_BID_RE, _ENDS_LAST_MONTH_RE, _DONE_AFTER_RE, re.compile(r"\bending\s+(?:on\s+)?(?:the\s+)?\d{1,2}(?:[./-]\d{1,2}[./-]|(?:st|nd|rd|th)?\s*(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s.,]*)20\d\d", re.I), _ANY_KIND_RE if any(
+    row.read = [_ENDS_AT_BID_RE, _ENDS_LAST_MONTH_RE, _BETWEEN_RE, _NO_RAISE_RE, _DONE_AFTER_RE, re.compile(r"\bending\s+(?:on\s+)?(?:the\s+)?\d{1,2}(?:[./-]\d{1,2}[./-]|(?:st|nd|rd|th)?\s*(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s.,]*)20\d\d", re.I), _ANY_KIND_RE if any(
         x in row.words for m in _ANY_KIND_RE.finditer(solo) for x in re.findall(r"[a-z]+", m.group(0).lower()) if x not in ("work", "works", "or")) else ""]
     for m in _PERIOD_RE.finditer(solo):
         if window_years(m.group(0)) == spec.window_years:
@@ -1086,6 +1099,8 @@ def _answered(row: Evaluation, solo: str, own: str, texts: list[str], spec: Any,
             row.read.append(s)              # none of the counted works is of the kind it shuts out
         elif _GOVT_RULE_RE.search(s) and set(re.findall(r"[a-z]+", s.lower())) <= _GOVT_TERMS and all(_is_govt(w.client) for w in works):
             row.read.append(s)
+    if any(_is_govt(w.client) for w in works):
+        row.read.append(_ONE_GOVT_RE)
     if works and not sizes.unclear:
         row.read += [_size_words(solo, s) for s in sizes.sizes]
     if all(_is_govt(w.client) for w in works):
@@ -1198,6 +1213,9 @@ def _similar_work(req: Any, text: str, ctx: Context, primary: bool) -> Evaluatio
     solo = " ; ".join(s for s in sentences(own) if not _JV_SENT_RE.search(s)) or own
     # "credentials of a similar nature of completed work of the minimum value of 40%": one work
     solo = re.sub(r"\b(?:a|any)\s+(?=(?:similar\s+nature\s+of\s+(?:completed\s+)?|similar\s+(?:completed\s+)?)works?\s+of\b)", "one ", solo, flags=re.I)
+    # "road work of Rs. 8 Crore under one single agreement": one work
+    if re.search(r"\b(?:under|in|through)\s+(?:one\s+|a\s+)?single\s+(?:agreement|contract|work\s*order|order)\b", solo, re.I) and not rules.count_phrases(solo)[0]:
+        solo = re.sub(r"\b(completed|executed)\s+(?=(?:[a-z]+\s+){0,3}work\s+(?:of|costing)\b)", r"\1 one ", solo, count=1, flags=re.I)
     # "अनुमानित लागत के 50 प्रतिशत मूल्य का एक समान कार्य": the count is written after its figure
     solo = _HI_VALUE_FIRST_RE.sub(r"\2 \1", solo)
     pseudo = SimpleNamespace(title="", exact_snippet=solo, numeric_value=getattr(req, "numeric_value", None) if primary else None,
@@ -1286,6 +1304,10 @@ def _similar_work(req: Any, text: str, ctx: Context, primary: bool) -> Evaluatio
                            rationale=f"The clause seems to ask for all of these together, not any one: {rule_text.replace('; or ', '; and ')}. "
                                      "Your listed works do not clearly cover all of them.")
         opt, matched = max(spec.options, key=lambda o: o.count), [w for ws in each for w in ws]
+    if (wants := _ONE_GOVT_RE.search(solo)) and (opt or meets(maybe, True)[0]) and counted and not any(_is_govt(k.work.client) or not k.work.client or k.work.hypothetical for k in counted) and all(_COMPANY_RE.search(k.work.client or "") for k in counted):
+        return replace(row, status="NON_COMPLIANT", confirmable=False, disqualifier="Similar work: none is for a government client", shortfall={"text": "One work for a government client needed", "works_needed": 1}, read=[*row.read, wants.group(0)],
+                       rationale=f"The tender asks for {rule_text}, {period}, and at least one of them for a government client. Your works of this size are all for private clients.",
+                       how_to_fix="If you have finished such a work for a government client that is not listed, add it.")
     if opt:
         row.rationale = f"The tender asks for {rule_text}, {period}. You have {opt.count}."
         row.evidence = [{"kind": "work", "label": f"{w.name} ({fmt_inr(w.value_inr)}, completed {w.latest:%Y})"[:200]} for w, _ in matched]
@@ -1793,6 +1815,10 @@ _ROUTE_KINDS: tuple[tuple[str, re.Pattern], ...] = (
 _OR_SPLIT_RE = re.compile(r"[,;.]?\s*(?:\bor\b|/\s*or\b)\s*[:,]?\s+", re.I)
 
 
+# "... or Net Worth Certificate from a Chartered Accountant": the other way starts right after the "or"
+_OR_PAPER_RE = re.compile(r"(?:an?\s+|the\s+|valid\s+|latest\s+|bank\s+)*(?:net\s*-?\s*worth|solvency|line\s+of\s+credit)\s+certificates?\b", re.I)
+
+
 def _routes_in(part: str) -> list[str]:
     hits = [(m.start(), k) for k, rx in _ROUTE_KINDS if (m := rx.search(part))]
     kinds = [k for _, k in sorted(hits)]
@@ -1810,7 +1836,7 @@ def _choice(text: str) -> list[tuple[str, str]]:
         a, b = _routes_in(left), _routes_in(right)
         if len(a) == 1 and len(b) == 1 and a != b:
             stated = [k in ("registration",) or bool(rules.find_amounts(p) or re.search(r"\d\s*%", p)) or k == "net_worth" and bool(re.search(r"\bpositive\b", p, re.I)) for k, p in ((a[0], left), (b[0], right))]
-            if all(stated):
+            if all(stated) or any(stated) and _OR_PAPER_RE.match(right):
                 found.append([(a[0], left), (b[0], right)])
     # Where several places fit, the second way starts right after the "or".
     near = lambda p: min(m.start() for k, rx in _ROUTE_KINDS if k == p[1][0] and (m := rx.search(p[1][1])))  # noqa: E731

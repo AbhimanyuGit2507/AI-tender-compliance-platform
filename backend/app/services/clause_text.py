@@ -85,6 +85,8 @@ _PCT_BASE_RE = re.compile(r"estimated|\bE\b|\becv\b|\becpt\b|tender(?:ed)?\s+(?:
                           r"advertised|probable\s+amount|\bPAC\b|nit\s+(?:cost|value|amount)|cost\s+of\s+(?:the\s+)?work|contract\s+(?:value|cost)|"
                           r"value\s+of\s+(?:the\s+)?(?:work|contract|tender)|project\s+cost|bid\s+value|"
                           r"अनुमानित|निविदा", re.I)
+# "a solvency equal to the estimated cost"
+_WHOLE_COST_RE = re.compile(r"\bequal\s+to\s+(?:the\s+)?estimated\s+cost\b|अनुमानित\s+लागत\s+के\s+बराबर", re.I)
 _STRICT_RE = re.compile(r"(?<!not\s)(?<!no\s)\b(?:more\s+than|exceed\w*|greater\s+than|in\s+excess\s+of)\b", re.I)
 _AT_LEAST_RE = re.compile(r"not\s+(?:be\s+)?less\s+than|at\s*least|minimum|equal\s+to\s+or|or\s+(?:more|above)|"
                           r"no\s+less\s+than|>=|≥|न्यूनतम|कम\s+से\s+कम", re.I)
@@ -142,6 +144,8 @@ def money_threshold(text: str, *, extracted: int | None, estimated_inr: float | 
     near = lambda a, b: b > 0 and abs(a - b) <= max(1, b * 0.01)  # noqa: E731
     pcts = [float(p) for p in PCT_RE.findall(text) if 0 < float(p) <= 200] if _PCT_BASE_RE.search(text) else []
     figures = [a for a in find_amounts(text) if a >= 1000]
+    if not pcts and not figures and _WHOLE_COST_RE.search(text):
+        pcts = [100.0]
     if extracted and not any(near(extracted, f) for f in figures):
         figures.append(extracted)
     if pcts and est:

@@ -42,6 +42,10 @@ class Relief:
     missing: str = ""            # the fact that would settle it
 
 
+# "MSEs are excused from the turnover condition but must still meet this one"
+_BUT_THIS_RE = re.compile(r"\bbut\s+(?:they\s+)?(?:must|shall|should|will\s+have\s+to)\s+(?:still\s+|also\s+)?(?:meet|satisfy|fulfil+)\s+this\b", re.I)
+
+
 def refuses(sentence: str) -> bool:
     """"No relaxation to MSEs", "the usual concession will not be given": nobody is spared anything."""
     return bool(_REFUSES_RE.search(sentence)) and not re.search(r"\b(?:but|except|unless|otherwise|provided)\b", sentence, re.I)
@@ -78,6 +82,8 @@ def settle(sentence: str, company: Any) -> Relief | None:
         return Relief("none")
     if not names_group(sentence):
         return None
+    if _BUT_THIS_RE.search(sentence):
+        return Relief("none")
     if _MSE_RE.search(sentence) and _STARTUP_RE.search(sentence):
         return None
     share = _SHARE_RE.search(sentence) if _REDUCES_RE.search(sentence) else None
