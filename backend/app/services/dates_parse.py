@@ -79,6 +79,16 @@ def _clock(m: re.Match, strict: bool) -> tuple[int, int] | None:
     return _hour(int(m.group("h")), int(m.group("m")), m.group("ap"), m.group("pre")) if marked else None
 
 
+# "5.1.10. Overwriting should be avoided": a clause number at the start of its line, not 5 January 2010
+_CLAUSE_LIKE = re.compile(r"\d{1,2}\.\d{1,2}\.\d\d")
+_CLAUSE_TEXT = re.compile(r"\.?[ \t)]*\n?[ \t]*(?!(?:at|up\s*to|by|till|to|on|hrs?|hours|from|and|noon|or)\b)[A-Za-z(]", re.I)
+
+
+def _is_clause_number(t: str, m: re.Match) -> bool:
+    return bool(_CLAUSE_LIKE.fullmatch(m.group()) and not re.search(r"(?:^|\.)0", m.group()[:5]) and not t[t.rfind("\n", 0, m.start()) + 1:m.start()].strip()
+                and _CLAUSE_TEXT.match(t, m.end()))
+
+
 def find_dates(text: str | None) -> list[When]:
     """Every calendar date in `text`, with the time written beside it when there is one."""
     if not text:
@@ -86,6 +96,8 @@ def find_dates(text: str | None) -> list[When]:
     t = fold_digits(text)
     out = []
     for m in _DATE_RE.finditer(t):
+        if _is_clause_number(t, m):
+            continue
         g = m.groupdict()
         i = next(n for n in "1234" if g[f"d{n}"])
         month = g[f"m{i}"]

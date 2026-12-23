@@ -22,7 +22,7 @@ from app.services.clause_split import norm_ref
 from app.services.clause_text import find_dates, fmt_inr
 from app.services.dates_parse import When, fold_digits
 from app.services.dates_parse import find_dates as find_times
-from app.services.money_parse import find_amounts, find_money
+from app.services.money_parse import _SMALL, find_amounts, find_money
 from app.services.requirement_rules import classify
 from app.services.search_text import tsvector
 
@@ -39,7 +39,7 @@ class Field:
     def cite_key(self) -> str:
         """The name this fact's citation has in summary_jsonb["citations"] (services/ingestion.py)."""
         return {"emd_inr": "emd", "estimated_value_inr": "estimated_value", "tender_fee_inr": "tender_fee",
-                "pre_bid_meeting_date": "pre_bid_meeting"}.get(self.key, self.key)
+                "pre_bid_meeting_date": "pre_bid_meeting", "bid_opening_date": "bid_opening"}.get(self.key, self.key)
 
 
 def _f(key: str, label: str, kind: str, pattern: str, column: bool = True) -> Field:
@@ -56,8 +56,11 @@ FIELDS = (
     _f("contract_period_years", "Completion period", "years", r"(?:completion|contract)\s+period|period\s+of\s+(?:completion|contract)|time\s+(?:for|of)\s+completion"),
     _f("closing_at", "Last date to submit", "date",
        r"(?:submission|closing|due)\s*(?:end\s*)?(?:date|time)|last\s+date|end\s+date|date\s+(?:and\s+time\s+)?(?:of|for)\s+(?:bid\s+|tender\s+|online\s+)*(?:submission|closing)"),
+    _f("bid_opening_date", "Technical bid opening", "date",
+       r"\b(?:technical|bids?|tenders?|offers?|covers?|packets?|envelopes?)\b[^.;,]{0,40}\bopen(?:ing|ed)\b|\bopening\s+(?:date|time|of)|\bdate\b[^.;,]{0,25}\bopening", column=False),
 )
 BY_KEY = {f.key: f for f in FIELDS}
+_PRICE_OPENING_RE = re.compile(r"\b(?:financial|price|commercial)\b[^.;]{0,30}\bopen|\bopen\w*\s+(?:of\s+)?(?:the\s+)?(?:financial|price|commercial)", re.I)
 _OPENING_RE = re.compile(r"\bopening\b", re.I)
 _DELETED_RE = re.compile(r"\b(?:deleted|withdrawn|removed|dispensed\s+with|stands?\s+cancelled|omitted)\b", re.I)
 _REPLACED_RE = re.compile(r"\b(?:replaced|substituted|instead|read\s+as|now\s+reads?|amended|revised|modified|added)\b", re.I)
@@ -73,9 +76,11 @@ def current_value(tender: Any, field: Field) -> Any:
 def field_of(name: str, text: str) -> Field | None:
     """The tender field a change is about, from its short name first, then its text."""
     for source in (name, text):
-        found = next((f for f in FIELDS if f.pattern.search(source or "")), None)
-        if found and not (found.key == "closing_at" and _OPENING_RE.search(source) and not re.search(r"submission|closing", source, re.I)):
-            return found
+        found = [f for f in FIELDS if f.pattern.search(source or "")]
+        if found and found[0].key == "closing_at" and _OPENING_RE.search(source) and not re.search(r"submission|closing", source, re.I):
+            found = found[1:]
+        if found and not (found[0].key == "bid_opening_date" and _PRICE_OPENING_RE.search(source)):
+            return found[0]
     return None
 
 
@@ -91,13 +96,56 @@ _BID_DATE_RE = re.compile(r"(?:\b(?:bids?|tenders?|offers?|online|proposals?|quo
 _CLOCK_RE = re.compile(r"\b\d{1,2}\s*[:.]\s*\d{2}\b|\b\d{1,2}\s*(?:a\.?\s?m|p\.?\s?m)\b|\b\d{3,4}\s*(?:hrs?|hours?)\b|\bnoon\b|\bmid\s*-?\s*night\b|\bo['’]?\s*clock\b|\bhrs?\b|\bhours?\b|बजे", re.I)
 
 
+_SAME_AS_BEFORE_RE = re.compile(r"\b(?:remains?|stands?|shall\s+remain|will\s+remain|is|are)\s+(?:the\s+)?(?:unchanged|unaltered|same)\b|\bno\s+change\b", re.I)
+_EVENTS = (("pre_bid_meeting_date", re.compile(r"\bpre\s*-?\s*bid\b", re.I)), ("bid_opening_date", re.compile(r"\bopen(?:ing|ed|s)?\b", re.I)),
+           ("closing_at", re.compile(r"\b(?:submission|submitted|clos(?:ing|es|ed)|due\s+date|last\s+date|end\s+date|receipt)\b", re.I)), ("other", _PRICE_OPENING_RE))
+
+
+def _sentences(t: str) -> list[tuple[int, int]]:
+    ends = [m.end() for m in re.finditer(r"(?<!\bi\.e)(?<!\be\.g)(?<!\bviz)(?<!\bNo)(?<!\bRs)(?<!\bdt)[.;](?=\s|$)(?!(?<=\bhrs\.)\s+(?-i:[a-z]))", t, re.I)]
+    return [(a, b) for a, b in zip([0, *ends], [*ends, len(t)]) if t[a:b].strip()]
+
+
+def _blank(t: str, start: int, end: int) -> str:
+    return t[:start] + " " * (end - start) + t[end:]
+
+
+def _own_words(field: Field, t: str) -> str:
+    """The text without the dates that belong to something else: what stays as it was, and other events named beside this one."""
+    spans = _sentences(t)
+    same = [(a, b) for a, b in spans if _SAME_AS_BEFORE_RE.search(t[a:b])]
+    if len(same) < len([1 for a, b in spans if find_times(t[a:b])]):
+        for a, b in same:
+            t = _blank(t, a, b)
+    if field.key == "closing_at":
+        return t  # a deadline is read only when nothing else could be meant: _another_date
+    events, last = [], None
+    for a, b in _sentences(t):
+        at, last = a, None
+        for w in find_times(t[a:b]):
+            lead = t[at:a + w.start]
+            hits = [(m.end(), key) for key, rx in _EVENTS for m in rx.finditer(lead)]
+            last = max(hits)[1] if hits else last
+            events.append((a + w.start, a + w.end, last))
+            at = a + w.end
+    if any(key == field.key for _, _, key in events):
+        for a, b, key in events:
+            if key != field.key:
+                t = _blank(t, a, b)
+        return t
+    return t if not any(key for _, _, key in events) else re.sub(r"\d", " ", t)
+
+
+_BY_DAYS_RE = re.compile(r"\b(?:extended|postponed|advanced|preponed)\s+(?:further\s+)?(?:by|for)\s+(?:a\s+(?:further\s+)?period\s+of\s+)?(\w+)\s*(?:\(\s*\w+\s*\)\s*)?(days?|weeks?)", re.I)
+
+
 def _date_value(field: Field, text: str, old: Any) -> str | None:
     """
     The new date, with its hour when the text gives one. None whenever another reading is possible: more than one new
     day, an hour that is written but not understood, or a date that is the last date of something else.
     """
     was = (find_times(str(old).replace("T", " ")) or [None])[0] if old else None
-    t = fold_digits(text)
+    t = _own_words(field, fold_digits(text))
     found = [w for w in find_times(t) if was is None or w.value.date() != was.value.date()]
     if not found:
         # Only the hour of the same day may have changed.
@@ -107,6 +155,10 @@ def _date_value(field: Field, text: str, old: Any) -> str | None:
         return None
     if field.key == "closing_at" and _another_date(t, found):
         return None
+    if was is not None and (by := _BY_DAYS_RE.search(t)):  # "extended by seven days, i.e. up to ...": both must say the same day
+        n = int(by.group(1)) if by.group(1).isdigit() else _SMALL.get(by.group(1).lower())
+        if n and abs((found[0].value.date() - was.value.date()).days) != n * (7 if by.group(2).lower().startswith("w") else 1):
+            return None
     timed = {w.value for w in found if w.has_time}
     if len(timed) == 1:
         return timed.pop().isoformat(timespec="minutes")
@@ -128,9 +180,7 @@ def _date_value(field: Field, text: str, old: Any) -> str | None:
 def _another_date(t: str, found: list[When]) -> bool:
     """Whether the date may be the last date of something else. The words that say so stand in the same sentence."""
     for w in found:
-        start = max((m.end() for m in re.finditer(r"[.;](?=\s)", t[:w.start])), default=0)
-        end = next((w.end + m.start() for m in re.finditer(r"[.;](?=\s|$)", t[w.end:])), len(t))
-        around = t[start:end]
+        around = next((t[a:b] for a, b in _sentences(t) if a <= w.start < b), t)
         if _OTHER_DATE_RE.search(around) or not _BID_DATE_RE.search(around):
             return True
     return False
