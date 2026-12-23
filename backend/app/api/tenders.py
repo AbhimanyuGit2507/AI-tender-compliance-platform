@@ -41,7 +41,7 @@ STALE_PROCESSING_MSG = "Processing was interrupted. Re-upload the document."
 
 # Summary keys written by the eligibility evaluation; hidden until "eligibility" is paid.
 ELIGIBILITY_SUMMARY_KEYS = ("eligibility_verdict", "disqualification_reasons", "credit_guard_active",
-                            "profile_completeness_pct")
+                            "profile_completeness_pct", "eligibility_fingerprint")
 
 
 def _iso(dt: datetime | None) -> str | None:

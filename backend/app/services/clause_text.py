@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from functools import lru_cache
 from typing import Any
 
 from app.services.money_parse import find_amounts
@@ -44,6 +45,11 @@ def squash(text: str | None) -> str:
 
 def sentences(text: str | None) -> list[str]:
     """Split on ; and full stops, but not after Rs. / No. / Cl. or inside 10.00."""
+    return list(_sentences(text or ""))
+
+
+@lru_cache(maxsize=4096)
+def _sentences(text: str) -> list[str]:
     t = squash(text)
     out, start = [], 0
     for m in re.finditer(r"[.;।](?=\s|$)", t):

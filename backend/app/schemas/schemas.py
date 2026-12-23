@@ -176,6 +176,7 @@ class PreBidQueryDraft(BaseModel):
     existing_provision: str
     requested_relaxation: str
     justification: str
+    page: int | None = None
 
 
 class ComplianceResultRead(BaseModel):
@@ -189,6 +190,9 @@ class ComplianceResultRead(BaseModel):
     pre_bid_query_draft: PreBidQueryDraft | None = None
     requirement: TenderRequirementRead | None = None
     evidence: list[dict[str, Any]] = Field(default_factory=list)
+    # {kind, kind_label, need, have, shortfall {text, amount_inr}, how_to_fix, basis, confirmable, citation}
+    details: dict[str, Any] | None = None
+    user_answer: dict[str, Any] | None = None
     model_config = ConfigDict(from_attributes=True)
 
     @field_validator("evidence", mode="before")
@@ -213,6 +217,10 @@ class ComplianceMatrixResponse(BaseModel):
     analyzed_company_docs: list[dict[str, Any]] = []
     math_checks: dict[str, Any] = {}
     credit_guard_active: bool = False
+    decision: dict[str, Any] | None = None      # go / no-go summary (services/verdict.decision)
+    path: list[dict[str, Any]] = []             # what settles each failed or open condition
+    routes: list[dict[str, Any]] = []           # joint venture, relief, pre-bid question: what this tender allows
+    needs_recheck: bool = False                 # saved results are older than the papers or the tender
 
 
 # ── Corrigendum Schemas ──────────────────────────────────────────────
@@ -220,13 +228,20 @@ class ComplianceMatrixResponse(BaseModel):
 class CorrigendumChangeRead(BaseModel):
     id: uuid.UUID
     tender_id: uuid.UUID
-    corrigendum_doc_id: uuid.UUID
+    corrigendum_doc_id: uuid.UUID | None = None
     target_req_id: uuid.UUID | None = None
     field_name: str
     original_text: str
     updated_text: str
     impact_type: ImpactType
     impact_summary: str | None = None
+    page_number: int | None = None
+    citation_status: str | None = None
+    field_key: str | None = None
+    old_value_jsonb: Any | None = None
+    new_value_jsonb: Any | None = None
+    status: str = "pending"
+    applied_at: datetime | None = None
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
 

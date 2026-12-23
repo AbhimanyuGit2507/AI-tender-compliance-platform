@@ -150,6 +150,21 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_blog_posts_slug ON blog_posts (slug)",
     "ALTER TABLE blog_posts DROP CONSTRAINT IF EXISTS blog_posts_slug_key",
     "CREATE INDEX IF NOT EXISTS ix_tender_comments_tender_id ON tender_comments (tender_id)",
+    # 0015_verdict
+    "ALTER TABLE compliance_results ADD COLUMN IF NOT EXISTS details_jsonb JSONB NULL",
+    "ALTER TABLE compliance_results ADD COLUMN IF NOT EXISTS user_answer_jsonb JSONB NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS page_number INTEGER NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS citation_status VARCHAR(16) NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS field_key VARCHAR(48) NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS old_value_jsonb JSONB NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS new_value_jsonb JSONB NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'pending'",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS applied_at TIMESTAMP NULL",
+    # Works and certificates that were filled from a document with an assumed year or expiry go back to the user to confirm.
+    "UPDATE company_facts SET valid_until = NULL WHERE source_type = 'document_ai_extracted' "
+    "AND valid_until::date = DATE '2028-03-31'",
+    "UPDATE company_facts SET verification_status = 'needs_confirmation' WHERE source_type = 'document_ai_extracted' "
+    "AND verification_status = 'verified' AND fact_category IN ('project', 'certification')",
 ]
 
 
