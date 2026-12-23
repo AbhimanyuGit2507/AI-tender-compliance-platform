@@ -115,6 +115,8 @@ function Pack({ t, pack, onMake, making }) {
       {pack.covers.map((c, n) => {
         const items = pack.items.filter((x) => x.cover === c.no);
         const live = items.filter((x) => !['after_award', 'left_out'].includes(x.state));
+        const done = live.every((x) => x.state === 'ready');
+        const filled = live.some((x) => x.has_document || x.files.length || x.attachments.some((a) => a.has_file));
         return (
           <section key={c.no} className="panel" aria-label={`Cover ${c.no}: ${c.name}`}>
             <div className="panel-head pack-cover">
@@ -122,7 +124,7 @@ function Pack({ t, pack, onMake, making }) {
                 <h2>Cover {c.no}: {c.name}</h2>
                 <p className="xsmall muted row">{live.filter((x) => x.state === 'ready').length} of {live.length} ready{n === 0 && pack.covers_source && <Source cite={pack.covers_source} />}</p>
               </div>
-              <Button size="sm" icon={Download} loading={busy === c.no} disabled={!live.length} onClick={() => download(c.no, { format: 'pdf', cover: c.no }, `${fileName(t)}_${c.folder}.pdf`)}>One PDF</Button>
+              <Button size="sm" icon={Download} loading={busy === c.no} disabled={!filled} onClick={() => download(c.no, { format: 'pdf', cover: c.no }, `${fileName(t)}_${c.folder}${done ? '' : '_NOT_COMPLETE'}.pdf`)}>One PDF</Button>
             </div>
             {items.length === 0 ? <p className="panel-body small muted">Nothing found for this cover. Add what the portal asks for.</p>
               : <ul className="pack-list">{items.map((x) => <PackItem key={x.id} tenderId={t.id} item={x} onPreview={setPreview} />)}</ul>}

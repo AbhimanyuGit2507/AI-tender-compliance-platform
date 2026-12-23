@@ -153,11 +153,13 @@ async def test_upload_replaces_the_draft_in_the_zip(router):
         assert item["state"] == "ready" and item["files"][0]["pages"] == 1
         z = zipfile.ZipFile(io.BytesIO((await c.get(f"{base}/pack/download", headers=h)).content))
         names = z.namelist()
-        assert "Still_to_do.pdf" in names and "One_PDF_per_cover/02_Technical.pdf" in names
+        assert "Still_to_do.pdf" in names and "One_PDF_per_cover/02_Technical_NOT_COMPLETE.pdf" in names
         assert any(n.startswith("After_award/") for n in names) and not any("Annexure_V_" in n and n.startswith("02_") for n in names)
         aff = next(n for n in names if n.startswith("02_Technical/") and "Affidavit" in n)
         assert "DRAFT" not in aff and z.read(aff) == signed.tobytes() or pymupdf.open(stream=z.read(aff), filetype="pdf")[0].get_text().strip() == "SIGNED AFFIDAVIT"
         assert not any(n.startswith("Word_files") and "Affidavit" in n for n in names)
+        assert not any(n.startswith("One_PDF_per_cover/01") for n in names), "an empty cover gives no PDF"
+        assert (await c.get(f"{base}/pack/download?format=pdf&cover=1", headers=h)).status_code == 422
         merged = (await c.get(f"{base}/pack/download?format=pdf&cover=2", headers=h)).content
         with pymupdf.open(stream=merged, filetype="pdf") as doc:
             index = unicodedata.normalize("NFKC", doc[0].get_text())  # the font joins "ffi"

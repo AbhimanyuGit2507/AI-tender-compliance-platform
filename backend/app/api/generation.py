@@ -274,7 +274,10 @@ async def download_pack(tender_id: uuid.UUID, format: Literal["zip", "pdf", "doc
         if cover is None:
             raise HTTPException(status_code=422, detail="Choose a cover.")
         folder = next(c["folder"] for c in view.covers if c["no"] == cover)
-        return _attachment(await view.pdf(cover), "application/pdf", f"{name}_{folder}.pdf")
+        content = await view.pdf(cover)
+        if content is None:
+            raise HTTPException(status_code=422, detail="This cover has no papers yet.")
+        return _attachment(content, "application/pdf", f"{name}_{folder}.pdf")
     if format == "docx":
         return _attachment(await view.docx(cover), DOCX, f"{name}{f'_cover_{cover}' if cover else ''}.docx")
     return _attachment(await view.zip(), "application/zip", f"{name}.zip")

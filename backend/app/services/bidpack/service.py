@@ -204,7 +204,7 @@ class View:
         price = await priced_boq(self.i, self.price)
         return await asyncio.to_thread(files.build_zip, self.covers, now, later, todo, *self._head, price_file=price)
 
-    async def pdf(self, cover_no: int) -> bytes:
+    async def pdf(self, cover_no: int) -> bytes | None:
         cover = next(c for c in self.covers if c["no"] == cover_no)
         now, _ = await self.parts({cover_no})
         return await asyncio.to_thread(files.cover_pdf, cover, now, *self._head)

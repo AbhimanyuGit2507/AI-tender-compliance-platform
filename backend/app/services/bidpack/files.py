@@ -73,8 +73,12 @@ def index_paper(cover_name: str, rows: list[tuple[str, str]], ref: str, company:
     return Paper("Index", blocks, ref, company)
 
 
-def cover_pdf(cover: dict, parts: list[Part], ref: str, company: str, work: str) -> bytes:
-    """All papers of one cover in order, behind an index with page numbers."""
+def unfinished(parts: list[Part]) -> bool:
+    return any(p.item.state in (NEEDS_YOU, NEEDS_OTHER) for p in parts)
+
+
+def cover_pdf(cover: dict, parts: list[Part], ref: str, company: str, work: str) -> bytes | None:
+    """All papers of one cover in order, behind an index with page numbers. None when there is nothing to put in."""
     docs: list[tuple[str, pymupdf.Document | None]] = []
     for p in parts:
         if p.files:
@@ -90,6 +94,8 @@ def cover_pdf(cover: dict, parts: list[Part], ref: str, company: str, work: str)
                 docs.append((f"{p.item.title}: {names}", None))
         elif p.paper is not None:
             docs.append((p.item.title, pymupdf.open(stream=render_pdf.render(p.paper), filetype="pdf")))
+    if not docs:
+        return None
     front = 1
     index = b""
     for _ in range(2):  # the index knows its own length only after the first try
@@ -147,7 +153,8 @@ def build_zip(covers: list[dict], parts: list[Part], later: list[Part], todo: Pa
         z.writestr("Still_to_do.pdf", render_pdf.render(todo))
         for c in covers:
             mine = [p for p in parts if p.item.cover == c["no"]]
-            z.writestr(f"One_PDF_per_cover/{c['folder']}.pdf", cover_pdf(c, mine, ref, company, work))
+            if whole := cover_pdf(c, mine, ref, company, work):
+                z.writestr(f"One_PDF_per_cover/{c['folder']}{'_NOT_COMPLETE' if unfinished(mine) else ''}.pdf", whole)
             n = 0
             for p in mine:
                 if not p.files and p.paper is None:

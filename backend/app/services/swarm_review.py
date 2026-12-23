@@ -140,7 +140,7 @@ LEGAL REVIEW MANDATE:
 1. Identify any debarment, blacklisting, or negative list disqualification clauses.
 2. Check Joint Venture (JV) restrictions, lead member equity thresholds, and joint liability terms.
 3. Review EMD forfeiture conditions and mandatory litigation history disclosures.
-4. Flag any GFR 170 MSME EMD waiver confusion (civil works do NOT permit MSME EMD exemption).
+4. Flag an MSE exemption from EMD that is claimed although the tender text does not grant it. Go by the tender text, not by a general rule.
 
 Requirements Excerpt:
 {req_text}
