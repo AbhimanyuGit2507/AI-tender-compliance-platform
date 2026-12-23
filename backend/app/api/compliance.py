@@ -19,12 +19,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
 from app.models import CompanyFact, ComplianceResult, Tenant, Tender, TenderRequirement
 from app.schemas.schemas import ComplianceMatrixResponse, ComplianceResultRead
 from app.services import credits as credits_svc
-from app.services import eligibility, prebid_letter, verdict
+from app.services import clause_reader, eligibility, prebid_letter, verdict
 from app.services.clause_text import req_money
 from app.services.requirement_rules import RESOLVED
 
@@ -130,13 +131,25 @@ async def run_compliance_check(tender_id: uuid.UUID, db: AsyncSession = Depends(
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "eligibility", tender_id)
     await db.commit()
     try:
-        return await evaluate_compliance_for_tenant(db=db, tender_id=tender_id, tenant_id=user.tenant_id)
+        result = await evaluate_compliance_for_tenant(db=db, tender_id=tender_id, tenant_id=user.tenant_id)
     except BaseException as exc:
         if not charge.idempotent:
             await db.rollback()
             await credits_svc.refund(db, user.tenant_id, tender_id, "eligibility", f"eligibility_failed:{type(exc).__name__}")
             await db.commit()
         raise
+    # The check is saved and paid for by now: outside the refund above, so nothing that happens here can give the credits back.
+    await _explain_open_clauses(db, tender_id, user.tenant_id)
+    return result
+
+
+async def _explain_open_clauses(db: AsyncSession, tender_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
+    if not get_settings().eligibility_clause_reader:
+        return
+    try:
+        await clause_reader.read_open_rows(db, await eligibility.load(db, tender_id, tenant_id))
+    except Exception as exc:
+        logger.warning("clause_read_skipped", tender_id=str(tender_id), error=str(exc)[:200])
 
 
 _Inr = Field(default=None, ge=0, le=1e13)

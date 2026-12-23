@@ -110,6 +110,9 @@ class Settings(BaseSettings):
     # Ask: a second, small AI call reads each answer against the text it cites. Off or too slow: more answers say "compare".
     ask_second_reader: bool = True
     ask_second_reader_timeout_seconds: float = 8.0
+    # Eligibility: after a paid check, a small AI call explains the clause words our rules could not place. It decides nothing.
+    eligibility_clause_reader: bool = True
+    eligibility_clause_reader_timeout_seconds: float = 8.0
 
     # ── Local / Free LLM Options (Ollama) ───────────────────────────
     ollama_base_url: str = "http://localhost:11434/v1"

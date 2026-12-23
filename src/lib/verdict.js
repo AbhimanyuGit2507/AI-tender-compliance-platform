@@ -33,6 +33,12 @@ export function factSummary(fact) {
 /** One tap is enough only when the user has nothing left to fill in. */
 export const readyToConfirm = (fact) => !(fact.missing || []).length;
 
+/** Failures and missing papers first, then the clauses that look quick to confirm together, then the rest. */
+export function quickTogether(path = []) {
+  const rank = (p) => (p.status === 'NON_COMPLIANT' ? 0 : p.status === 'MISSING' ? 1 : p.reading?.quick ? 2 : 3);
+  return path.map((p, i) => [rank(p), i, p]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, , p]) => p);
+}
+
 /** Rows already shown in the path are not listed twice. */
 export function withoutPath(groups, path = []) {
   const shown = new Set(path.map((p) => p.requirement_id));

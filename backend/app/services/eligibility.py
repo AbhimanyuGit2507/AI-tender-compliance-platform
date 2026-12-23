@@ -22,7 +22,7 @@ from app.models import (
     Tender,
     TenderRequirement,
 )
-from app.services import prebid_letter, verdict
+from app.services import clause_reader, prebid_letter, verdict
 from app.services.clause_text import sentences
 from app.services.company_profile import CompanyProfile
 from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage
@@ -183,4 +183,6 @@ def view(data: Loaded, a: verdict.Assessment, today: date | None = None) -> dict
     """Go / no-go, path and routes for the Eligibility tab."""
     today = today or today_ist()
     ways = verdict.routes(data.ctx, today)
-    return {"decision": verdict.decision(a, data.ctx, today), "path": verdict.path(a, ways), "routes": ways}
+    readings = clause_reader.for_page(data.tender, a.open_rows)  # an AI explanation beside a row; no row is decided by it
+    path = [{**p, "reading": readings.get(p["requirement_id"])} for p in verdict.path(a, ways)]
+    return {"decision": verdict.decision(a, data.ctx, today), "path": path, "routes": ways}
