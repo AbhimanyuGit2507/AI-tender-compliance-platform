@@ -56,6 +56,11 @@ def table(rows: list[list[Any]], header: bool = True, widths: list[int] | None =
     return out
 
 
+def signature(rows: list[list[Any]], widths: list[int]) -> dict:
+    """A borderless grid that stays on one page: the signing part of a paper."""
+    return {**table(rows, header=False, widths=widths, borders=False), "t": "sign"}
+
+
 def runs_text(runs: list[dict]) -> str:
     return "".join(r.get("x", "") for r in runs)
 

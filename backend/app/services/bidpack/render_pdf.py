@@ -6,12 +6,12 @@ import io
 
 import pymupdf
 
-from app.services.bidpack.render_docx import Paper, column_widths, letterhead_parts
+from app.services.bidpack.render_docx import Paper, cell_runs, column_widths, letterhead_parts
 
 A4 = pymupdf.paper_rect("a4")
 LEFT, RIGHT, TOP, BOTTOM = 62, 57, 62, 56
 _CSS = """
-body{font-family:serif;font-size:11pt;line-height:1.3;color:#000}
+body{margin:0;font-family:serif;font-size:11pt;line-height:1.3;color:#000}
 h1{font-size:13.5pt;margin:4pt 0 7pt 0} h2{font-size:12pt;margin:9pt 0 5pt 0}
 h3{font-size:11pt;margin:8pt 0 4pt 0} h4{font-size:11pt;font-style:italic;margin:8pt 0 4pt 0}
 p{margin:0 0 6pt 0} table{border-collapse:collapse;width:100%;margin:4pt 0 8pt 0}
@@ -38,13 +38,13 @@ def _table(b: dict) -> str:
     rows, shares = b["rows"], column_widths(b)
     cols = len(shares)
     size = 11 if b["t"] == "sign" else 9.5 if cols <= 5 else 8.5 if cols <= 8 else 7.5
-    points = A4.width - LEFT - RIGHT
+    points = A4.width - LEFT - RIGHT - 4
     out = [f'<table class="{"g" if b.get("borders", True) else "n"}" style="font-size:{size}pt">']
     for i, row in enumerate(rows):
         head = i == 0 and b.get("header")
         out.append("<tr>")
         for c in range(cols):
-            cell = _runs(row[c]) if c < len(row) and row[c] else "&nbsp;"
+            cell = _runs(cell_runs(row[c], cols)) if c < len(row) and row[c] else "&nbsp;"
             style = f"width:{points * shares[c] / 100 - 11:.0f}pt" + (";background-color:#e9edf2;text-align:center" if head else "")
             out.append(f'<td style="{style}">{"<b>" + cell + "</b>" if head else cell}</td>')
         out.append("</tr>")

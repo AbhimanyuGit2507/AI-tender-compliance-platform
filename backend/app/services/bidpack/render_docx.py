@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -168,6 +169,7 @@ def _header_footer(section, paper: Paper) -> None:
         fp.add_run(lh["footer_text"]).font.size = Pt(8.5)
         _rule(fp, "top")
         fp = footer.add_paragraph()
+    fp.style = "Normal"  # the Footer style has a centre tab of its own
     fp.paragraph_format.tab_stops.add_tab_stop(width, WD_TAB_ALIGNMENT.RIGHT)
     r = fp.add_run(f"{paper.company}\tPage " if paper.company else "\tPage ")
     r.font.size, r.font.color.rgb = Pt(9), GREY
@@ -189,6 +191,13 @@ def _row_flag(row, name: str) -> None:
     row._tr.get_or_add_trPr().append(el)
 
 
+def cell_runs(runs: list[dict], cols: int) -> list[dict]:
+    """In a table of several columns the heading already says what is missing: a short mark keeps the row readable."""
+    if cols < 4:
+        return runs
+    return [{**r, "x": re.sub(r"_+ \[fill:.*\]", "______ [fill]", r["x"], flags=re.S)} if r.get("k") == "blank" else r for r in runs]
+
+
 def column_widths(b: dict) -> list[float]:
     """Column shares in percent: the ones given, else by the longest word and the amount of text in each column."""
     rows = b["rows"]
@@ -198,10 +207,10 @@ def column_widths(b: dict) -> list[float]:
         return [w * 100 / total for w in b["widths"]]
     weights = []
     for c in range(n):
-        texts = ["".join(x["x"] for x in r[c]) for r in rows if c < len(r)]
+        texts = ["".join(x["x"] for x in cell_runs(r[c], n)) for r in rows if c < len(r)]
         longest_word = max((len(w) for t in texts for w in t.split()), default=1)
         typical = max((min(len(t), 60) for t in texts), default=1)
-        weights.append(max(4.0, longest_word * 1.1, typical * 0.75))
+        weights.append(max(4.0 if c == 0 else 9.0, longest_word * 1.1, typical * 0.75))
     total = sum(weights)
     return [w * 100 / total for w in weights]
 
@@ -217,6 +226,8 @@ def _add_table(doc, b: dict) -> None:
     if b.get("borders", True):
         t.style = "Table Grid"
     shares = column_widths(b)
+    for col, share in zip(t.columns, shares):  # Word needs the grid as well as the cells
+        col.width = Mm(TEXT_WIDTH_MM * share / 100)
     size = 10 if cols <= 5 else 9 if cols <= 8 else 8
     for i, row in enumerate(rows):
         tr = t.add_row()
@@ -232,7 +243,7 @@ def _add_table(doc, b: dict) -> None:
             p.paragraph_format.line_spacing = 1.0
             if b["t"] == "sign" and i < len(rows) - 1:
                 p.paragraph_format.keep_with_next = True
-            runs = row[c] if c < len(row) else []
+            runs = cell_runs(row[c], cols) if c < len(row) else []
             if i == 0 and b.get("header"):
                 runs = [{**r, "b": True} for r in runs]
                 p.alignment = WD_ALIGN_PARAGRAPH.CENTER

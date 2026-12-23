@@ -12,7 +12,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Callable
 
-from app.services.bidpack.blocks import from_markdown, heading, para, run, table
+from app.services.bidpack.blocks import from_markdown, heading, para, run, signature, table
 from app.services.bidpack.fields import fy_label, ist_today
 from app.services.bidpack.fill import Filler
 from app.services.bidpack.money import dec, group, rupees, rupees_words
@@ -61,10 +61,10 @@ def _subject(f: Filler, what: str) -> list[dict]:
 
 def _sign(f: Filler, who: str = "Authorised signatory") -> list[dict]:
     left = [[run("Place: "), f.get("place")], [run(f"Date: {LINE}")], [run("Company seal:")]]
-    right = [[run("For "), f.get("company_name", b=True)], [run("\n\n" + LINE)], [run(f"Signature of the {who.lower()}")],
+    right = [[run("For ", b=True), f.get("company_name", b=True)], [run("\n\n" + LINE)], [run(f"Signature of the {who.lower()}")],
              [run("Name: "), f.get("signatory_name")], [run("Designation: "), f.get("signatory_designation")]]
     rows = [[left[i] if i < len(left) else [], right[i]] for i in range(len(right))]
-    return [para(""), {"t": "sign", "rows": rows, "header": False, "borders": False, "widths": [46, 54]}]
+    return [para(""), signature(rows, [46, 54])]
 
 
 def _particulars(f: Filler) -> dict:
@@ -155,9 +155,9 @@ def turnover(f: Filler, c: FormContext) -> list[dict]:
     if c.asks_solvency:
         extra.append([run("Bank solvency (certificate enclosed separately): Rs. "), f.amount("solvency", f.profile.solvency, "Solvency amount, in rupees")])
     return [*out, *[para(e) for e in extra], para([run("This certificate is issued at the request of the bidder for Tender No. "), f.get("tender_ref"), run(".")]),
-            para(""), {"t": "sign", "header": False, "borders": False, "widths": [46, 54], "rows": [
+            para(""), signature(widths=[46, 54], rows=[
                 [[run(f"Place: {LINE}")], [run("\n\n" + LINE)]], [[run(f"Date: {LINE}")], [run("Signature and seal of the Chartered Accountant")]],
-                [[run(f"UDIN: {LINE}")], [run(f"Name: {LINE}")]], [[], [run(f"Membership No.: {LINE}")]], [[], [run(f"Firm Registration No.: {LINE}")]]]}]
+                [[run(f"UDIN: {LINE}")], [run(f"Name: {LINE}")]], [[], [run(f"Membership No.: {LINE}")]], [[], [run(f"Firm Registration No.: {LINE}")]]])]
 
 
 def similar_works(f: Filler, c: FormContext) -> list[dict]:
@@ -169,8 +169,7 @@ def similar_works(f: Filler, c: FormContext) -> list[dict]:
             done = {**done, "x": f"{p['year']}  {done['x']}"}
         rows.append([str(i), [f.work_value(p, "name")], [f.work_value(p, "client")], [f.work_value(p, "agreement_no")], [f.work_value(p, "value")], [done]])
     b = table(rows if len(rows) > 1 else [header, ["1", "", "", "", "", ""]], widths=[7, 32, 19, 15, 14, 13])
-    return [*_title("STATEMENT OF SIMILAR WORKS COMPLETED"), _particulars(f), b if len(rows) > 1 else f.table(b),
-            para("Copies of the work orders and completion certificates for these works are enclosed with the bid."), *_sign(f)]
+    return [*_title("STATEMENT OF SIMILAR WORKS COMPLETED"), _particulars(f), b if len(rows) > 1 else f.table(b), *_sign(f)]
 
 
 def works_in_hand(f: Filler, c: FormContext) -> list[dict]:
@@ -245,15 +244,15 @@ def authorisation(f: Filler, c: FormContext) -> list[dict]:
                     "giving clarifications, and signing the contract if the work is awarded to us. We ratify all acts lawfully done by the attorney under this power.")]
         return [*_title("POWER OF ATTORNEY FOR SIGNING THE BID", "(Draft. To be executed on non-judicial stamp paper of the value applicable in your State and notarised)"),
                 _particulars(f), para(body, align="j"),
-                {"t": "sign", "header": False, "borders": False, "widths": [50, 50], "rows": [
+                signature(widths=[50, 50], rows=[
                     [run("Given by"), run("Accepted by")], [run("\n\n" + LINE), run("\n\n" + LINE)],
-                    [[f.get("authorised_by")], [run("Signature of the attorney")]], [run(f"Date: {LINE}"), [f.get("signatory_name")]]]},
+                    [[f.get("authorised_by")], [run("Signature of the attorney")]], [run(f"Date: {LINE}"), [f.get("signatory_name")]]]),
                 para(run("Witnesses", b=True)), para(f"1.  {LINE}{LINE}"), para(f"2.  {LINE}{LINE}"), para(run("(Space for the Notary's attestation)", i=True))]
     body = [run("We, M/s "), f.get("company_name"), run(", authorise "), f.get("signatory_name"), run(", "), f.get("signatory_designation"),
             run(", to sign and submit the bid for the above work, give clarifications and attend meetings on our behalf. The signature is attested below.")]
     return [*_title("LETTER OF AUTHORISATION", "(On the bidder's letterhead)"), para(f"Date: {LINE}", align="r"), *_to(f), *_subject(f, "Authorisation to sign the bid for"),
             para(body, align="j"), para([run("Specimen signature of "), f.get("signatory_name"), run(f": {LINE}")]), para(""), para("Yours faithfully,"),
-            para([run("For "), f.get("company_name", b=True)]), para("\n" + LINE), para([f.get("authorised_by")]), para("Company seal:")]
+            para([run("For ", b=True), f.get("company_name", b=True)]), para("\n" + LINE), para([f.get("authorised_by")]), para("Company seal:")]
 
 
 def mse_claim(f: Filler, c: FormContext) -> list[dict]:
@@ -274,9 +273,9 @@ def jv_letter(f: Filler, c: FormContext) -> list[dict]:
     return [*_title("LETTER OF INTENT TO FORM A JOINT VENTURE", "(Draft. Execute on stamp paper and notarise if the tender asks for it)"), *_to(f), *_subject(f, "Joint venture for"),
             para(body, align="j"), table(rows, widths=[50, 28, 22]),
             para("The lead member is authorised to receive instructions and act for the joint venture. All members will be jointly and severally liable for the work as the tender provides.", align="j"),
-            {"t": "sign", "header": False, "borders": False, "widths": [50, 50], "rows": [
-                [[run("For "), f.get("company_name", b=True)], [run("For "), f.get("jv_partner", b=True)]], [run("\n\n" + LINE), run("\n\n" + LINE)],
-                [run("Authorised signatory, with seal"), run("Authorised signatory, with seal")], [run(f"Date: {LINE}"), run(f"Date: {LINE}")]]}]
+            signature(widths=[50, 50], rows=[
+                [[run("For ", b=True), f.get("company_name", b=True)], [run("For ", b=True), f.get("jv_partner", b=True)]], [run("\n\n" + LINE), run("\n\n" + LINE)],
+                [run("Authorised signatory, with seal"), run("Authorised signatory, with seal")], [run(f"Date: {LINE}"), run(f"Date: {LINE}")]])]
 
 
 def compliance_sheet(f: Filler, c: FormContext) -> list[dict]:

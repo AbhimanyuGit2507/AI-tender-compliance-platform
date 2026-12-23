@@ -83,6 +83,24 @@ TOPICS: dict[str, re.Pattern] = {k: re.compile(v, re.I) for k, v in {
 }.items()}
 
 
+_KEEP_CAPS = {"EMD", "JV", "GST", "GSTIN", "PAN", "BOQ", "MSE", "MSME", "UDIN", "CA", "NIT", "CV", "OEM", "RFP", "MII", "EPF", "ESI", "ESIC", "ITR", "PWD", "CPWD"}
+_SMALL = {"of", "the", "and", "for", "to", "in", "on", "by", "or", "with", "a", "an", "as", "at", "from"}
+
+
+def _readable(text: str) -> str:
+    """ANNEXURE-III -> Annexure-III; DETAILS OF WORKS -> Details of Works. Only for names on screen and in the index."""
+    if not text.isupper():
+        return text
+
+    def word(m: re.Match) -> str:
+        w = m.group()
+        if w in _KEEP_CAPS or len(w) == 1 or re.fullmatch(r"[IVXLC]+", w):
+            return w
+        return w.lower() if w.lower() in _SMALL and m.start() else w.capitalize()
+
+    return re.sub(r"[A-Z]+", word, text)
+
+
 @dataclass
 class DocPages:
     """One tender file as the reader stored it: page texts, and the original bytes when we still have them."""
@@ -121,7 +139,7 @@ class Annexure:
 
     @property
     def name(self) -> str:
-        return " – ".join(x for x in (self.label, self.title) if x)[:200]
+        return " – ".join(_readable(x) for x in (self.label, self.title) if x)[:200]
 
 
 def read_docx_lines(content: bytes) -> list[str]:

@@ -308,6 +308,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
             continue
         cite = want[spec.id]
         formal = [k for k in ("stamp_paper", "notary") if (cite or {}).get(k)]
+        if spec.id == "authorisation" and re.search(r"power\s+of\s+attorney", (cite or {}).get("quote", ""), re.I):
+            formal = ["stamp_paper", "notary"]  # a power of attorney is always executed that way
         ctx.stamp_paper = bool(formal)
         note, state = "", READY
         if spec.ai:
@@ -350,7 +352,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         it = Item(p["id"], "paper", p["title"], cover_for(covers, p["kind"]), source=p["source"], attachments=[
             {"id": str(d.id), "filename": d.filename, "has_file": bool(d.storage_key), "expires_on": d.expiry_date.date().isoformat() if d.expiry_date else None} for d in docs])
         if not docs:
-            it.state, it.note = NEEDS_YOU, "Upload it here, or once in your company profile to reuse it in every bid."
+            it.state = NEEDS_YOU
+            it.note = "Upload it here, or once in your company profile to reuse it in every bid." if spec and spec.doc_types else "Upload the signed copy here."
         elif not all(d.storage_key for d in docs):
             it.state, it.note = NEEDS_YOU, "We read this file earlier but did not keep a copy. Upload it once more."
         finish(it)
@@ -372,7 +375,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
 
 
 def _cite(x: dict | None) -> dict | None:
-    return {k: x[k] for k in ("doc_id", "page", "quote")} if x else None
+    return {k: x.get(k) for k in ("doc_id", "page", "quote")} if x else None
 
 
 def letterhead_of(facts: list[Any]) -> dict | None:

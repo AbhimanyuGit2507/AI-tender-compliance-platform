@@ -177,7 +177,7 @@ class Filler:
     def _works_table(self, rows: list[list[list[dict]]], header: list[str]) -> bool:
         cols: dict[int, str] = {}
         for c, h in enumerate(header):
-            if re.match(r"\s*(?:s\.?\s*(?:no|l)|sr|क्र)", h, re.I):
+            if re.match(r"\s*(?:s\.?\s*(?:no|l)|sr|no\.?\s*$|#|क्र)", h, re.I):
                 cols[c] = "sl"
                 continue
             attr = next((a for a, rx in _WORK_COLUMNS if re.search(rx, h, re.I)), None)
@@ -265,7 +265,7 @@ class Filler:
 
     def _grid(self, rows: list, header: list[str], empty: list[int]) -> None:
         names = [h.strip() for h in header]
-        numbered = bool(re.match(r"\s*(?:s\.?\s*(?:no|l)|sr|क्र)", names[0], re.I))
+        numbered = bool(re.match(r"\s*(?:s\.?\s*(?:no|l)|sr|no\.?\s*$|#|क्र)", names[0], re.I))
         want = names[1:] if numbered else names
         self.n += 1
         key = f"{self.item}.t{self.n}"
