@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 _FIELD_RE = re.compile(
     r"(?P<who>\bmses?|\bmsmes?|\bstart\s*-?\s*ups?)\s+(?:exemption|relaxation)\s+(?:for|in|of)\s+(?:years?\s+of\s+)?(?:past\s+)?(?:experience|turn\s*-?\s*over)(?:\s*(?:and|&|/|,)\s*(?:years?\s+of\s+)?(?:experience|turn\s*-?\s*over))?"
-    r"(?:\s+(?:allowed|applicable|available|provided))?\s*[:|?=–-]*\s*(?P<ans>yes|no|not\s+(?:applicable|allowed)|n\.?a\.?)\b(?P<part>\s*[|,;(–-]*\s*partial\b[^.;]*)?[.)]?", re.I)
+    r"(?:\s+(?:allowed|applicable|available|provided))?\s*[:|?=–-]*\s*(?P<ans>yes|no|not\s+(?:applicable|allowed)|n\.?a\.?|(?=partial))\b(?P<part>\s*[|,;(–-]*\s*partial\b[^.;]*)?[.)]?", re.I)
 _YEARS_RE = re.compile(r"experience\s*[:|–-]*\s*(\d{1,2})\s*year", re.I)
 _TURNOVER_RE = re.compile(r"turn\s*-?\s*over(?:\s+value)?\s*[:|–-]*\s*(?:rs\.?\s*|₹\s*)?(\d+(?:\.\d+)?)\s*\(?\s*(?:in\s+)?(lakh|lac|crore|cr)", re.I)
 # The form's fixed notes on who may claim it; the company's category and activity answer them.
@@ -30,7 +30,7 @@ def fields(text: str | None) -> list[Field]:
     out = []
     for m in _FIELD_RE.finditer(text or ""):
         who = "startup" if m.group("who").lower().startswith("start") else "mse"
-        if not m.group("ans").lower().startswith("y"):
+        if m.group("ans") and not m.group("ans").lower().startswith("y"):
             out.append(Field(who, "no"))
             continue
         part = m.group("part") or ""

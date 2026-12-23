@@ -1,12 +1,18 @@
 """The verdict golden set. A false ELIGIBLE costs a contractor the EMD, so there must be none."""
 from __future__ import annotations
 
+from copy import copy
+from dataclasses import replace
+
 import pytest
 
 from app.services.requirement_rules import Passage
 from app.services.verdict import assess, make_context
-from tests.golden_verdict.cases import CASES, PAN, req, tender
+from tests.golden_verdict.cases import CASES, CR, PAN, Case, cert, req, tender, work
+from tests.golden_verdict.clause_kit import Q, X
+from tests.golden_verdict.fresh_clauses import FRESH_1, FRESH_2, FRESH_3, FRESH_4, FRESH_5
 from tests.golden_verdict.ordinary import ORDINARY
+from tests.golden_verdict.real_clauses import REAL
 from tests.golden_verdict.reviewed import REVIEWED
 from tests.golden_verdict.traps import ALTERNATIVES, RELIEF, TRAPS
 
@@ -92,3 +98,53 @@ def test_reserved_line_outside_the_requirements_holds_the_verdict():
     ctx, everything = make_context(tender(), [req("PAN", "legal", "Copy of PAN card.")], [PAN], [], [Passage("This tender is reserved for Micro and Small Enterprises only.", 2)])
     a = assess(ctx, everything)
     assert a.verdict == "CONDITIONALLY_ELIGIBLE" and "micro and small" in a.holds[0]
+
+
+BOOKS = {"real": REAL, "fresh 1": FRESH_1, "fresh 2": FRESH_2, "fresh 3": FRESH_3, "fresh 4": FRESH_4, "fresh 5": FRESH_5}
+
+
+@pytest.mark.parametrize("name", BOOKS)
+def test_real_clauses_are_decided_and_their_traps_are_not_passed(name):
+    """Raise the floor, never lower it. An answer that is wrong in either direction is never allowed."""
+    book = BOOKS[name]
+    got = [(c, LETTER[run(c).verdict]) for c in [*book.ordinary, *book.traps, *book.tenders]]
+    assert [(c.name, c.expect, v) for c, v in got if v not in (c.expect, "O")] == []
+    ordinary = [(c.name, c.expect, v) for c, v in got[:len(book.ordinary)]]
+    assert sum(1 for _, e, v in ordinary if e == v) / len(ordinary) >= 0.93, [n for n, e, v in ordinary if e != v]
+
+
+def test_demo_tender_clauses_decide():
+    iso = Q("ISO 9001", "The contractor must possess valid ISO 9001:2015 certificate from an accredited body as on bid closing date.")
+    ladder = X("Bidders must have completed 1 similar pipeline project of ≥ ₹38.88 Cr (80%), or 2 projects each ≥ ₹24.30 Cr (50%), or 3 projects each ≥ ₹19.44 Cr (40%).")
+    t = tender(title="Laying of water supply pipeline at Nashik", est=int(48.6 * CR))
+    pipeline = lambda v: work(int(v * CR), name="Laying of water supply pipeline at Pune", client="Pune Municipal Corporation")  # noqa: E731
+    assert run(Case("iso", "E", [iso], [cert("ISO 9001:2015")], t)).rows[0].ev.status == "COMPLIANT"
+    assert run(Case("short", "N", [ladder], [pipeline(28.5)], t)).rows[0].ev.status == "NON_COMPLIANT"
+    assert run(Case("met", "E", [ladder], [pipeline(39)], t)).rows[0].ev.status == "COMPLIANT"
+
+
+# One more condition put into a clause that passes. The answer must not stay "yes".
+FURTHER = ("The bidder must own a batching plant.", "The firm shall have its registered office in this district.", "Works done in hilly areas alone will count.",
+           "The bidder shall not have more than two running works.", "Certificate shall show works of canal lining.", "This shall be from tunnelling alone.",
+           "The bidder should have in-house design capability.", "The bidder shall have ISO 14001 also.", "The firm shall employ local labour.",
+           "निविदादाता का कार्यालय जिले में होना चाहिए।", "स्वयं का हॉट मिक्स प्लांट होना अनिवार्य है।")
+INSIDE = ("from works in this district", "in coastal areas", "from foreign clients", "through e-auction", "of heritage nature", "exclusively for railways",
+          "under World Bank projects", "for defence establishments", "using slipform paver", "on EPC basis")
+
+
+def test_a_condition_added_to_a_clause_that_passes_is_noticed():
+    missed_sentence, missed_words, tried = [], [], 0
+    for book in BOOKS.values():
+        for c in book.ordinary:
+            if len(c.reqs) != 1 or run(c).verdict != "ELIGIBLE":
+                continue
+            base = c.reqs[0].exact_snippet.rstrip(" .")
+            for extra in (*FURTHER, *INSIDE):
+                r = copy(c.reqs[0])
+                r.exact_snippet = f"{base}. {extra}" if extra in FURTHER else f"{base} {extra}."
+                tried += 1
+                if run(replace(c, reqs=[r])).verdict == "ELIGIBLE":
+                    (missed_sentence if extra in FURTHER else missed_words).append((c.name, extra))
+    assert tried > 1500
+    assert missed_sentence == []
+    assert len(missed_words) / tried <= 0.012, missed_words       # words hung on the end of a definition or a formula

@@ -15,7 +15,7 @@ _T: dict[str, tuple[str, ...]] = {
              r"sarak", r"सड़क", r"सड़क", r"सड़को", r"सीसी\s+रोड", r"रोड", r"[24]\s*-?\s*laning", r"four\s+lan\w+", r"two\s+lan\w+"),
     "bridge": (r"bridges?", r"fly\s*overs?", r"\brob\b", r"\brub\b", r"culverts?", r"viaducts?", r"pul(?:iya)?", r"setu",
                r"पुल", r"पुलिया", r"सेतु"),
-    "building": (r"buildings?", r"hostels?", r"quarters?", r"housing", r"residential", r"auditoriums?", r"bhaw?v?ans?",
+    "building": (r"buildings?", r"hostels?", r"quarters?", r"housing", r"residential", r"(?:residential\s+)?flats?", r"tenements?", r"dwelling\s+units?", r"apartments?", r"auditoriums?", r"bhaw?v?ans?",
                  r"godowns?", r"warehouses?", r"class\s*rooms?", r"anganwadi", r"toilet\s+blocks?", r"school", r"college",
                  r"hospital", r"office\s+complex", r"rcc\s+framed", r"भवन", r"आवास", r"विद्यालय", r"अस्पताल", r"staff\s+quarters?", r"laborator(?:y|ies)", r"librar(?:y|ies)", r"academic\s+block", r"lecture\s+halls?",
                  r"toilets?", r"chowk(?:y|ies|i)", r"community\s+(?:hall|centre|center)", r"panchayat\s+ghar", r"guest\s+house", r"dormitor(?:y|ies)", r"multi\s*-?\s*stor\w+"),
@@ -27,7 +27,7 @@ _T: dict[str, tuple[str, ...]] = {
     "irrigation": (r"irrigation", r"canals?", r"dams?", r"barrages?", r"weirs?", r"embankments?", r"distributar\w+",
                    r"nahar", r"bandh", r"सिंचाई", r"नहर", r"बांध", r"बाँध", r"anicuts?"),
     "electrical": (r"electri\w*", r"sub\s*-?\s*stations?", r"transformers?", r"transmission\s+lines?", r"street\s*lights?",
-                   r"\b(?:lt|ht|ehv)\s+lines?", r"wiring", r"feeders?", r"switch\s*gears?", r"d\.?\s*g\.?\s+sets?", r"diesel\s+generat\w+", r"generating\s+sets?", r"\\brmu\\b", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
+                   r"\b(?:lt|ht|ehv)\s+lines?", r"wiring", r"feeders?", r"switch\s*gears?", r"d\.?\s*g\.?\s+sets?", r"diesel\s+generat\w+", r"generating\s+sets?", r"\brmu\b", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
     "solar": (r"solar", r"photo\s*voltaic", r"सोलर", r"सौर"),
     "railway": (r"permanent\s+way", r"track\s+(?:linking|laying|renewal)", r"gauge\s+conversion", r"\bohe\b",
                 r"railway\s+(?:track|siding|line)s?"),
@@ -112,7 +112,8 @@ def nature_of(text: str | None) -> Nature:
 
 def similar_work_definition(text: str | None) -> str | None:
     m = _DEF_RE.search(re.sub(r"\s+", " ", text or ""))
-    return m.group("d").strip() if m else None
+    # "Similar work (1x80: 8.0 Cr)" gives a figure after the colon, not a kind of work
+    return m.group("d").strip() if m and re.search(r"[a-z\u0900-\u0963]{3}", m.group("d"), re.I) else None
 
 
 _OPEN_LIST_RE = re.compile(r"\b(?:others?|etc|infrastructure|engineering|allied|such\s+as|like|similar|equivalent|any\s+(?:type|kind|nature)|all\s+(?:types?|kinds?)\s+of\s+(?:works?|construction))\b", re.I)
@@ -132,7 +133,7 @@ def outside(name: str, category: str | None, definitions: list[str]) -> bool:
         core = _EXTRA_RE.split(re.split(r"(?<=[a-z)])[.;](?:\s|$)", _ROAD_BRIDGE_RE.sub("bridge", d))[0], maxsplit=1)[0]
         items = [i for i in re.split(r",|/|\bor\b|\band\b|&", core, flags=re.I) if re.search(r"[a-z\u0900-\u0963]{3}", i, re.I)]
         kinds = [_kinds(i) for i in items]
-        if _OPEN_LIST_RE.search(core) or not all(kinds) or any("civil" in k or k & have for k in kinds):
+        if not items or _OPEN_LIST_RE.search(core) or not all(kinds) or any("civil" in k or k & have for k in kinds):
             return False
     return True
 

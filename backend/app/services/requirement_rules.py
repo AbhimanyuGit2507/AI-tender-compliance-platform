@@ -383,6 +383,29 @@ def _payments(text: str, ctx: Context, th: Threshold) -> Evaluation:
                    how_to_fix="Payments of past years cannot be changed. A joint venture partner is the usual route, if this tender allows one.")
 
 
+# "achieved in at least two financial years, in the last five years, a minimum annual turnover of ..."
+_SOME_YEARS_RE = re.compile(r"\bin\s+(?:at\s*least|any|a\s+minimum\s+of)\s+(two|three|2|3)\s*(?:\(\s*\w+\s*\)\s*)?(?:financial\s+)?years\s*,?\s*(?:out\s+of|of|in|during|within)\s+(?=(?:the\s+)?(?:last|preceding|previous|past)\b)", re.I)
+
+
+def _some_years(clause: str, ctx: Context, th: Threshold, some: re.Match) -> Evaluation:
+    """So many years of the period must each reach the figure."""
+    n, span, t = WORD_NUM.get(some.group(1).lower()) or int(some.group(1)), turnover_years(clause, ctx.tender.bid_date), ctx.company.turnover
+    row = Evaluation("NEEDS_REVIEW", "turnover", need=f"{th.text()} in {n} years", have=_years_text(t), confirmable=True)
+    if span is None or len(span.years) <= n:
+        return replace(row, clause_unclear=True, rationale="We could not tell which years count. Compare the clause with your turnover.")
+    good, unknown = [y for y in span.years if y in t and th.check(t[y])], [y for y in span.years if y not in t]
+    row.read = [*_period_words(clause, span), some.group(0), re.compile(r"\bachieved\b|\bannual\s+financial\b", re.I)]
+    row.rationale = f"The tender asks for {th.phrase} in at least {n} of the last {len(span.years)} years. You reached it in {len(good)}."
+    if len(good) >= n:
+        return replace(row, status="COMPLIANT", confirmable=False, evidence=_ev("finance", f"Turnover in {', '.join(fy_label(y) for y in good)} (Company › Finances)"))
+    if len(good) + len(unknown) >= n:
+        return replace(row, status="MISSING", confirmable=False, how_to_fix="Add turnover for " + ", ".join(fy_label(y) for y in unknown) + " in Company › Finances.")
+    if any(t.get(y, 0) >= th.low for y in span.years if y not in good):
+        return replace(row, clause_unclear=True, rationale=row.rationale + " Some years are at the edge of the figure.")
+    return replace(row, status="NON_COMPLIANT", confirmable=False, disqualifier=f"Turnover: {th.text()} reached in {len(good)} years, {n} needed",
+                   how_to_fix="Turnover of past years cannot be changed. A joint venture partner is the usual route, if this tender allows one.")
+
+
 def _turnover_at(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation:
     c, clause = ctx.company, _about(text, "turnover") if not _PAYMENTS_RE.search(text) or re.search(_WORDS["turnover"], text, re.I) else text
     th = money_threshold(clause, extracted=req_money(req) if primary else None, estimated_inr=ctx.tender.estimated_inr)
@@ -392,6 +415,8 @@ def _turnover_at(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation
         bar = int(round(min(v, v / n) if re.search(r"which", by_years.group(0), re.I) else v / n))
         th = Threshold(low=bar, high=bar)
     row = Evaluation("NEEDS_REVIEW", "turnover", need=th.text() if th.known else None)
+    if (some := _SOME_YEARS_RE.search(clause)) and th.known and c.turnover and not re.search(r"\baverage\b", clause, re.I):
+        return _some_years(clause, ctx, th, some)
     if _PAYMENTS_RE.search(clause) and not re.search(_WORDS["turnover"], clause, re.I) and c.turnover:
         return _payments(clause, ctx, th)
     if not c.turnover and not c.undated_turnover:
@@ -731,8 +756,8 @@ _QTY_RE = re.compile(r"\b\d[\d,.]*\s*(?:km|kms|kilomet\w+|mld|kld|kva|mva|kw|kwp
                      r"kl|lakh\s+lit\w+|stor(?:ey|ied|y)\w*|nos?\.?\s+of\s+beds|beds|kv)\b", re.I)
 _AGG_RE = re.compile(r"\b(?<!work of )(?<!works of )(?:aggregate|cumulative|combined|together|sum\s+of|total(?:ling)?\s+(?:value|cost|amount))\b", re.I)
 _SUBSTANTIAL_RE = re.compile(r"substantial\w*\s+complet\w+", re.I)
-_SUB_RE = re.compile(r"sub\s*-?\s*contract\w*|sub\s*-?\s*let", re.I)
-_SUB_NO_RE = re.compile(r"(?:not|never)\s+(?:be\s+)?(?:merit\w*|recogni\w*|entertain\w*|taken|reckon\w*|consider\w*|accept\w*|count\w*|eligible|qualify|valid|allowed)|no\s+sub|excluding\s+sub", re.I)
+_SUB_RE = re.compile(r"sub\s*-?\s*contract\w*|sub\s*-?\s*let|\bback\s*-?\s*to\s*-?\s*back\b|\bthrough\s+another\s+contractor\b", re.I)
+_SUB_NO_RE = re.compile(r"(?:not|never)\s+(?:be\s+)?(?:merit\w*|recogni\w*|entertain\w*|taken|reckon\w*|consider\w*|accept\w*|count\w*|eligible|qualify|valid|allowed)|no\s+sub|excluding\s+sub|not\s+(?:have\s+)?(?:been\s+)?(?:got\s+)?executed\s+through\s+another", re.I)
 _SUB_YES_RE = re.compile(r"(?:shall|will|may|can|also|is|are)\s+(?:also\s+)?(?:be\s+)?(?:consider\w*|accept\w*|count\w*|eligible|acceptable)|"
                          r"approved\s+sub", re.I)
 _JV_WORK_RE = re.compile(r"\bjoint\s*[-–]?\s*venture|\bconsorti|\bjv\b", re.I)
@@ -1150,11 +1175,16 @@ def _added_up(row: Evaluation, counted: list[_Counted], bar: int, spec: Any, sol
                    how_to_fix="If you have finished other works in this period that are not listed, add them.")
 
 
+_HI_VALUE_FIRST_RE = re.compile(r"((?:अनुमानित|प्राक्कलित)\s+लागत\s+(?:का|के|की)\s+\d{1,3}\s*(?:%|प्रतिशत))\s+(?:मूल्य\s+|राशि\s+)?(?:का|के)\s+((?:एक|दो|तीन)\s+(?:समान\s+)?(?:प्रकृति\s+(?:का|के)\s+)?कार्य)")
+
+
 def _similar_work(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation:
     own = " ; ".join(s for s in sentences(text) if not re.search(r"turn\s*-?\s*over|net\s*-?\s*worth|solvency", s, re.I)) or text
     solo = " ; ".join(s for s in sentences(own) if not _JV_SENT_RE.search(s)) or own
     # "credentials of a similar nature of completed work of the minimum value of 40%": one work
     solo = re.sub(r"\b(?:a|any)\s+(?=(?:similar\s+nature\s+of\s+(?:completed\s+)?|similar\s+(?:completed\s+)?)works?\s+of\b)", "one ", solo, flags=re.I)
+    # "अनुमानित लागत के 50 प्रतिशत मूल्य का एक समान कार्य": the count is written after its figure
+    solo = _HI_VALUE_FIRST_RE.sub(r"\2 \1", solo)
     pseudo = SimpleNamespace(title="", exact_snippet=solo, numeric_value=getattr(req, "numeric_value", None) if primary else None,
                              unit=getattr(req, "unit", None))
     spec = rules.similar_work_spec_from_requirement(pseudo, estimated_inr=ctx.tender.estimated_inr, authority=ctx.tender.authority)
@@ -1334,6 +1364,9 @@ def _shut_out(group: list[creds.Credential], barred: list[str], held: list[creds
     return None
 
 
+_FOR_STATE_RE = re.compile(r"\b(?:for|in|of)\s+the\s+state\s+of\s+([A-Z][a-z]+(?:\s+(?:&\s+|and\s+)?[A-Z][a-z]+)*)", re.I)
+
+
 def _credentials(req: Any, text: str, ctx: Context, primary: bool, kind: str) -> Evaluation:
     whole, barred = text, [s for s in sentences(text) if _NOT_TAKEN_RE.search(s)]
     if barred and len(barred) < len(sentences(text)):
@@ -1409,6 +1442,7 @@ def _credentials(req: Any, text: str, ctx: Context, primary: bool, kind: str) ->
         whys.append(f"You have {', '.join(haves)}." + (f" Valid on {ref} ({on:%d %b %Y})." if on and any(e["kind"] == "certificate" for e in evidence) else ""))
     if worst == "COMPLIANT":
         row.read += barred
+        row.read += [m.group(0) for m in _FOR_STATE_RE.finditer(text) if all(m.group(1).lower() in h.lower() for h in haves)]
     mine = re.sub(r"\bin\s+the\s+name\s+of\s+(?:the\s+)?(?:bidder|tenderer|contractor|firm|agency|company|applicant)\b", " ", whole, flags=re.I)
     rest = [label for rx, label in _LEFTOVER if rx.search(mine)]
     if worst == "COMPLIANT" and rest:
