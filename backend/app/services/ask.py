@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deadlines import closing_text
 from app.models import BOQItem, CompanyFact, ComplianceResult, Tender, TenderDocument, TenderRequirement
-from app.services import claim_check, second_reader
+from app.services import claim_check, claim_reversal, second_reader
 from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
 from app.services.clause_split import clause_at, norm_ref, refs_in
@@ -450,7 +450,7 @@ def _checked_lines(body: str, sources: list[Source], notes: list[str], question:
             texts = [(sources[n - 1].text, sources[n - 1].clause_ref) for n in numbers]
             own = [*filter(None, (sources[n - 1].own for n in numbers)), *notes]
             got = claim_check.review(said, texts, question, own, stay[-1].said if stay else "")
-            if got.level == "no":
+            if got.level == "no" or got.level == "open" and claim_reversal.reverses(said, [t for t, _ in texts]):
                 dropped += 1
                 continue
             if _YES_NO.match(said):  # what the yes is said to is in the question

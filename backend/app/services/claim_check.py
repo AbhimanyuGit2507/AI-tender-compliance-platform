@@ -3,7 +3,7 @@ Does the cited text say what a sentence of an answer says? No AI.
 
 Code can be sure of two things, and claims no more than that:
   - a figure (date, clock time, amount, percentage, duration, rate, count) that the cited source does not hold, and that
-    is not a sum done from its figures, is wrong: the sentence is cut
+    is not a sum done from its figures, is wrong: the sentence is cut (as is an outright reversal: services/claim_reversal.py)
   - a sentence made of the tender's own words, with the same figures, limits, conditions and parties, is right: "close"
 Everything between is "open": it is shown next to the tender's words and as less certain, unless the second reader
 (services/second_reader.py) proves it. `objection` holds that reader's proof to the same figures and the same yes or no.
@@ -101,7 +101,7 @@ _CONCEPTS: tuple[tuple[str, str], ...] = (
     ("validity", r"\b(?:runs?|lasts)\b|\b(?:holds?|held|stays?|remains?)\s+(?:\w+\s+)?for\b"),
     ("completion", r"(?<!\bof )(?<!\bon )(?<!\bafter )(?<!\bfrom )(?<!\bagainst )(?<!\bupon )\b(?:deliver(?:y|ed)?|suppl(?:y|ied))\b|डिलीवरी|आपूर्ति"),
     ("dlp", r"defects?\s*liabilit|\bdlp\b|\bmaintenance|\bwarranty|\bguarantee\s*period|दोष\s*दायित्व|अनुरक्षण|रखरखाव|वारंटी|\bdefects?\b"),
-    ("emd", r"\be\.?\s?m\.?\s?d\b|\bearnest|\bbid\s*security|बयाना|धरोहर|अमानत|अग्रिम\s*धन|ईएमडी|\bbayana"),
+    ("emd", r"\be\.?\s?m\.?\s?d\b|\bearnest(?:\s*money(?:\s*deposit)?)?|\bbid\s*security|बयाना|धरोहर|अमानत|अग्रिम\s*धन|ईएमडी|\bbayana"),
     ("pbg", r"\bguarantee\s*for\s*performance|\bperformance\s*(?:bank\s*)?(?:security|guarantee)|\be?-?pbg\b|\bpbg|निष्पादन\s*(?:गारंटी|सुरक्षा|प्रतिभूति)|परफॉर्मेंस"),
     ("sd", r"\bsecurity\s*deposit|\bretention|\bs\.?d\.?\b|सुरक्षा\s*(?:जमा|निधि|राशि)"),
     ("fee", r"\b(?:tender|bid|document|form|processing|registration)\s*(?:document\s*)?(?:fees?|cost|charges?)\b|\bfees?\b|\bcost\s*of\s*(?:the\s*)?(?:tender|bid)\s*(?:document|form|paper)|शुल्क|फीस"),
@@ -273,7 +273,7 @@ class Unit:
 
 
 _SPLIT = re.compile(r"\n+|;|।|(?<=/-)\.(?=\s)|(?<![\d\s](?=\.))(?<!\bRs)(?<!\brs)(?<!\bNo)(?<!\bno)(?<!\bM/s)(?<!\bi\.e)(?<!\bviz)(?<!\bcl)(?<!\bCl)\.(?=\s+[A-Zऀ-ॿ(\"\[]|\s*$)|(?<=\d)\.(?=\s+[A-Zऀ-ॿ(\"\[]|\s*$)|(?<=[:|-]\s[Nn]o)\.(?=\s+[A-Zऀ-ॿ])|(?<=\w\w\w)(?<!\b[Ii][Nn][Rr])\.(?=\s+\d+(?:\.\d+)+\s+[A-Zऀ-ॿ(])")
-_CLAUSE_NUMBER = re.compile(r"^\s*\d+\.\d+(?=\s+[A-Zऀ-ॿ(])(?!\s+(?:Crore|Cr|Lakh|Lac|Percent|Per|Month|Year|Day|Week|करोड़|लाख|प्रतिशत|माह|वर्ष|दिन))")
+_CLAUSE_NUMBER = re.compile(r"^\s*\d+\.\d+(?=\s+[A-Zऀ-ॿ(])(?!\s+(?:Crore|Cr|Lakh|Lac|Percent|Per|Month|Year|Day|Week|करोड़|लाख|प्रतिशत|माह|वर्ष|दिन))|^\s*\d+\.\s*\(\d+\)(?=\s+[A-Zऀ-ॿ])")
 
 
 def _pieces(text: str) -> list[str]:
@@ -308,6 +308,17 @@ def units(text: str) -> tuple[Unit, ...]:
 def _meet(a: set[str], b: set[str]) -> int:
     """How many words of `a` are in `b`, give or take their endings (withdraw, withdrawal)."""
     return sum(1 for x in a if x in b or len(x) >= 5 and any(len(y) >= 5 and x[:5] == y[:5] for y in b))
+
+
+_ENDING = re.compile(r"(?:ations?|ments?|ions?|ings?|ed|es|e|s|ly)$")
+
+
+def same_word(a: str, b: str) -> bool:
+    """One word, give or take its ending (sign, signed, signing)."""
+    if a == b:
+        return True
+    x, y = _ENDING.sub("", a), _ENDING.sub("", b)
+    return len(x) >= 3 and x == y or min(len(x), len(y)) >= 5 and (x.startswith(y) or y.startswith(x))
 
 
 def _named(text: str) -> list[tuple[int, int, str]]:
@@ -460,15 +471,19 @@ _PARTIES: tuple[tuple[str, re.Pattern], ...] = tuple((name, re.compile(rx, re.I)
     ("accountant", r"\baccountant|\bauditor"), ("oem", r"\boems?\b|\bmanufacturer"),
 ))
 _FILLER = frozenset("must need needed required requirement give given furnish submit submitted get pay paid payable amount value tender bid work set total number "
-                    "rupee rs inr lakh lac crore karna karni karne chahiye dena kitna rupaye".split())
+                    "counted reckoned rupee rs inr lakh lac crore karna karni karne chahiye dena kitna rupaye".split())
 
 
 def _found(table: tuple[tuple[str, re.Pattern], ...], text: str) -> set[str]:
     return {name for name, rx in table if rx.search(text)}
 
 
+def _turns(text: str) -> int:
+    return len(_NEGATIVE.findall(_COMPARATOR.sub(" ", text)))
+
+
 def _turned(text: str) -> bool:
-    return len(_NEGATIVE.findall(_COMPARATOR.sub(" ", text))) % 2 == 1
+    return _turns(text) % 2 == 1
 
 
 def _bare(text: str, figs: tuple[Figure, ...]) -> str:
@@ -483,28 +498,86 @@ def _content(text: str) -> list[str]:
 
 
 def _own_words(text: str, unit: Unit) -> bool:
-    """Everything the claim says stands in this one sentence, and the sentence says nothing more that would change it."""
+    """Everything the claim says stands in this one sentence, in any order, and the sentence says nothing more that would change it."""
     figs = figures(text)
-    pairs = [next((o for o in unit.figures if f.same(o) and _per(text, f) == _per(unit.text, o) and _bound(text, f) == _bound(unit.text, o)), None) for f in figs]
+    pairs = [next((o for o in unit.figures if f.same(o) and _per(text, f) == _per(unit.text, o) and _same_bound(text, f, unit.text, o)), None) for f in figs]
     if None in pairs or not (figs or _content(text)):
         return False
-    said, stated = _bare(text, figs), _bare(unit.text, unit.figures)
-    if _turned(said) != _turned(stated) or _found(_TURNS, said) != _found(_TURNS, stated):
+    if any(_bound(unit.text, o) and o.kind not in ("date", "time") and not any(o.same(f) for f in figs) for o in unit.figures):
+        return False  # "5%, not exceeding Rs. 10 lakh" without its limit
+    said, stated = (_SINCE_DATE.sub(" from ", t) for t in (_bare(text, figs), re.sub(r"\W*\bor\W*$", " ", _bare(unit.text, unit.figures))))  # "(i) ..., or" of a list
+    if not {"emd", "pbg", "sd"} & {n for _, _, n in _named(f"{said} {stated}")}:  # a bill is released, that is paid; a deposit is released, that is given back
+        said, stated = (_RELEASED.sub("paid", t) for t in (said, stated))
+    if _turns(said) != _turns(stated) or _turns(stated) and re.search(r"\b(?:who|whose|which|that)\b", stated, re.I):
+        return False  # "those who are not registered are eligible": which part is it that is denied?
+    if _found(_TURNS, said) != _found(_TURNS, stated):
         return False
     if _found(tuple(_AUDIENCE), said) != _found(tuple(_AUDIENCE), stated) or _found(_PARTIES, stated) - _found(_PARTIES, said) - {"you"}:
         return False
     mine, theirs = _named(said), _named(stated)
-    if {n for _, _, n in mine} != {n for _, _, n in theirs}:
+    timed = any(f.kind in ("date", "time") for f in (*figs, *unit.figures))
+    both_pay = all(re.search(r"\bpa(?:y|id|yable|yment)\b", t, re.I) for t in (said, stated))
+    if len({frozenset(n for s, e, n in names if (timed or n != "closing" or not _HANDS_IN.match(t[s:e])) and not (both_pay and n == "payment"))
+            for t, names in ((said, mine), (stated, theirs))}) > 1:
         return False
-    spare = _content(" ".join(said[s:e] for s, e, _ in mine)) + [t for _, rx in (_PARTIES[0],) for m in rx.finditer(said) for t in _content(m.group())]
-    words, have = [t for t in _content(said) if t not in spare and t not in _FILLER], _content(stated)
-    if not all(_meet({w}, set(have)) for w in words):
+    you = {t for m in _PARTIES[0][1].finditer(said) for t in _content(m.group())}
+    if any(w not in _FILLER and w not in you for w in _unmatched(said, mine, stated, theirs)):
         return False
-    if 2 * _meet(set(have) - _FILLER, set(_content(said))) < len(set(have) - _FILLER):
+    have = set(_content(stated)) - _FILLER
+    if 2 * len(set(_unmatched(stated, theirs, said, mine)) - _FILLER) > len(have):
         return False  # most of the tender's sentence is not in the claim: something was left out
-    kinds = [f.kind for f in unit.figures if f.kind != "code"]
+    kinds, told = ([f.kind for i, f in enumerate(of) if f.kind != "code" and not any(f.same(o) for o in of[:i])] for of in (unit.figures, figs))  # "5% (five percent)" is one
     if len(kinds) != len(set(kinds)) or len(_found(_PARTIES, stated)) > 1:  # which figure goes with which word, who does what
-        return len(kinds) == len([f for f in figs if f.kind != "code"]) and _in_order(text, unit.text)
+        return len(kinds) == len(told) and (_in_order(text, unit.text) or _in_parts(text, figs, unit))
+    return True
+
+
+_SINCE_DATE = re.compile(r"(?:\bfrom|\bafter|\bof|\bwithin\s+of)\s+(?:the\s+)?date\s+of\s+(?:the\s+)?(?:issue\s+of\s+)?|(?<=\bwithin)\s+of\b", re.I)  # "15 days of the award"
+_RELEASED = re.compile(r"\breleased\b", re.I)
+_ALIKE = {"cut": "deduct", "deducted": "deduct", "yearly": "annual", "finished": "complet", "finish": "complet", "completed": "complet"}
+_HANDS_IN = re.compile(r"submit|hand|send|upload|receiv", re.I)  # what is done with any paper; it is about the deadline only beside a date
+
+
+def _same_bound(a: str, f: Figure, b: str, o: Figure) -> bool:
+    """A day is a limit by itself: "by 3 PM on 14 October" and "14.10.2026 up to 15:00"."""
+    return f.kind in ("date", "time") or _bound(a, f) == _bound(b, o)
+
+
+def _unmatched(text: str, names: list[tuple[int, int, str]], other: str, others: list[tuple[int, int, str]]) -> list[str]:
+    """The words of a text the other one lacks, both as a word and as a name of the same thing ("EMD", "earnest money deposit")."""
+    there, shared = _content(other), {n for _, _, n in others}
+    out = list(text)
+    for s, e, n in names:
+        if n in shared:
+            while e < len(text) and text[e].isalnum():
+                e += 1
+            out[s:e] = " " * (e - s)
+    return [w for w in _content("".join(out)) if not any(same_word(w, x) or _meet({w}, {x}) or _ALIKE.get(w, w) == _ALIKE.get(x, x) for x in there)]
+
+
+_PARTS = re.compile(r"[,;]\s|\band\b|\bor\b|\bतथा\b|और|एवं|अथवा", re.I)
+
+
+def _in_parts(text: str, figs: tuple[Figure, ...], unit: Unit) -> bool:
+    """
+    "20% after installation and 80% on delivery" for "80% on delivery and 20% after installation": each figure keeps the
+    words that only its own part of the tender's sentence has, and none of another part's.
+    """
+    def parts(t: str, own: tuple[Figure, ...]) -> list[tuple[list[Figure], set[str]]]:
+        edges = [0, *(m.start() for m in _PARTS.finditer(t) if not any(f.start <= m.start() < f.end for f in own)), len(t)]
+        cut = [([f for f in own if a <= f.start < b], set(_content(_bare(t, own)[a:b])) - _FILLER) for a, b in zip(edges, edges[1:])]
+        return [c for c in cut if c[0] or c[1]]
+    mine, theirs = parts(text, figs), parts(unit.text, unit.figures)
+    if len(_found(_PARTIES, unit.text)) > 1 or len(mine) != len(theirs) or any(len(f) != 1 for f, _ in (*mine, *theirs)):
+        return False
+    for (f,), words in mine:
+        home = [w for (o,), w in theirs if f.same(o)]
+        if len(home) != 1:
+            return False
+        rest = set().union(*(w for (o,), w in theirs if not f.same(o)))
+        special = {w for w in home[0] if not _meet({w}, rest)}
+        if not special or not _meet(special, words) or _meet({w for w in rest if not _meet({w}, home[0])}, words):
+            return False
     return True
 
 
