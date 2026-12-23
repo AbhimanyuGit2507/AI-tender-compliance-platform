@@ -40,10 +40,3 @@ export function withoutPath(groups, path = []) {
     k, k === 'met' || k === 'na' ? list : list.filter((i) => !shown.has(i.requirement_id)),
   ]));
 }
-
-/** A bid file is out of date when a corrigendum was accepted after the newest file was made. */
-export function bidFileStale(stale, docs = []) {
-  if (!stale?.since || !docs.length) return false;
-  const time = (v) => new Date(/Z|[+-]\d\d:\d\d$/.test(v) ? v : `${v}Z`).getTime();
-  return Math.max(...docs.map((d) => time(d.created_at))) < time(stale.since);
-}

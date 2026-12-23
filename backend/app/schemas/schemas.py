@@ -267,6 +267,8 @@ class BOQItemRead(BaseModel):
     amount: float | None
     remarks: str | None
     is_modified_by_corrigendum: bool = False
+    is_heading: bool = False            # a row that only groups the rows below it
+    quoted_amount: str | None = None    # exact, two decimals
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -275,7 +277,11 @@ class BOQSummaryResponse(BaseModel):
     total_items: int
     total_estimated_amount: float
     total_quoted_amount: float = 0.0
+    variance_pct: float | None = None
     items: list[BOQItemRead]
+    price: dict = {}     # services/bidpack/boq_pricing.compute
+    pricing: dict = {}   # what the user chose and entered
+    updated: int | None = None
 
 
 # ── RAG & Copilot Schemas ────────────────────────────────────────────

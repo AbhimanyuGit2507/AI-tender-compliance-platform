@@ -17,11 +17,11 @@ from urllib.parse import quote
 import structlog
 from sqlalchemy import select
 
+from app.core.deadlines import closes, closing_text, now_india, parse_closing
 from app.core.config import get_settings
 from app.models import SavedSearch, User
 from app.services import credits as credits_svc
 from app.services.memberships import role_in
-from app.services.scheduler import now_ist
 from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
 
 logger = structlog.get_logger(__name__)
@@ -74,11 +74,6 @@ def validate_filters(filters: dict[str, Any]) -> dict[str, str]:
     return clean
 
 
-def _parse_dt(value: str | None) -> datetime | None:
-    from app.api.discovery import _parse_dt as parse
-    return parse(value)
-
-
 async def _search_newest(feed: ITRClient, filters: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     params, qualified_only = feed_params(filters)
     params.update(sort="newest", status="active")
@@ -98,8 +93,7 @@ def _fmt_inr(v: float | None) -> str:
 
 
 def _fmt_closing(value: str | None) -> str:
-    dt = _parse_dt(value)
-    return now_ist(dt).strftime("%d %b %Y, %H:%M IST") if dt else "not published"
+    return closing_text(parse_closing(value)) or "not published"
 
 
 async def select_new_matches(feed: ITRClient, search: SavedSearch, profile) -> list[dict[str, Any]]:
@@ -107,13 +101,13 @@ async def select_new_matches(feed: ITRClient, search: SavedSearch, profile) -> l
     from app.api.discovery import _prequalify
     data, qualified_only = await _search_newest(feed, search.filters)
     seen = set(search.seen_irns or [])
-    now = datetime.utcnow()
+    now = now_india()
     base = get_settings().public_app_url.rstrip("/")
     picked: list[dict[str, Any]] = []
     for t in data.get("tenders", []):
         irn = t.get("irn")
-        closing = _parse_dt(t.get("closing_at"))
-        if not irn or irn in seen or (closing is not None and closing <= now):
+        closing = parse_closing(t.get("closing_at"))
+        if not irn or irn in seen or (closing is not None and closes(closing) <= now):
             continue
         qual = _prequalify(profile, t.get("value_inr"), t.get("emd_inr"), t.get("category"))
         if qualified_only and qual.verdict != "QUALIFIED":

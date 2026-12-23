@@ -18,6 +18,7 @@ import structlog
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deadlines import closing_text
 from app.models import CompanyFact, ComplianceResult, Tender, TenderDocument, TenderRequirement
 from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
@@ -114,7 +115,7 @@ async def _fact_sources(db: AsyncSession, tender: Tender) -> list[Source]:
     values = {
         "estimated_value": ("Estimated value", tender.estimated_value_inr and _inr(tender.estimated_value_inr)),
         "emd": ("EMD (bid security)", None if tender.emd_inr is None else _inr(tender.emd_inr) if tender.emd_inr else "NIL"),
-        "closing_at": ("Last date to submit the bid", tender.closing_at and tender.closing_at.strftime("%d %b %Y, %H:%M")),
+        "closing_at": ("Last date to submit the bid", closing_text(tender.closing_at)),
         "tender_fee": ("Tender fee", summary.get("tender_fee_display")),
         "pre_bid_meeting": ("Pre-bid meeting", summary.get("pre_bid_meeting_date")),
         "pbg": ("Performance security", tender.pbg_percent and f"{float(tender.pbg_percent):g}%"),

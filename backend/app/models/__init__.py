@@ -41,6 +41,8 @@ from app.models.models import (
     WebhookReceipt,
     InstrumentEvent,
     VerdictFeedback,
+    BidPack,
+    BidPackFile,
 )
 
 __all__ = [
@@ -85,5 +87,7 @@ __all__ = [
     "WebhookReceipt",
     "InstrumentEvent",
     "VerdictFeedback",
+    "BidPack",
+    "BidPackFile",
 ]
 

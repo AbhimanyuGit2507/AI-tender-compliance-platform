@@ -29,14 +29,25 @@ export function formatCredits(n) {
   return `${inrFull.format(v)} ${v === 1 ? 'credit' : 'credits'}`;
 }
 
-function toDate(value) {
+const HAS_ZONE = /(Z|[+-]\d\d:?\d\d)$/i;
+const NO_TIME = /^\d{4}-\d\d-\d\d(T00:00(:00(\.0+)?)?)?$/;
+
+/** A time without a zone is Indian time (tender dates, expiry dates), whatever the phone or laptop is set to. */
+function toDate(value, zone = '+05:30') {
   if (!value) return null;
-  const d = value instanceof Date ? value : new Date(value);
+  const s = NO_TIME.test(value) ? `${value.slice(0, 10)}T00:00:00+05:30` : value;
+  const d = value instanceof Date ? value : new Date(typeof s === 'string' && /\dT\d\d:/.test(s) && !HAS_ZONE.test(s) ? `${s}${zone}` : s);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-/** "14 Dec, 3:00 pm" (IST) */
+/** Our own records (created, sent, compiled) come from the server in UTC without a zone. */
+export function formatStamp(value) {
+  return formatDateTime(toDate(value, 'Z'));
+}
+
+/** "14 Dec, 3:00 pm" (IST); just the date when no time is known */
 export function formatDateTime(value) {
+  if (NO_TIME.test(value)) return formatDate(value);
   const d = toDate(value);
   if (!d) return null;
   const date = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: IST });
@@ -52,7 +63,7 @@ export function formatDate(value) {
 }
 
 export function formatRelative(value) {
-  const d = toDate(value);
+  const d = toDate(value, 'Z');
   if (!d) return null;
   const mins = Math.round((Date.now() - d.getTime()) / 60000);
   if (mins < 1) return 'just now';
@@ -64,6 +75,9 @@ export function formatRelative(value) {
   return formatDate(d);
 }
 
+const DAY = 86400000;
+const indianDay = (ms) => Math.floor((ms + 5.5 * 3600000) / DAY);
+
 /**
  * Closing info for a deadline.
  * tone: 'none' (unknown) | 'calm' | 'soon' (≤3 days) | 'closed'
@@ -71,25 +85,19 @@ export function formatRelative(value) {
 export function closingInfo(value, now = Date.now()) {
   const d = toDate(value);
   if (!d) return { label: 'Closing date not found', tone: 'none', days: null, when: null };
-  const ms = d.getTime() - now;
-  const when = formatDateTime(d);
-  if (ms < 0) {
-    const ago = Math.floor(-ms / 86400000);
+  const dateOnly = NO_TIME.test(value);
+  const end = dateOnly ? d.getTime() + DAY - 1000 : d.getTime(); // only a date: open the whole of that day
+  const when = formatDateTime(value);
+  if (end < now) {
+    const ago = Math.floor((now - end) / DAY);
     return { label: ago === 0 ? 'Closed today' : `Closed ${ago} day${ago === 1 ? '' : 's'} ago`, tone: 'closed', days: -ago, when };
   }
-  const hours = ms / 3600000;
-  const sameDay = d.toLocaleDateString('en-IN', { timeZone: IST }) === new Date(now).toLocaleDateString('en-IN', { timeZone: IST });
-  if (sameDay) {
+  const days = indianDay(end) - indianDay(now);
+  if (days === 0) {
     const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: IST }).toLowerCase();
-    return { label: `Closes today at ${time}`, tone: 'soon', days: 0, when };
+    return { label: dateOnly ? 'Closes today' : `Closes today at ${time}`, tone: 'soon', days: 0, when };
   }
-  const days = Math.ceil(hours / 24);
-  return {
-    label: `Closes in ${days} day${days === 1 ? '' : 's'}`,
-    tone: days <= 3 ? 'soon' : 'calm',
-    days,
-    when,
-  };
+  return { label: `Closes in ${days} day${days === 1 ? '' : 's'}`, tone: days <= 3 ? 'soon' : 'calm', days, when };
 }
 
 export function titleCaseSlug(slug) {

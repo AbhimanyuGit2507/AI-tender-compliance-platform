@@ -1,37 +1,27 @@
 import { useState } from 'react';
-import { Download, FileStack, RefreshCw, ClipboardCheck, AlertCircle, AlertTriangle, Info } from 'lucide-react';
-import { Badge, Button, CostNote, ErrorState, Notice, SkeletonList, useToast } from '../../ui';
-import { useCompileBid, useFinalCheck, useGeneratedDocs } from '../../data/hooks';
-import { formatDateTime, titleCaseSlug } from '../../lib/format';
+import { Download, FileStack, RefreshCw } from 'lucide-react';
+import { Button, ErrorState, Meter, Notice, SkeletonList, useToast } from '../../ui';
+import { useCompileBid, useGeneratedDocs } from '../../data/hooks';
+import { useBidPack, useUpdatePack } from '../../data/bidpack';
+import { formatStamp, pluralize } from '../../lib/format';
 import { costState } from '../../lib/costState';
-import { bidFileStale } from '../../lib/verdict';
 import api from '../../services/api';
 import { Paywall } from './Paywall';
+import { PackItem, PreviewSheet, UploadButton } from './bidfile/PackItem';
+import { ShieldPanel } from './bidfile/ShieldPanel';
+import { Source } from './bidfile/Source';
+import './bidfile/bidfile.css';
 
-const DOC_LABEL = {
-  all: 'Complete bid file',
-  cover_letter: 'Covering letter',
-  technical_bid: 'Technical bid',
-  compliance_statement: 'Compliance statement',
-  undertaking: 'Undertakings',
-  declarations: 'Declarations',
-  experience_statement: 'Experience statement',
-  financial_statement: 'Financial statement',
-};
-
-const SEVERITY = {
-  critical: { icon: AlertCircle, tone: 'fail', label: 'Must fix' },
-  warning: { icon: AlertTriangle, tone: 'warn', label: 'Check' },
-  info: { icon: Info, tone: null, label: 'Note' },
-};
+const fileName = (t) => `Bid_file_${(t.refNo || t.title).slice(0, 40).replace(/[^\w-]+/g, '_')}`;
 
 export function BidFileTab({ t }) {
   const unlocked = t.unlocked.includes('bid_file');
   const compile = useCompileBid(t.id);
-  const docs = useGeneratedDocs(t.id, unlocked);
-  const check = useFinalCheck(t.id);
+  const pack = useBidPack(t.id, unlocked);
   const { toast } = useToast();
-  const [downloading, setDownloading] = useState(null);
+  const make = () => compile.mutateAsync().then((r) => toast(
+    r?.drafts_failed ? 'Bid file made. One written section could not be drafted. Update it again in a few minutes, free.' : 'Bid file made', r?.drafts_failed ? 'info' : 'success',
+  ));
 
   if (!unlocked) {
     return (
@@ -43,109 +33,128 @@ export function BidFileTab({ t }) {
           title="Make your bid file"
           icon={FileStack}
           points={[
-            'Covering letter, declarations and undertakings in the formats this tender asks for.',
-            'Filled from your company papers and letterhead, as Word files you can edit.',
-            'A final check that flags anything missing before you sign and upload.',
+            'The tender’s own forms, filled from your confirmed company details. What we don’t know stays a marked blank.',
+            'Covering letter and declarations where the tender gives no form, on your letterhead, in Word and PDF.',
+            'One folder per cover with your company papers inside, and a check for the mistakes that get bids rejected.',
           ]}
           costKey="bid_file"
           label="Make bid file"
           pending={compile.isPending}
-          action={() => compile.mutateAsync().then(() => toast('Bid file made'))}
+          action={make}
         />
       </div>
     );
   }
 
-  if (docs.isLoading) return <SkeletonList rows={3} />;
-  if (docs.isError) return <ErrorState error={docs.error} onRetry={docs.refetch} />;
-  const list = docs.data || [];
+  if (pack.isLoading) return <SkeletonList rows={4} />;
+  if (pack.isError) return <ErrorState error={pack.error} onRetry={pack.refetch} />;
+  const onMake = () => make().catch((e) => e.status !== 402 && toast(e.message, 'error'));
 
-  const download = async (d) => {
-    setDownloading(d.id);
+  if (!pack.data.compiled) {
+    return (
+      <div className="stack">
+        <section className="panel panel-pad paywall">
+          <h2>Make your bid file</h2>
+          <p className="muted">You have already paid for this tender’s bid file. Make it in the new layout: one checklist per cover, with every blank marked.</p>
+          <p className="mt-4"><Button variant="primary" icon={FileStack} cost={costState('bid_file', { unlocked: t.unlocked })} loading={compile.isPending} onClick={onMake}>Make bid file</Button></p>
+        </section>
+        <EarlierVersions t={t} />
+      </div>
+    );
+  }
+  return <Pack t={t} pack={pack.data} onMake={onMake} making={compile.isPending} />;
+}
+
+function Pack({ t, pack, onMake, making }) {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const { toast } = useToast();
+  const update = useUpdatePack(t.id);
+
+  const download = async (what, opts, name) => {
+    setBusy(what);
     try {
-      const name = `${(DOC_LABEL[d.doc_type] || titleCaseSlug(d.doc_type)).replace(/\s+/g, '_')}_v${d.version_num}.docx`;
-      await api.downloadDocxFile(t.id, d.id, name);
+      await api.downloadPack(t.id, opts, name);
     } catch (e) {
       toast(e.message, 'error');
     } finally {
-      setDownloading(null);
+      setBusy(null);
     }
   };
-
-  const findings = check.data?.findings || [];
+  const setOption = (key, on) => update.mutate({ [key]: on }, { onError: (e) => toast(e.message, 'error') });
 
   return (
     <div className="stack">
-      {bidFileStale(t.summary.bid_file_stale, list) && <Notice tone="warn">{t.summary.bid_file_stale.reason} Make it again before you submit.</Notice>}
-      <div className="row-between">
-        <p className="muted">Word files you can edit. Sign and stamp them before you upload to the portal.</p>
-        <span className="cta-stack">
-          <Button icon={RefreshCw} loading={compile.isPending} cost={costState('bid_file', { unlocked: t.unlocked })} costNote={false}
-            onClick={() => compile.mutate(undefined, { onSuccess: () => toast('Bid file made again'), onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
-            Make again
-          </Button>
-          <CostNote cost={costState('bid_file', { unlocked: t.unlocked })} />
-        </span>
-      </div>
+      {pack.stale.length > 0 && (
+        <Notice tone="warn" action={<Button size="sm" loading={making} onClick={onMake}>Update free</Button>}>
+          {pack.stale.join('. ')}. Update the bid file so it matches. Your answers and uploads stay.
+        </Notice>
+      )}
 
-      <section className="panel table-wrap" aria-label="Bid file documents">
-        {list.length === 0 ? (
-          <p className="panel-body muted">No documents yet. Select “Make again”.</p>
-        ) : (
-          <table className="table">
-            <thead>
-              <tr><th scope="col">Document</th><th scope="col">Version</th><th scope="col">Made</th><th scope="col"><span className="visually-hidden">Download</span></th></tr>
-            </thead>
-            <tbody>
-              {list.map((d) => (
-                <tr key={d.id}>
-                  <td className="strong">{DOC_LABEL[d.doc_type] || titleCaseSlug(d.doc_type)}</td>
-                  <td className="num">v{d.version_num}</td>
-                  <td>{formatDateTime(d.created_at)}</td>
-                  <td className="num">
-                    <Button size="sm" icon={Download} loading={downloading === d.id} onClick={() => download(d)}>Download</Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
-
-      <section className="panel">
-        <div className="panel-head">
-          <h2>Before you submit</h2>
-          <Button size="sm" icon={ClipboardCheck} loading={check.isPending}
-            onClick={() => check.mutate(undefined, { onError: (e) => toast(e.message, 'error') })}>
-            {check.data ? 'Check again' : 'Run final check'}
-          </Button>
+      <section className="panel panel-pad pack-top" aria-label="Bid file">
+        <div className="pack-progress">
+          <p className="strong">{pack.ready_count} of {pluralize(pack.total_count, 'paper')} ready{pack.blank_count > 0 && <span className="muted"> · {pluralize(pack.blank_count, 'blank')} to fill</span>}</p>
+          <Meter value={(pack.ready_count / Math.max(pack.total_count, 1)) * 100} label="Papers ready" />
+          <p className="xsmall faint">Made {formatStamp(pack.compiled_at)}. Read, sign and stamp every paper before you upload it to the portal.</p>
         </div>
-        {!check.data ? (
-          <p className="panel-body small muted">Checks the bid file against the tender for missing documents, wrong amounts and unsigned forms.</p>
-        ) : findings.length === 0 ? (
-          <div className="panel-body"><Notice tone="pass">No problems found. Read every page once more before you sign.</Notice></div>
-        ) : (
-          <div>
-            <p className="panel-body small">
-              {check.data.critical_blockers ? `${check.data.critical_blockers} must be fixed before you submit.` : 'Nothing blocks submission.'}
-              {check.data.warnings ? ` ${check.data.warnings} to check.` : ''}
-            </p>
-            {findings.map((f, i) => {
-              const s = SEVERITY[f.severity] || SEVERITY.info;
-              return (
-                <div key={i} className="check-row">
-                  <Badge tone={s.tone} icon={s.icon}>{s.label}</Badge>
-                  <div className="grow small">
-                    <p className="strong">{f.issue}</p>
-                    {f.resolution && <p className="muted">{f.resolution}</p>}
-                  </div>
-                  {f.clause_ref && <span className="xsmall faint">Clause {f.clause_ref}</span>}
-                </div>
-              );
-            })}
-          </div>
-        )}
+        <div className="pack-buttons">
+          <Button variant="primary" icon={Download} loading={busy === 'zip'} onClick={() => download('zip', { format: 'zip' }, `${fileName(t)}.zip`)}>Download bid file</Button>
+          <Button icon={RefreshCw} loading={making} onClick={onMake}>Update free</Button>
+        </div>
+        <div className="pack-options">
+          <label className="check"><input type="checkbox" checked={pack.options.jv} disabled={update.isPending} onChange={(e) => setOption('jv', e.target.checked)} />We bid as a joint venture</label>
+          <label className="check"><input type="checkbox" checked={pack.options.mse_claim} disabled={update.isPending} onChange={(e) => setOption('mse_claim', e.target.checked)} />We claim the MSE fee and EMD exemption</label>
+        </div>
       </section>
+
+      {pack.tender_readable === false && <Notice tone="warn">We could not read this tender’s text, so we could not find its forms. Add a clearer copy and update the bid file.</Notice>}
+      {pack.covers_assumed && <Notice>The tender does not clearly say how many covers to use, so we used {pluralize(pack.covers.length, 'cover')}. Check it on the portal.</Notice>}
+
+      <ShieldPanel tenderId={t.id} pack={pack} />
+
+      {pack.covers.map((c, n) => {
+        const items = pack.items.filter((x) => x.cover === c.no);
+        const live = items.filter((x) => !['after_award', 'left_out'].includes(x.state));
+        const done = live.every((x) => x.state === 'ready');
+        const filled = live.some((x) => x.has_document || x.files.length || x.attachments.some((a) => a.has_file));
+        return (
+          <section key={c.no} className="panel" aria-label={`Cover ${c.no}: ${c.name}`}>
+            <div className="panel-head pack-cover">
+              <div>
+                <h2>Cover {c.no}: {c.name}</h2>
+                <p className="xsmall muted row">{live.filter((x) => x.state === 'ready').length} of {live.length} ready{n === 0 && pack.covers_source && <Source cite={pack.covers_source} />}</p>
+              </div>
+              <Button size="sm" icon={Download} loading={busy === c.no} disabled={!filled} onClick={() => download(c.no, { format: 'pdf', cover: c.no }, `${fileName(t)}_${c.folder}${done ? '' : '_NOT_COMPLETE'}.pdf`)}>One PDF</Button>
+            </div>
+            {items.length === 0 ? <p className="panel-body small muted">Nothing found for this cover. Add what the portal asks for.</p>
+              : <ul className="pack-list">{items.map((x) => <PackItem key={x.id} tenderId={t.id} item={x} onPreview={setPreview} />)}</ul>}
+            <div className="pack-add"><UploadButton tenderId={t.id} cover={c.no} label="Add another paper" variant="ghost" /></div>
+          </section>
+        );
+      })}
+
+      <EarlierVersions t={t} />
+      <PreviewSheet tenderId={t.id} item={preview} onClose={() => setPreview(null)} />
     </div>
+  );
+}
+
+function EarlierVersions({ t }) {
+  const docs = useGeneratedDocs(t.id);
+  const { toast } = useToast();
+  const list = docs.data || [];
+  if (list.length < 1) return null;
+  return (
+    <details className="panel pack-old">
+      <summary>Earlier versions in Word ({list.length})</summary>
+      <ul className="pack-files">
+        {list.map((d) => (
+          <li key={d.id}>
+            <span>Version {d.version_num} <span className="faint">· {formatStamp(d.created_at)}</span></span>
+            <Button size="sm" variant="ghost" icon={Download} onClick={() => api.downloadDocxFile(t.id, d.id, `${fileName(t)}_v${d.version_num}.docx`).catch((e) => toast(e.message, 'error'))}>Download</Button>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

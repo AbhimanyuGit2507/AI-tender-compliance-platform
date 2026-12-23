@@ -23,6 +23,7 @@ import structlog
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.core.deadlines import closing_text, still_open
 from app.core.config import get_settings
 from app.models import CompanyDocument, Instrument, Notification, Tenant, Tender
 from app.services.memberships import people_by_company
@@ -119,14 +120,14 @@ async def collect(db, today: date) -> list[dict[str, Any]]:
 
     tenders = (await db.execute(
         select(Tender).where(Tender.bid_stage.in_(("new", "reviewing", "preparing")), Tender.closing_at.is_not(None),
-                             Tender.closing_at >= datetime.utcnow())
+                             still_open(Tender.closing_at))
     )).scalars().all()
     for t in tenders:
-        left = (ist_date(t.closing_at) - today).days
+        left = (t.closing_at.date() - today).days
         if (n := _threshold(left, CLOSING_DAYS)) is not None:
             out.append(dict(tenant_id=t.tenant_id, kind="tender_closing", dedupe_key=f"tender-close:{t.id}:{n}",
                             title=_title(f"{t.title[:200]} closes {_in_days(left)}"),
-                            body=f"Bid submission closes {ist_date(t.closing_at):%d %b %Y}. Stage: {t.bid_stage}.",
+                            body=f"Bid submission closes {closing_text(t.closing_at)}. Stage: {t.bid_stage}.",
                             link=f"/tenders/{t.id}/overview"))
     return out
 

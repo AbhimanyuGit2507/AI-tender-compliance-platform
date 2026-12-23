@@ -22,6 +22,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deadlines import closing_iso
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import ComplianceResult, GeneratedDocument, KnowledgeChunk, ParsedArtifact, Tender, TenderDocument, TenderRequirement
@@ -64,7 +65,7 @@ def _tender_item(t: Tender, requirements_count: int, unlocked: list[str]) -> dic
         "title": t.title,
         "authority": t.authority,
         "reference_no": t.reference_no,
-        "closing_at": _iso(t.closing_at),
+        "closing_at": closing_iso(t.closing_at),
         "estimated_value_inr": normalize_tender_value_to_inr(t.estimated_value_inr),  # stored in rupees; never rescaled
         "emd_inr": float(t.emd_inr) if t.emd_inr is not None else None,
         "pbg_percent": float(t.pbg_percent) if t.pbg_percent else None,

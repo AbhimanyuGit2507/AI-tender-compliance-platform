@@ -574,6 +574,7 @@ class ApiService {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return res;
   }
 
   async transferTenderToVault(tenderId) {
@@ -1139,6 +1140,26 @@ class ApiService {
       body: JSON.stringify(payload),
     });
   }
+
+  // Bid file (backend/app/api/generation.py)
+  getBidPack(tenderId) { return this.request(`/api/generation/${tenderId}/pack`); }
+  updateBidPack(tenderId, patch) { return this.request(`/api/generation/${tenderId}/pack`, { method: 'PUT', body: JSON.stringify(patch) }); }
+  previewPackItem(tenderId, itemId) { return this.request(`/api/generation/${tenderId}/pack/items/${itemId}/preview`); }
+  downloadPackItem(tenderId, itemId, format, filename) {
+    return this._downloadBlob(`/api/generation/${tenderId}/pack/items/${itemId}/file?format=${format}`, filename);
+  }
+  downloadPack(tenderId, { format = 'zip', cover } = {}, filename) {
+    return this._downloadBlob(`/api/generation/${tenderId}/pack/download?format=${format}${cover ? `&cover=${cover}` : ''}`, filename);
+  }
+  uploadPackFile(tenderId, file, { itemId, cover } = {}) {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (itemId) formData.append('item_id', itemId);
+    if (cover) formData.append('cover', cover);
+    return this.request(`/api/generation/${tenderId}/pack/files`, { method: 'POST', body: formData });
+  }
+  deletePackFile(tenderId, fileId) { return this.request(`/api/generation/${tenderId}/pack/files/${fileId}`, { method: 'DELETE' }); }
+  updatePricing(tenderId, pricing) { return this.request(`/api/boq/${tenderId}/pricing`, { method: 'PUT', body: JSON.stringify(pricing) }); }
 
   async updateBOQRates(tenderId, rates) {
     return await this.request(`/api/boq/${tenderId}/rates`, {

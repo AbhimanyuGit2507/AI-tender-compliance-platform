@@ -14,6 +14,7 @@ import fitz
 import pytest
 from sqlalchemy import func, select, update
 
+from app.core.deadlines import now_india
 from app.core.config import get_settings
 from app.models import (
     ComplianceResult, CreditLedgerEntry, EmailLog, FeedTender, Instrument, Job, MarketIntelCache, Notification, Tenant,
@@ -486,7 +487,7 @@ async def test_weekly_summary_goes_once_to_people_who_run_the_company(monkeypatc
     _, member_id, _ = await company(email=(member := f"m_{uuid.uuid4().hex[:8]}@example.in"))
     await join(member_id, tenant_id, "member")
     lost = await _tender(tenant_id, bid_stage="lost")
-    await _tender(tenant_id, title="Bridge", closing_at=datetime.utcnow() + timedelta(days=4))
+    await _tender(tenant_id, title="Bridge", closing_at=now_india() + timedelta(days=4))
     async with db_session() as db:
         db.add(Instrument(tenant_id=tenant_id, tender_id=lost, kind="emd", mode="dd", amount_inr=1234567, status="refund_due"))
         await db.commit()

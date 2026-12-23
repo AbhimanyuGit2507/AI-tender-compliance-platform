@@ -7,7 +7,7 @@ import { DEFAULT_COSTS, invalidateBilling, useCredits, useLedger, usePlans, useT
 import { useInvoice } from '../data/company';
 import { useAuth } from '../context/AuthContext';
 import { startRazorpayCheckout } from '../services/razorpay';
-import { formatCredits, formatDate, formatDateTime, formatINR } from '../lib/format';
+import { formatCredits, formatDate, formatStamp, formatINR } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import { SITE } from '../lib/site';
 import { ACTION_LABELS, parseResume } from '../lib/resume';
@@ -228,7 +228,7 @@ function Ledger() {
               const kind = KIND[r.kind] || KIND.charge;
               return (
                 <tr key={r.id}>
-                  <td className="nowrap small">{formatDateTime(r.created_at)}</td>
+                  <td className="nowrap small">{formatStamp(r.created_at)}</td>
                   <td>
                     <span className="bl-what">
                       <span>{r.kind === 'free' && r.stage === 'read' ? 'Free daily read' : operationLabel(r.operation_type)}</span>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closingInfo, formatCredits, formatINR, formatINRShort, parseINR, pluralize } from './format';
+import { closingInfo, formatCredits, formatDateTime, formatINR, formatINRShort, formatStamp, parseINR, pluralize } from './format';
 
 describe('formatINR', () => {
   it('uses Indian grouping', () => expect(formatINR(4850000)).toBe('₹48,50,000'));
@@ -53,4 +53,21 @@ describe('words', () => {
     expect(pluralize(1, 'tender')).toBe('1 tender');
     expect(pluralize(3, 'tender')).toBe('3 tenders');
   });
+});
+
+describe('times with and without a zone', () => {
+  const now = Date.parse('2026-12-15T06:00:00Z'); // 11:30 am in India
+  it('a 3 pm deadline is 3 pm on every device', () => {
+    expect(closingInfo('2026-12-15T15:00:00+05:30', now).label).toBe('Closes today at 3:00 pm');
+    expect(formatDateTime('2026-12-15T15:00:00')).toBe('15 Dec, 3:00 pm');
+  });
+  it('only a date: open the whole day, and no time is made up', () => {
+    expect(closingInfo('2026-12-15', now)).toMatchObject({ label: 'Closes today', tone: 'soon', when: '15 Dec 2026' });
+    expect(closingInfo('2026-12-14', now).tone).toBe('closed');
+    expect(closingInfo('2026-12-16', now).label).toBe('Closes in 1 day');
+  });
+  it('days are counted by the calendar', () => {
+    expect(closingInfo('2026-12-16T09:00:00+05:30', now).days).toBe(1);
+  });
+  it('our own records are UTC', () => expect(formatStamp('2026-12-15T09:30:00')).toBe('15 Dec, 3:00 pm'));
 });

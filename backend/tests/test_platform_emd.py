@@ -75,7 +75,7 @@ async def test_a_lost_tender_makes_the_emd_due_and_the_letters_follow_in_order()
         text = _text(first.content)
         for fact in ("Rs. 12,34,567", "NHAI/2026/17", "NHAI, PIU Surat", "DD-009", "SBI", RULE, "Meena Shah", "Shree Buildcon"):
             assert fact in text, fact
-        assert "ACTION REQUIRED: Account number" in text
+        assert "[fill: Account number]" in text
         assert "our letter dated" in _text((await _letter(c, iid, h, "reminder")).content)
         last = _text((await _letter(c, iid, h, "escalation")).content)
         assert "our letter dated" in last and "our reminder dated" in last and "The Head of Office" in last

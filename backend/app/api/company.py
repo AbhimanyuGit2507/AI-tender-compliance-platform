@@ -37,6 +37,7 @@ from app.services.clause_text import fmt_inr
 from app.services.company_profile import PENDING, is_unconfirmed
 from app.services.compliance_rules import company_msme_activity, company_msme_category
 from app.services.llm_router import LLMTier, get_llm_router
+from app.services.storage import get_storage_backend, make_storage_key
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/company", tags=["company"])
@@ -1033,6 +1034,14 @@ async def upload_and_analyze_company_document(
     if expiry := company_facts.grounded_day(extracted.get("valid_until"), text_content):
         doc_record.expiry_date = datetime.combine(expiry, datetime.min.time())
 
+    # Keep the file itself: the bid pack encloses it. A storage failure must not lose the facts just read.
+    try:
+        storage_key = make_storage_key(user.tenant_id, doc_record.id, filename)
+        await get_storage_backend().put(storage_key, content, mime_type)
+        doc_record.storage_key = storage_key
+    except Exception as e:
+        logger.warning("company_doc_store_failed", doc_id=str(doc_record.id), error=str(e)[:200])
+
     db.add(doc_record)
     await db.flush()
 
@@ -1121,8 +1130,14 @@ async def delete_company_document(
             CompanyFact.verification_status.in_(company_facts.READ_STATUSES),
         )
     )
+    storage_key = doc_rec.storage_key
     await db.delete(doc_rec)
     await db.commit()
+    if storage_key:
+        try:
+            await get_storage_backend().delete(storage_key)
+        except Exception as e:
+            logger.warning("company_doc_file_delete_failed", doc_id=str(doc_id), error=str(e)[:200])
     return {"ok": True, "message": "Company document removed."}
 
 

@@ -33,11 +33,13 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.deadlines import parse_closing
 from app.core.database import get_db, get_session_factory
 from app.core.security import CurrentUser, get_registered_user
 from app.models import CompanyFact, FeedTender, Tenant, Tender, TenderDocument
 from app.services.procurement_math import Project, check_msme_exemption, check_similar_work
 from app.services.storage import get_storage_backend, make_storage_key
+from app.services.compliance_rules import UNCONFIRMED
 from app.services import credits as credits_svc
 from app.services import jobs as jobs_svc
 from app.services import tender_library
@@ -130,7 +132,8 @@ async def _browse_cap(db: AsyncSession, tenant_id: uuid.UUID) -> int:
 
 async def _load_vault_profile(db: AsyncSession, tenant_id: uuid.UUID) -> VaultProfile:
     """Read the tenant's real vault facts. No demo fallbacks: missing data stays missing."""
-    facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant_id))).scalars().all()
+    facts = (await db.execute(select(CompanyFact).where(
+        CompanyFact.tenant_id == tenant_id, CompanyFact.verification_status.notin_(UNCONFIRMED)))).scalars().all()
     projects: list[Project] = []
     turnovers: dict[int, float] = {}
     is_msme = is_startup = False
@@ -204,16 +207,6 @@ def _prequalify(profile: VaultProfile, value_inr: float | None, emd_inr: float |
         },
         emd_check=emd_check,
     )
-
-
-def _parse_dt(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
 
 
 PUBLIC_BUCKET = "public"
@@ -721,7 +714,7 @@ async def import_discovery_tender(
         reference_no=(t.get("ref_no") or irn)[:128],
         estimated_value_inr=t.get("value_inr"),
         emd_inr=t.get("emd_inr"),
-        closing_at=_parse_dt(dates.get("bid_submission_end")),
+        closing_at=parse_closing(dates.get("bid_submission_end")),
         status="processing",
         summary_jsonb={
             "itr_irn": irn,

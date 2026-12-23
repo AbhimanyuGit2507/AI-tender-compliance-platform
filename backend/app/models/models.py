@@ -754,6 +754,7 @@ class CompanyDocument(Base):
     analysis_status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="analyzed")
     analysis_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     expiry_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    storage_key: Mapped[str | None] = mapped_column(String(1024), nullable=True)  # the file itself, for the bid pack
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     __table_args__ = (
@@ -1230,3 +1231,50 @@ class VerdictFeedback(Base):
     clauses_jsonb: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, onupdate=_now)
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLES 40-41 — bid_packs (one per tender) and the final files the user uploads into it
+# ════════════════════════════════════════════════════════════════════
+
+class BidPack(Base):
+    __tablename__ = "bid_packs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tender_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    # Read from the tender when the pack was made: covers, forms, asks, rules, facts used, change basis
+    sources_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    answers_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)   # blank key -> what the user typed
+    options_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)   # signed off, left out, JV, MSE claim
+    pricing_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)   # rate basis, percentage, own costs
+    compiled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), default=_now, onupdate=_now
+    )
+
+
+class BidPackFile(Base):
+    __tablename__ = "bid_pack_files"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tender_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    item_id: Mapped[str | None] = mapped_column(String(80), nullable=True)  # the pack paper it replaces; NULL = extra
+    cover_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    text_content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)

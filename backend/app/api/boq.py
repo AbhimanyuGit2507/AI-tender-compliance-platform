@@ -1,91 +1,78 @@
 """
-BidKaro — Bill of Quantities (BOQ) Router
-GET /api/boq/{tender_id}        — View structured BOQ line items
-GET /api/boq/{tender_id}/export — Download as formatted .xlsx file
+BidBharo — Bill of Quantities and the bidder's own price.
+GET /api/boq/{tender_id}          BOQ lines with the user's rates, and the computed price
+PUT /api/boq/{tender_id}/rates    Save rates
+PUT /api/boq/{tender_id}/pricing  Save the way of quoting, percentage or lump sum, GST and own costs
+GET /api/boq/{tender_id}/export   Excel: the user's own BOQ file with the rates put in, else our own schedule
 """
 from __future__ import annotations
 
-import io
+import asyncio
 import uuid
+from decimal import Decimal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
-from app.models import BOQItem, Tender
+from app.models import Tender
 from app.schemas.schemas import BOQItemRead, BOQSummaryResponse
+from app.services.bidpack import boq_export, service
+from app.services.bidpack.boq_pricing import clean_pricing, is_heading, line_amount
+from app.services.bidpack.files import safe_name
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/boq", tags=["boq"])
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+async def _load(db: AsyncSession, tender_id: uuid.UUID, user: CurrentUser, create: bool = False):
+    tender = (await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))).scalar_one_or_none()
+    if not tender:
+        raise HTTPException(status_code=404, detail="Tender not found")
+    inputs = await service.load_inputs(db, user.tenant_id, tender)
+    row = await service.get_pack(db, user.tenant_id, tender_id, create=create)
+    return inputs, row, await service.price_rules_for(db, inputs, row)
+
+
+def _summary(inputs, row, rules: dict) -> dict:
+    price = service.price_of(inputs, row, rules)
+    items = []
+    for it in inputs.boq:
+        amount = line_amount(it.quoted_rate, it.quantity)
+        items.append(BOQItemRead.model_validate(it).model_copy(update={"is_heading": is_heading(it), "quoted_amount": str(amount) if amount is not None else None}))
+    return {
+        "tender_id": inputs.tender.id, "total_items": len(items), "total_estimated_amount": float(price["estimate"] or 0),
+        "total_quoted_amount": float(price["quoted"] or 0), "variance_pct": float(price["percent"]) if price["percent"] is not None else None,
+        "items": items, "price": price, "pricing": (row.pricing_jsonb if row else None) or {},
+    }
 
 
 @router.get("/{tender_id}", response_model=BOQSummaryResponse)
-async def get_boq_items(
-    tender_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
-    """Retrieve all structured BOQ items for a tender."""
-    tender_res = await db.execute(
-        select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
-    )
-    if not tender_res.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Tender not found")
-
-    res = await db.execute(
-        select(BOQItem)
-        .where(BOQItem.tender_id == tender_id, BOQItem.tenant_id == user.tenant_id)
-        .order_by(BOQItem.item_no.asc())
-    )
-    items = res.scalars().all()
-
-    total_amount = sum(float(it.amount or 0) for it in items)
-    total_quoted = sum(
-        float(it.quoted_rate if it.quoted_rate is not None else (it.estimated_rate or 0)) * float(it.quantity or 0)
-        if it.quantity is not None else float(it.quoted_rate or it.amount or 0)
-        for it in items
-    )
-    return BOQSummaryResponse(
-        tender_id=tender_id,
-        total_items=len(items),
-        total_estimated_amount=round(total_amount, 2),
-        total_quoted_amount=round(total_quoted, 2),
-        items=[BOQItemRead.model_validate(it) for it in items],
-    )
+async def get_boq_items(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """The BOQ in the order it is numbered, with the user's rates and the price worked out from them."""
+    return _summary(*await _load(db, tender_id, user))
 
 
 class BOQRatePatch(BaseModel):
     item_id: uuid.UUID
-    quoted_rate: float | None = Field(None, ge=0)
+    quoted_rate: Decimal | None = Field(None, ge=0, le=Decimal("99999999999"), allow_inf_nan=False)
 
 
 class BOQRatesUpdateRequest(BaseModel):
-    rates: list[BOQRatePatch]
+    rates: list[BOQRatePatch] = Field(max_length=5000)
 
 
-@router.put("/{tender_id}/rates")
-async def update_boq_rates(
-    tender_id: uuid.UUID,
-    body: BOQRatesUpdateRequest,
-    db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
-    """Save contractor's own unit quoted rates on BOQ line items."""
-    tender = (
-        await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))
-    ).scalar_one_or_none()
-    if not tender:
-        raise HTTPException(status_code=404, detail="Tender not found")
-
-    items = (
-        await db.execute(select(BOQItem).where(BOQItem.tender_id == tender_id, BOQItem.tenant_id == user.tenant_id))
-    ).scalars().all()
-    by_id = {it.id: it for it in items}
+@router.put("/{tender_id}/rates", response_model=BOQSummaryResponse)
+async def update_boq_rates(tender_id: uuid.UUID, body: BOQRatesUpdateRequest, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Save the user's own rates. A null rate clears it."""
+    inputs, row, rules = await _load(db, tender_id, user)
+    by_id = {it.id: it for it in inputs.boq}
     updated = 0
     for patch in body.rates:
         it = by_id.get(patch.item_id)
@@ -93,170 +80,34 @@ async def update_boq_rates(
             it.quoted_rate = patch.quoted_rate
             updated += 1
     await db.commit()
+    return {**_summary(inputs, row, rules), "updated": updated}
 
-    total_est = sum(float(it.amount or 0) for it in items)
-    total_quoted = sum(
-        float(it.quoted_rate if it.quoted_rate is not None else (it.estimated_rate or 0)) * float(it.quantity or 0)
-        if it.quantity is not None else float(it.quoted_rate or it.amount or 0)
-        for it in items
-    )
-    pct_diff = round(((total_quoted - total_est) / total_est) * 100, 2) if total_est > 0 else 0.0
-    return {
-        "updated": updated,
-        "total_estimated_amount": round(total_est, 2),
-        "total_quoted_amount": round(total_quoted, 2),
-        "variance_pct": pct_diff,
-    }
+
+@router.put("/{tender_id}/pricing", response_model=BOQSummaryResponse)
+async def update_pricing(tender_id: uuid.UUID, body: dict, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Replace the pricing settings of this tender."""
+    inputs, row, rules = await _load(db, tender_id, user, create=True)
+    try:
+        row.pricing_jsonb = clean_pricing(body)
+    except (ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc) if isinstance(exc, ValueError) else "Check the values you entered.") from exc
+    await db.commit()
+    return _summary(inputs, row, rules)
 
 
 @router.get("/{tender_id}/export")
-async def export_boq_xlsx(
-    tender_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
-    """Export the tender BOQ to an Excel (.xlsx) file with professional formatting."""
-    import openpyxl
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-    from openpyxl.utils import get_column_letter
-
-    tender_res = await db.execute(
-        select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
-    )
-    tender = tender_res.scalar_one_or_none()
-    if not tender:
-        raise HTTPException(status_code=404, detail="Tender not found")
-
-    res = await db.execute(
-        select(BOQItem)
-        .where(BOQItem.tender_id == tender_id, BOQItem.tenant_id == user.tenant_id)
-        .order_by(BOQItem.item_no.asc())
-    )
-    items = res.scalars().all()
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Schedule of Rates (BOQ)"
-
-    # Header styling
-    title_font = Font(name="Arial", size=14, bold=True, color="0B1F33")
-    sub_font = Font(name="Arial", size=10, italic=True, color="64748B")
-    hdr_font = Font(name="Arial", size=11, bold=True, color="FFFFFF")
-    hdr_fill = PatternFill(start_color="0B1F33", end_color="0B1F33", fill_type="solid")
-    corrigendum_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")  # Light amber
-
-    thin_border = Border(
-        left=Side(style="thin", color="CBD5E1"),
-        right=Side(style="thin", color="CBD5E1"),
-        top=Side(style="thin", color="CBD5E1"),
-        bottom=Side(style="thin", color="CBD5E1"),
-    )
-
-    # Document Header
-    ws.merge_cells("A1:G1")
-    ws["A1"] = f"BILL OF QUANTITIES (BOQ) — {tender.title}"
-    ws["A1"].font = title_font
-
-    ws.merge_cells("A2:G2")
-    ws["A2"] = f"Tender Ref: {tender.reference_no or 'N/A'} | Authority: {tender.authority or 'N/A'}"
-    ws["A2"].font = sub_font
-
-    headers = [
-        "Item No.",
-        "Description of Work / Item",
-        "Unit",
-        "Quantity",
-        "Estimated Rate (INR)",
-        "Estimated Amount (INR)",
-        "Quoted Rate (INR)",
-        "Quoted Amount (INR)",
-        "Corrigendum / Remarks",
-    ]
-
-    ws.append([])  # blank row 3
-    ws.append(headers)  # row 4
-
-    for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=4, column=col_idx)
-        cell.font = hdr_font
-        cell.fill = hdr_fill
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-    start_row = 5
-    total_est = 0.0
-    total_q = 0.0
-    for idx, item in enumerate(items, start=start_row):
-        qty = float(item.quantity) if item.quantity else 0.0
-        est_rate = float(item.estimated_rate) if item.estimated_rate else 0.0
-        est_amt = float(item.amount) if item.amount else (qty * est_rate)
-        q_rate = float(item.quoted_rate) if item.quoted_rate is not None else est_rate
-        q_amt = qty * q_rate if qty else est_amt
-        total_est += est_amt
-        total_q += q_amt
-        row_data = [
-            item.item_no or str(idx - start_row + 1),
-            item.description,
-            item.unit or "Each",
-            qty,
-            est_rate,
-            est_amt,
-            q_rate,
-            q_amt,
-            item.remarks or ("Modified by Corrigendum" if item.is_modified_by_corrigendum else ""),
-        ]
-        ws.append(row_data)
-
-        for c_idx in range(1, 10):
-            cell = ws.cell(row=idx, column=c_idx)
-            cell.border = thin_border
-            if item.is_modified_by_corrigendum:
-                cell.fill = corrigendum_fill
-            if c_idx in (4, 5, 6, 7, 8):
-                cell.number_format = "#,##0.00"
-
-    # Total row
-    last_row = start_row + len(items)
-    ws.cell(row=last_row, column=2, value="TOTAL TENDER VALUE:").font = Font(bold=True)
-    ws.cell(row=last_row, column=6, value=f"=SUM(F{start_row}:F{last_row - 1})")
-    ws.cell(row=last_row, column=6).font = Font(bold=True)
-    ws.cell(row=last_row, column=6).number_format = "₹#,##0.00"
-    ws.cell(row=last_row, column=8, value=f"=SUM(H{start_row}:H{last_row - 1})")
-    ws.cell(row=last_row, column=8).font = Font(bold=True)
-    ws.cell(row=last_row, column=8).number_format = "₹#,##0.00"
-
-    # Auto-adjust column widths
-    for col in ws.columns:
-        max_len = max(len(str(cell.value or "")) for cell in col)
-        col_letter = get_column_letter(col[0].column)
-        ws.column_dimensions[col_letter].width = max(min(max_len + 3, 50), 12)
-
-    # Tab 2: Internal Margin & Estimate Comparison Summary
-    ws2 = wb.create_sheet("Margin Summary")
-    variance_inr = total_q - total_est
-    variance_pct = ((variance_inr / total_est) * 100) if total_est > 0 else 0.0
-    ws2.append(["Metric", "Value"])
-    ws2["A1"].font = hdr_font
-    ws2["A1"].fill = hdr_fill
-    ws2["B1"].font = hdr_font
-    ws2["B1"].fill = hdr_fill
-    ws2.append(["Tender Title", tender.title])
-    ws2.append(["Reference No.", tender.reference_no or "N/A"])
-    ws2.append(["Total Estimated Value (INR)", round(total_est, 2)])
-    ws2.append(["Total Quoted Value (INR)", round(total_q, 2)])
-    ws2.append(["Difference (INR)", round(variance_inr, 2)])
-    ws2.append(["% Above / Below Estimate", f"{variance_pct:+.2f}%"])
-    ws2.append(["Total GST (18% Indicative)", round(total_q * 0.18, 2)])
-    ws2.append(["Quoted Total Incl. 18% GST", round(total_q * 1.18, 2)])
-    ws2.column_dimensions["A"].width = 32
-    ws2.column_dimensions["B"].width = 36
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-
-    filename = f"BOQ_{tender.reference_no or str(tender_id)[:8]}.xlsx"
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+async def export_boq_xlsx(tender_id: uuid.UUID, own_file: bool = True, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """
+    With `own_file`, the BOQ Excel the user uploaded with their rates written in, when that is possible.
+    Header X-Boq-File says which one came back: "original" | "converted" (an old .xls) | "new".
+    """
+    inputs, row, rules = await _load(db, tender_id, user)
+    price = service.price_of(inputs, row, rules)
+    ref = safe_name(inputs.tender.reference_no or str(tender_id)[:8], 30)
+    filled = await service.fill_boq_file(inputs, price) if own_file else None
+    if filled:
+        ext, out = filled
+        kind, name, content = ("converted" if out.converted else "original"), f"BOQ_{ref}_with_rates{ext}", out.content
+    else:
+        kind, name, content = "new", f"BOQ_{ref}.xlsx", await asyncio.to_thread(boq_export.new_workbook, inputs.tender, inputs.boq, price)
+    return Response(content, media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Boq-File": kind})

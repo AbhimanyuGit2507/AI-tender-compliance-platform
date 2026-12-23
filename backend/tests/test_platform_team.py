@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select, update
 
+from app.core.deadlines import now_india
 from app.models import CompanyDocument, Instrument, Tenant, TenantInvite, Tender, User
 from app.services import credits as credits_svc
 from tests.platform_helpers import auth, client, company, db_session, join, wallet
@@ -274,7 +275,7 @@ async def test_only_the_owner_of_both_companies_can_move_credits():
 async def test_the_desk_shows_each_company_and_only_paid_verdicts():
     home, uid, token = await company(credits=100, op="admin_grant")
     foreign, _, _ = await company()
-    soon, later = datetime.utcnow() + timedelta(days=5), datetime.utcnow() + timedelta(days=30)
+    soon, later = now_india() + timedelta(days=5), now_india() + timedelta(days=30)
     async with client() as c:
         second = await _add_company(c, token)
         paid = await _tender(home, closing_at=soon, summary_jsonb={"eligibility_verdict": "ELIGIBLE"})

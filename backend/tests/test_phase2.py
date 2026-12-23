@@ -298,9 +298,9 @@ async def test_reminders_are_created_once_and_notifications_api(monkeypatch):
     today = today_ist()
     closing_ist = datetime.combine(today + timedelta(days=3), datetime.min.time(), IST).replace(hour=15)
     await _make_tender(tenant_id, title="Canal lining", bid_stage="preparing",
-                       closing_at=closing_ist.astimezone(timezone.utc).replace(tzinfo=None))
+                       closing_at=closing_ist.replace(tzinfo=None))
     await _make_tender(tenant_id, title="Dropped job", bid_stage="dropped",
-                       closing_at=closing_ist.astimezone(timezone.utc).replace(tzinfo=None))
+                       closing_at=closing_ist.replace(tzinfo=None))
     async with db_session() as db:
         db.add(CompanyDocument(tenant_id=tenant_id, category="registration", doc_type="gst", filename="GST.pdf",
                                expiry_date=datetime.combine(today + timedelta(days=7), datetime.min.time())))

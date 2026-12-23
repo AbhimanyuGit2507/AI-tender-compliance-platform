@@ -73,9 +73,9 @@ async def _make_user(with_vault: bool) -> tuple[str, uuid.UUID]:
         if with_vault:
             for year, amt in ((2024, 1_00_00_000.0), (2023, 90_00_000.0), (2022, 80_00_000.0)):
                 db.add(CompanyFact(tenant_id=tenant_id, fact_category="turnover", fact_key=f"turnover_{year}",
-                                   numeric_value=amt, json_payload={"year": year}))
+                                   numeric_value=amt, json_payload={"year": year}, verification_status="verified"))
             db.add(CompanyFact(tenant_id=tenant_id, fact_category="project", fact_key="Rail road works",
-                               numeric_value=1_80_00_000.0, json_payload={"completion_year": 2025}))
+                               numeric_value=1_80_00_000.0, json_payload={"completion_year": 2025}, verification_status="verified"))
         await db.commit()
     token = create_access_token(user_id, tenant_id, "owner")
     return token, tenant_id

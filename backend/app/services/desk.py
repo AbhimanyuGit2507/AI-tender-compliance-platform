@@ -9,10 +9,11 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deadlines import closing_iso, now_india, still_open
 from app.models import CompanyDocument, CreditLedgerEntry, Tender
 from app.services import emd_recovery
 from app.services.memberships import companies_of
-from app.services.scheduler import ist_date, today_ist
+from app.services.scheduler import today_ist
 
 OPEN_STAGES = ("new", "reviewing", "preparing")
 DEADLINE_DAYS = 14
@@ -21,13 +22,12 @@ MAX_LISTED = 20  # per company and list; the counts are complete
 
 
 async def deadlines(db: AsyncSession, tenant_ids, days: int) -> dict[uuid.UUID, list[dict[str, Any]]]:
-    now = datetime.utcnow()
     out: dict[uuid.UUID, list[dict[str, Any]]] = defaultdict(list)
     for t in (await db.execute(select(Tender).where(
-            Tender.tenant_id.in_(tenant_ids), Tender.bid_stage.in_(OPEN_STAGES), Tender.closing_at >= now,
-            Tender.closing_at <= now + timedelta(days=days)).order_by(Tender.closing_at))).scalars():
-        out[t.tenant_id].append({"tender_id": str(t.id), "title": t.title, "closing_at": t.closing_at.isoformat() + "Z",
-                                 "days_left": (ist_date(t.closing_at) - today_ist()).days, "bid_stage": t.bid_stage})
+            Tender.tenant_id.in_(tenant_ids), Tender.bid_stage.in_(OPEN_STAGES), still_open(Tender.closing_at),
+            Tender.closing_at <= now_india() + timedelta(days=days)).order_by(Tender.closing_at))).scalars():
+        out[t.tenant_id].append({"tender_id": str(t.id), "title": t.title, "closing_at": closing_iso(t.closing_at),
+                                 "days_left": (t.closing_at.date() - today_ist()).days, "bid_stage": t.bid_stage})
     return out
 
 
@@ -55,7 +55,7 @@ async def _verdicts(db: AsyncSession, tenant_ids) -> dict[uuid.UUID, list[dict[s
             Tender.tenant_id.in_(tenant_ids), Tender.bid_stage.in_(OPEN_STAGES), verdict.is_not(None), paid.exists())
             .order_by(Tender.closing_at.asc().nulls_last()))).all():
         out[t.tenant_id].append({"tender_id": str(t.id), "title": t.title, "verdict": v,
-                                 "closing_at": t.closing_at.isoformat() + "Z" if t.closing_at else None})
+                                 "closing_at": closing_iso(t.closing_at)})
     return out
 
 
