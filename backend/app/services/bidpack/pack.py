@@ -16,7 +16,7 @@ from typing import Any
 import structlog
 
 from app.services.bidpack import annexures as ax
-from app.services.bidpack import asking, exemption
+from app.services.bidpack import asking, exemption, lists
 from app.services.bidpack import rules as tr
 from app.services.bidpack.blocks import blocks_text, fields_in
 from app.services.bidpack.boq_pricing import compute, price_values
@@ -35,7 +35,7 @@ CHECK_NEED = "check_need"  # the tender may not ask for it: the user says so, or
 NOT_IN_FILE = (AFTER_AWARD, LEFT_OUT, CHECK_NEED)
 SKIP_CATEGORIES = {"boq", "prebid", "company"}
 ANSWERS_FACT = "bid_pack_answers"
-READER = "4"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
+READER = "6"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
 _MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.(?:value|share_value)|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
 _REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
 
@@ -144,6 +144,107 @@ def _supported(corpus: tr.Corpus, name: str) -> tr.Sentence | None:
     return None
 
 
+# "Work orders and completion certificates to show experience": the papers themselves, no statement to write.
+_PROOF_ONLY = re.compile(r"^(?!.*(?:\blists?\b|statement|\bdetails?\b|particulars|pro-?forma|\bforms?\b|\bformat\b|annexure|schedule|सूची|विवरण|प्रपत्र|प्रारूप))"
+                         r".*(?:cop(?:y|ies)\s+of\s+[^.;]{0,40}(?:work\s+orders?|completion|experience)|completion\s+certificates?|experience\s+certificates?|work\s+orders?\s+(?:and|with)|कार्य\s*आदेश|पूर्णता\s*-?\s*प्रमाण)", re.I | re.S)
+
+
+# "The tender document need not be signed and uploaded", "no need to submit separate signed copy of tender document"
+_NO_SIGNED_TENDER = re.compile(r"(?:tender|bid)\s+documents?\s+(?:need\s+not|(?:is|are)\s+not\s+(?:required\s+)?to)\s+be\s+(?:signed|uploaded)|no\s+need\s+(?:to|of)\s+(?:submit|upload|enclos|attach)\w*\s+(?:\w+\s+){0,3}signed\s+(?:copy|copies)\s+of\s+(?:the\s+)?(?:tender|bid)", re.I)
+
+
+_ELECTRICAL = re.compile(r"electrical[^.;]{0,30}licen[cs]e", re.I)
+
+
+def _named(title: str, topics: list[str]) -> str:
+    """"Form-I" says nothing in an index: "Form-I: Statement of similar works"."""
+    if not re.fullmatch(r"\W*(?:form|annexure|appendix|pro\s?-?forma|profoma|schedule|exhibit)\s*[-–:]?\s*(?:no\.?\s*)?[\w\s'\"“”‘’()./–-]{0,8}", title, re.I):
+        return title
+    about = [t for k in topics if (t := (SPEC[k].title if k in SPEC else next((p.title for p in PAPERS if p.id == k), None)))]
+    return f"{title.strip(' -–:')}: {about[0]}" if about else title
+
+
+def _licence_title(papers: list[dict], corpus: tr.Corpus) -> None:
+    """The name the tender uses, where ours covers several papers."""
+    named = next((x for x in corpus.listed if lists.for_the_bid(x.lead) and _ELECTRICAL.search(x.text)), None)
+    for p in papers:
+        if p["id"] == "doc-licence" and named:
+            p["source"] = {"doc_id": named.doc_id, "page": named.page, "quote": named.text[:400], "unsure": False}
+        if p["id"] == "doc-licence" and _ELECTRICAL.search((p["source"] or {}).get("quote") or ""):
+            p["title"] = "Electrical contractor licence"
+
+
+def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[dict], prescribed: set[str], assumed: bool) -> dict[str, str]:
+    """
+    Adds every paper the tender's own lists name and we did not have yet, in the tender's words when we do not know it.
+    Gives {item id: cover number}, from the packet each list belongs to.
+    """
+    known = {**{x.id: re.compile(x.asks, re.I) for x in SPECS if x.asks}, **{f"doc-{x.id}": re.compile(x.asks, re.I) for x in PAPERS}}
+    paper_of_id = {f"doc-{x.id}": x for x in PAPERS}
+    places: dict[str, str] = {}
+
+    def topics_in(text: str) -> list[str]:
+        return [k for k, rx in known.items() if rx.search(text)]
+
+    listed = lists.read(corpus, lambda text: bool(topics_in(text)))
+    claimed: dict[tuple[str, str], str] = {}      # (list, topic) -> the item that stands for it there
+    own: list[dict] = [x for x in papers if x["spec"] is None]
+    for x in listed:
+        ids = []
+        here = lists.labels(x.said)
+        for f in forms:
+            if here & lists.labels(f["title"]) or lists.alike(x.title, f["title"]):
+                ids.append(f["id"])
+        for k in topics_in(x.said):
+            topic = k.removeprefix("doc-")
+            if k == "similar_works" and k not in asked and _PROOF_ONLY.search(x.said):
+                continue
+            holders = [f for f in forms if topic in f["topics"] and f["kind"] != "after_award"]
+            # A form with no title is only guessed to be about this; a list that names another number says it is not.
+            guessed = topic in prescribed and here and not any(here & lists.labels(f["title"]) or f["titled"] for f in holders)
+            if topic in prescribed and not guessed:
+                ids += [f["id"] for f in forms if topic in f["topics"] and f["kind"] != "after_award"]
+                continue
+            there = asked if k in SPEC else {p["id"]: p for p in papers}
+            source = (asked.get(k) if k in SPEC else (there.get(k) or {}).get("source")) or {}
+            if x.asks and (k not in there or source.get("unsure")):
+                cite = {**x.cite, "unsure": False}
+                if k in SPEC:
+                    asked[k] = {**cite, "stamp_paper": "stamp_paper" in ax.needs(x.said), "notary": "notary" in ax.needs(x.said)}
+                elif k in there:
+                    there[k]["source"] = cite
+                else:
+                    papers.append({"id": k, "spec": topic, "title": paper_of_id[k].title, "kind": paper_of_id[k].kind, "source": cite})
+                there = {**there, k: True}
+            if k in there:
+                ids.append(k)
+        mine = [k for k in ids if k in SPEC or claimed.setdefault((x.lead, k), x.title) == x.title]
+        on_form = any(f["source"]["doc_id"] == x.cite["doc_id"] and f["source"]["page"] <= x.cite["page"] <= (f["source"]["page_end"] or 0) for f in forms)
+        if x.own_line and not (on_form and not re.search(r"check\s*-?\s*list|documents", x.lead, re.I)) and (not ids or not mine and "doc-epf" not in ids):
+            # Not known, or the list already has another line for the only paper it could be.
+            twin = next((p for p in own if lists.alike(p["title"], x.title)), None)
+            if twin is None and not any(lists.alike(claimed.get((x.lead, k), ""), x.title) for k in ids):
+                pid = "list-" + (re.sub(r"[^a-z0-9]+", "-", x.title.lower()).strip("-")[:40] or _digest(x.title))
+                if all(p["id"] != pid for p in papers):
+                    twin = {"id": pid, "spec": None, "title": x.title, "kind": "financial" if x.financial else "technical", "source": {**x.cite, "unsure": not x.sure}}
+                    papers.append(twin)
+                    own.append(twin)
+            ids = ids or ([twin["id"]] if twin else [])
+            mine = [twin["id"]] if twin else mine
+        if x.cover and not assumed:
+            for k in mine:
+                places.setdefault(k, x.cover)
+    if not assumed:
+        # "The solvency certificate shall be uploaded in Packet A": said in a sentence of its own.
+        for k, source in [*asked.items(), *((p["id"], p["source"]) for p in papers)]:
+            found = re.findall(r"\b(?:in|into|under|with)\s+(?:the\s+)?((?:cover|envelope|packet)\s*[-–:]?\s*(?:no\.?\s*)?[\"'“”‘’(]?\s*(?:\d|I{1,3}|IV|[A-D])\b)", (source or {}).get("quote") or "", re.I)
+            if len(set(found)) == 1:
+                places.setdefault(k, lists.stated_cover(found[0]) or "")
+        if m := next((x for x in corpus.listed if x.lead and re.match(r"\W*(?:(?:scan(?:ned)?\s+)?copy\s+of\s+)?(?:EMD|earnest\s+money)\b", x.text, re.I) and lists.stated_cover(x.lead)), None):
+            places.setdefault("emd", lists.stated_cover(m.lead) or "")
+    return places
+
+
 def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     """Everything the pack needs from the tender, as JSON. No AI."""
     tender, s = i.tender, i.tender.summary_jsonb or {}
@@ -157,22 +258,23 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
         kind, tops = ax.cover_kind(a), ax.topics(a)
         if kind != "after_award":
             prescribed |= set(tops)
-        forms.append({"id": a.id, "title": a.name, "blocks": a.blocks, "check_original": a.check_original, "kind": kind, "topics": tops,
+        forms.append({"id": a.id, "title": _named(a.name, tops), "blocks": a.blocks, "check_original": a.check_original, "kind": kind, "topics": tops, "titled": bool(a.title),
                       "third": ax.third_party(a), "needs": ax.needs(a.text), "stated_cover": ax.stated_cover(a.text), "is_corrigendum": a.is_corrigendum,
                       "letterhead": bool(re.search(r"letter\s*-?\s*head", a.text, re.I)),
                       "source": {"doc_id": a.doc_id, "page": a.page_start, "page_end": a.page_end, "filename": a.filename}})
 
     asked: dict[str, dict | None] = {}
     for spec in SPECS:
-        if spec.asks and spec.id not in prescribed and (found_ask := asking.find(corpus, spec.asks)):
+        if spec.asks and spec.id not in prescribed and (found_ask := asking.find(corpus, spec.asks, spec.strict, _PROOF_ONLY if spec.id == "similar_works" else None)):
             hit, unsure = found_ask
             asked[spec.id] = {**hit, "unsure": unsure, "stamp_paper": "stamp_paper" in ax.needs(hit["quote"]), "notary": "notary" in ax.needs(hit["quote"])}
     if "cover_letter" not in prescribed:
         asked["cover_letter"] = None
 
     papers: list[dict] = []
+    waived = {"signed_tender"} if corpus.find(_NO_SIGNED_TENDER) else set()
     for p in PAPERS:
-        if p.id not in prescribed and (found_ask := asking.find(corpus, p.asks)):
+        if p.id not in prescribed | waived and (found_ask := asking.find(corpus, p.asks, p.strict)):
             hit, unsure = found_ask
             papers.append({"id": f"doc-{p.id}", "spec": p.id, "title": p.title, "kind": p.kind, "source": {**hit, "unsure": unsure}})
     known = [re.compile(x.asks, re.I) for x in (*PAPERS, *SPECS) if x.asks] + list(ax.TOPICS.values()) + [re.compile(r"\bEMD\b|earnest|tender\s+fee|cost\s+of\s+tender|\bBOQ\b|price\s+bid", re.I)]
@@ -183,6 +285,12 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
             if all(x["id"] != pid for x in papers):
                 papers.append({"id": pid, "spec": None, "title": name[:1].upper() + name[1:], "kind": "technical", "source": hit.cite()})
 
+    covers = find_covers(docs, tender.evaluation_type)
+    if not dec(s.get("tender_fee_inr")) and (fee := next((x for x in corpus.listed if lists.for_the_bid(x.lead) and lists.is_fee(x.text)), None)):
+        papers.append({"id": "doc-tender_fee", "spec": None, "title": "Proof of tender fee payment", "kind": "fee", "source": {"doc_id": fee.doc_id, "page": fee.page, "quote": fee.text[:400], "unsure": False}})
+    places = _from_lists(corpus, forms, asked, papers, prescribed, assumed=covers["assumed"])
+    _licence_title(papers, corpus)
+
     mse = exemption.read(tender, i.facts, i.requirements, corpus)
     # The look-back for similar works: the shortest is not safer, so take the longest the tender names.
     spans = [n for x in corpus.items if re.search(r"similar|(?:works?|contracts?)\s+(?:\w+\s+){0,3}(?:completed|executed)|(?:completed|executed)\s+(?:\w+\s+){0,4}works?|कार्य", x.text, re.I)
@@ -192,7 +300,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     # Papers a corrigendum was read from, by file, and the changes themselves for the narrative sections.
     names = [d.filename for d in i.documents if d.is_corrigendum]
     return {
-        "covers": find_covers(docs, tender.evaluation_type), "forms": forms, "asked": asked, "papers": papers,
+        "covers": covers, "places": places, "forms": forms, "asked": asked, "papers": papers,
         "rules": {"emd": tr.emd_rules(corpus), "files": tr.file_rules(corpus), "validity": tr.validity_days(corpus),
                   "capacity": tr.bid_capacity_formula(corpus), "price": tr.price_rules(corpus)},
         "mse": mse, "work_years": max(spans, default=None), "turnover_years": years or 3,
@@ -270,9 +378,26 @@ def emd_instrument(i: Inputs) -> Any | None:
     return max(rows, key=lambda x: (x.kind == "emd", x.created_at), default=None)
 
 
-def _emd_line(inst: Any, i: Inputs) -> str:
-    if inst is None:
+def emd_rows(i: Inputs) -> list[Any]:
+    """The live EMD, as one instrument or as the parts that make it up. A single one that covers the whole amount stands alone."""
+    inst, need = emd_instrument(i), dec(i.tender.emd_inr)
+    if inst is None or inst.mode == "exempt" or not need or (dec(inst.amount_inr) or 0) >= need:
+        return [inst] if inst else []
+    more = sorted((x for x in i.instruments if x is not inst and x.kind == "emd" and x.status == "active" and x.mode != "exempt"), key=lambda x: x.created_at, reverse=True)
+    whole = next((x for x in more if (dec(x.amount_inr) or 0) >= need), None)
+    return [whole] if whole else [inst, *more]
+
+
+def _emd_line(i: Inputs) -> str:
+    rows = emd_rows(i)
+    if len(rows) < 2:
+        return _emd_words(rows[0], i) if rows else ""
+    if not all(real(x.reference_no) for x in rows):
         return ""
+    return "The Earnest Money Deposit is furnished in parts. " + " ".join(_emd_words(x, i).replace("The Earnest Money Deposit of Rs.", "Rs.") for x in rows)
+
+
+def _emd_words(inst: Any, i: Inputs) -> str:
     if inst.mode == "exempt":
         return ""  # said with the claim itself, see assemble
     if not real(inst.reference_no):
@@ -287,7 +412,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     """(papers of the pack in order, computed price)."""
     covers = sources["covers"]["covers"]
     prof = Profile.from_json(sources.get("profile"))
-    inst = emd_instrument(i)
+    rows = emd_rows(i)
+    inst = rows[0] if rows else None
     values = {**prof.values, **sources.get("tender_values", {}), **{k: v for k, v in tender_values(i.tender, inst).items() if k.startswith("emd_")}}
     low, high = bid_validity_range(i.tender, sources)
     if low and low == high:
@@ -296,6 +422,12 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         values.pop("bid_validity_days", None)  # the letters then say "the period stipulated in the tender documents"
     answers = {**answers}
     price = compute(i.boq, pricing, price_rules(sources), i.tender.estimated_value_inr)
+    places: dict[str, str] = sources.get("places") or {}
+
+    def place(item_id: str, kind: str, stated: str | None = None) -> int:
+        """The cover the tender's own list puts it in, else the one its form names, else the usual one for its kind."""
+        return cover_for(covers, kind, places.get(item_id) or stated)
+
     out_ids: dict = options.get("left_out") or {}
     needed: dict = options.get("needed") or {}
     signed: dict = options.get("signed_off") or {}
@@ -329,7 +461,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
 
     # The tender's own forms
     for f in sources["forms"]:
-        cover = cover_for(covers, "technical" if f["kind"] == "after_award" else f["kind"], f.get("stated_cover"))
+        cover = place(f["id"], "technical" if f["kind"] == "after_award" else f["kind"], f.get("stated_cover"))
         filler = Filler(f["id"], values, answers, prof, third=f["third"], price=price_values(price) if f["kind"] == "financial" else None, due=i.tender.closing_at, work_years=sources.get("work_years"))
         after = f["kind"] == "after_award"
         blocks = f["blocks"] if after else filler.fill(f["blocks"], f["title"])
@@ -348,7 +480,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     if claim_mse and "mse_claim" not in prescribed:
         want["mse_claim"] = mse.get("quote")
     ctx = FormContext(
-        corrigenda=sources["corrigenda"], covers=0 if sources["covers"].get("assumed") else len(covers), validity=(sources["rules"] or {}).get("validity"), emd_line=_emd_line(inst, i), turnover_years=sources.get("turnover_years", 3),
+        corrigenda=sources["corrigenda"], covers=0 if sources["covers"].get("assumed") else len(covers), validity=(sources["rules"] or {}).get("validity"), emd_line=_emd_line(i), turnover_years=sources.get("turnover_years", 3),
         period_years=str(i.tender.contract_period_years) if i.tender.contract_period_years else None, capacity=(sources["rules"] or {}).get("capacity"),
         asks_net_worth=any(p["id"] == "doc-net_worth" and not (p["source"] or {}).get("unsure") for p in sources["papers"]), asks_solvency=False, requirements=sources.get("requirements") or [],
         mse_quote=(mse.get("quote") or {}).get("quote", "") if mse.get("sure") == "clear" else "", relief_as=mse.get("as") or "mse", startup_no=mse.get("startup_no") or "")
@@ -362,33 +494,34 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
             continue
         cite = want[spec.id]
         formal = [k for k in ("stamp_paper", "notary") if (cite or {}).get(k)]
-        if spec.id == "authorisation" and re.search(r"power\s+of\s+attorney", (cite or {}).get("quote", ""), re.I):
+        if spec.id == "authorisation" and re.search(r"power[\s-]+of[\s-]+attorney", (cite or {}).get("quote", ""), re.I):
             formal = ["stamp_paper", "notary"]  # a power of attorney is always executed that way
         ctx.stamp_paper = bool(formal)
         note, state = "", READY
         if spec.ai:
             ctx.narrative = (sources.get("narratives") or {}).get(spec.id, "")
             if not ctx.narrative:
-                finish(Item(spec.id, "standard", spec.title, cover_for(covers, spec.kind), NEEDS_YOU,
+                finish(Item(spec.id, "standard", spec.title, place(spec.id, spec.kind), NEEDS_YOU,
                             "The writing service was busy. Press Update bid file to try again, free, or upload your own.", source=cite, ai=True))
                 continue
             note = "Drafted by AI from the tender. Read it and correct it before you sign."
         elif spec.id in _DECLARES:
             note = _DECLARES[spec.id]
         blocks = spec.build(Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None, due=i.tender.closing_at, work_years=sources.get("work_years")), ctx)
-        finish(Item(spec.id, "standard", spec.title, cover_for(covers, spec.kind), state, note, needs=formal, source=cite, blocks=blocks, ai=spec.ai,
+        title = "Power of attorney to sign the bid" if spec.id == "authorisation" and "stamp_paper" in formal and "notary" in formal else spec.title
+        finish(Item(spec.id, "standard", title, place(spec.id, spec.kind), state, note, needs=formal, source=cite, blocks=blocks, ai=spec.ai,
                     on_letterhead=spec.letterhead and not formal and ("all" if spec.id != "cover_letter" else True)), spec.third)
 
     # Fee and EMD
     if i.tender.emd_inr:
-        it = Item("emd", "fee", f"EMD of Rs. {group(i.tender.emd_inr)}", cover_for(covers, "fee"), source=_cite((sources["rules"]["emd"] or {}).get("beneficiary") or (sources["rules"]["emd"] or {}).get("validity")))
+        it = Item("emd", "fee", f"EMD of Rs. {group(i.tender.emd_inr)}", place("emd", "fee"), source=_cite((sources["rules"]["emd"] or {}).get("beneficiary") or (sources["rules"]["emd"] or {}).get("validity")))
         if claim_mse or (inst is not None and inst.mode == "exempt"):
             it.note = "You are claiming exemption."
         elif inst is None:
             it.state, it.note = NEEDS_YOU, "Record your EMD in the EMD tracker and upload its scan here."
             if mse.get("outcome") == "exempt":
                 it.note += " Your firm may be exempt, but this tender does not say so clearly. Ask the department before you rely on it."
-        elif inst.mode != "online" or not real(inst.reference_no):
+        elif any(x.mode != "online" or not real(x.reference_no) for x in emd_rows(i)):
             it.state, it.note = NEEDS_YOU, "Upload the scan of the EMD instrument."
         finish(it)
     fee = dec(summary.get("tender_fee_inr"))
@@ -408,7 +541,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         spec = specs.get(p.get("spec") or "")
         docs = sorted((d for t in (spec.doc_types if spec else ()) for d in by_type.get(t, [])), key=lambda d: d.created_at, reverse=True)
         docs = docs if spec and spec.many else docs[:1]
-        it = Item(p["id"], "paper", p["title"], cover_for(covers, p["kind"]), source=p["source"], attachments=[
+        it = Item(p["id"], "paper", p["title"], place(p["id"], p["kind"]), source=p["source"], attachments=[
             {"id": str(d.id), "filename": d.filename, "has_file": bool(d.storage_key), "expires_on": d.expiry_date.date().isoformat() if d.expiry_date else None} for d in docs])
         if not docs:
             it.state = NEEDS_YOU

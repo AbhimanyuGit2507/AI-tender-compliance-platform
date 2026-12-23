@@ -241,33 +241,34 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
             return [*out, Check("emd_unrecorded", WARNING, "EMD not recorded", "You uploaded the proof, but we cannot check its amount and validity.", where, "Add it to the EMD tracker. We also remind you to get it back.", item_ids=["emd"])]
         return [*out, Check("emd", BLOCKER, "EMD missing", f"The tender asks for Rs. {group(need)}.", where, item.note, _cite(rules.get("beneficiary")), ["emd"])]
     before = len(out)
-    amount = dec(inst.amount_inr) or 0
+    rows = pk.emd_rows(i)
+    amounts = [dec(x.amount_inr) or 0 for x in rows]
+    amount, split = sum(amounts), rules.get("parts")
+    said = f"You recorded Rs. {group(amount)}" + (f" in {len(rows)} parts. " if len(rows) > 1 else ". ")
     if amount < need:
-        out.append(Check("emd_amount", BLOCKER, "EMD is short", f"You recorded Rs. {group(amount)}. The tender asks for Rs. {group(need)}.", where, "Arrange the balance, or correct the amount if it was typed wrong.", item_ids=["emd"]))
-    else:
-        higher = next((x for x in rules.get("amounts") or [] if x["value"] > amount), None)
-        if higher:
-            out.append(Check("emd_amount", WARNING, "The tender also names a higher EMD", f"You recorded Rs. {group(amount)}. One line says Rs. {group(higher['value'])}.", where, "Read the line. It may be for another part of the tender.", _cite(higher), ["emd"]))
-    out += _emd_way(rules.get("ways"), inst.mode, where)
-    if inst.expires_on is None and inst.mode == "bg":
-        out.append(Check("emd_validity", WARNING, "EMD validity not recorded", "A bank guarantee must stay valid for the period the tender states.", where, "Enter the expiry date from the guarantee.", _cite(rules.get("validity")), ["emd"]))
-    elif inst.expires_on:
-        until, surely, reason = _emd_until(i, sources)
-        if inst.expires_on < (i.tender.closing_at or now).date():
-            out.append(Check("emd_validity", BLOCKER, "EMD expires before the tender closes", f"It expires on {_day(inst.expires_on)}.", where, "Get it extended by the bank.", _cite(rules.get("validity")), ["emd"]))
-        elif surely and inst.expires_on < surely:
-            out.append(Check("emd_validity", BLOCKER, "EMD validity is too short", f"It expires on {_day(inst.expires_on)}. It must be valid till {_day(surely)} ({reason}).", where, "Get it extended by the bank before you submit.", _cite(rules.get("validity")), ["emd"]))
-        elif until is None and inst.mode in ("dd", "online") and not rules.get("validity_unread") and not rules.get("validity"):
-            pass  # the tender asks for no period, and a draft is paid in at once
-        elif until is None or inst.expires_on < until:
-            detail = f"It expires on {_day(inst.expires_on)}. " + (f"By one reading of the tender it must be valid till {_day(until)}." if until else "We could not work out from the tender how long it must be valid.")
-            out.append(Check("emd_validity", WARNING, "Check the EMD validity yourself", detail, where, "Read the EMD clause and count the days. Many tenders ask for 45 days beyond the bid validity.",
-                             _cite(rules.get("validity") or rules.get("validity_unread")), ["emd"]))
+        left = list(split["values"]) if split and split["total"] == need else []
+        for x in amounts:
+            if x in left:
+                left.remove(x)
+        if split and left and sum(left) + amount == need:
+            out.append(Check("emd_amount", WARNING, "Record the other part of the EMD", f"{said}The tender takes the EMD in parts. Rs. {_list([group(x) for x in left])} is still to be recorded.", where, "Pay the other part before the last date and add it to the EMD tracker.", _cite(split), ["emd"]))
+        else:
+            out.append(Check("emd_amount", BLOCKER, "EMD is short", f"{said}The tender asks for Rs. {group(need)}.", where, "Arrange the balance, or correct the amount if it was typed wrong.", item_ids=["emd"]))
+    elif len(rows) > 1 and amount > need:
+        out.append(Check("emd_amount", WARNING, "Check the parts of the EMD", f"{said}The tender asks for Rs. {group(need)}.", where, "Remove any part that was recorded twice.", item_ids=["emd"]))
+    elif higher := next((x for x in rules.get("amounts") or [] if x["value"] > amount), None):
+        out.append(Check("emd_amount", WARNING, "The tender also names a higher EMD", f"You recorded Rs. {group(amount)}. One line says Rs. {group(higher['value'])}.", where, "Read the line. It may be for another part of the tender.", _cite(higher), ["emd"]))
+    found: dict[str, Check] = {}   # one finding of a kind, the gravest of all parts
+    for row in rows:
+        for check in [*_emd_way(rules.get("ways"), row.mode, where), *_emd_validity(i, sources, rules, row, now, where)]:
+            if check.id not in found or check.severity == BLOCKER:
+                found[check.id] = check
+    out += found.values()
     if item.state == pk.NEEDS_YOU:
         out.append(Check("emd_scan", BLOCKER, "Scan of the EMD missing", "", "Your papers", item.note, item_ids=["emd"]))
-    if rules.get("payee_unclear") and inst.mode in ("dd", "bg", "fdr"):
+    if rules.get("payee_unclear") and any(x.mode in ("dd", "bg", "fdr") for x in rows):
         out.append(Check("emd_beneficiary", WARNING, "Check the payee of the EMD", "We could not read the full name in the tender.", where, "Read the EMD clause and compare the full name with the instrument.", _cite(rules["payee_unclear"]), ["emd"]))
-    if rules.get("beneficiary") and inst.mode in ("dd", "bg", "fdr"):
+    if rules.get("beneficiary") and any(x.mode in ("dd", "bg", "fdr") for x in rows):
         name = rules["beneficiary"]["name"]
         scan = " ".join(x.text_content or "" for x in i.files if x.item_id == "emd")
         if not (scan and _squash(name) and _squash(name) in _squash(scan)):
@@ -275,6 +276,26 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
             out.append(Check("emd_beneficiary", WARNING, "Check the name on the EMD", f"It must be in favour of {name}.{seen}", where, "Compare the name letter by letter with the instrument.", _cite(rules["beneficiary"]), ["emd"]))
     if len(out) == before:
         out.append(Check("emd", OK, f"EMD of Rs. {group(amount)} recorded"))
+    return out
+
+
+def _emd_validity(i: pk.Inputs, sources: dict, rules: dict, row: Any, now: datetime, where: str) -> list[Check]:
+    """How long one instrument stays valid against what the tender asks for."""
+    out: list[Check] = []
+    if row.expires_on is None and row.mode == "bg":
+        out.append(Check("emd_validity", WARNING, "EMD validity not recorded", "A bank guarantee must stay valid for the period the tender states.", where, "Enter the expiry date from the guarantee.", _cite(rules.get("validity")), ["emd"]))
+    elif row.expires_on:
+        until, surely, reason = _emd_until(i, sources)
+        if row.expires_on < (i.tender.closing_at or now).date():
+            out.append(Check("emd_validity", BLOCKER, "EMD expires before the tender closes", f"It expires on {_day(row.expires_on)}.", where, "Get it extended by the bank.", _cite(rules.get("validity")), ["emd"]))
+        elif surely and row.expires_on < surely:
+            out.append(Check("emd_validity", BLOCKER, "EMD validity is too short", f"It expires on {_day(row.expires_on)}. It must be valid till {_day(surely)} ({reason}).", where, "Get it extended by the bank before you submit.", _cite(rules.get("validity")), ["emd"]))
+        elif until is None and row.mode in ("dd", "online") and not rules.get("validity_unread") and not rules.get("validity"):
+            pass  # the tender asks for no period, and a draft is paid in at once
+        elif until is None or row.expires_on < until:
+            detail = f"It expires on {_day(row.expires_on)}. " + (f"By one reading of the tender it must be valid till {_day(until)}." if until else "We could not work out from the tender how long it must be valid.")
+            out.append(Check("emd_validity", WARNING, "Check the EMD validity yourself", detail, where, "Read the EMD clause and count the days. Many tenders ask for 45 days beyond the bid validity.",
+                             _cite(rules.get("validity") or rules.get("validity_unread")), ["emd"]))
     return out
 
 

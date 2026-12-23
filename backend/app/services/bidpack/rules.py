@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Iterable
 
@@ -18,7 +19,7 @@ _SPLIT = re.compile(r"(?<=[.;।])\s+(?=[A-Z0-9(\"'“\u0900-\u097f])|(?<=[.;:�
 _ABBREV = re.compile(r"(?:\b(?:Nos?|Rs|Sr|Jr|Sl|Dr|Mr|Mrs|Ms|Smt|Er|Prof|Shri|Hon|Capt|Col|Maj|Lt|Gen|viz|i\.e|e\.g|etc|dt|Ltd|Pvt|Co|Corp|Inc|vs|approx|Cl|Fig|Ref|Vol|Art|Sec|Para|Regd|Regn|Govt|Dept|Deptt|Engg?r?|Exe|Exec|Ex|"
                      r"Asst|Asstt|Supdt|Suptd?|Addl|Dy|Jt|Secy|Div|Divn|Univ|Inst|Instt|Bldg|Dist|Distt|Tal|Tq|Teh|St|Rd|Opp|Nr|Ph|Tel|Mob|Extn|Sq|Br|Admn|Mfg|Intl|Natl|Commr|Chd|Sec|Bn)|(?<![A-Za-z])(?:[A-Z]\.\s?){0,6}[A-Z]|(?<![\u0900-\u097f])[\u0900-\u097f]{1,3}(?:\.\s?[\u0900-\u097f]{1,3}){1,5})\.$")
 _ABBREV_ANY = re.compile(_ABBREV.pattern.replace("(?<![A-Za-z])(?:[A-Z]", "(?<![A-Za-z])(?-i:[A-Z]").replace("){0,6}[A-Z]|", "){0,6}(?-i:[A-Z])|"), re.I)
-_STARTS = re.compile(r"\s*[\"'“(]?(?:The|All|If|In|An|Any|Each|Every|Bids?|Bidders?|Tenders?|Tenderers?|It|This|These|No|Such|Where|When|However|Further|Only|EMD|Earnest|Payment|Contractors?|Offers?|Note|\d{1,2}[.)])\b(?!\.)")
+_STARTS = re.compile(r"\s*[\"'“(]?(?:The|All|If|In|An|Any|Each|Every|Bids?|Bidders?|Tenders?|Tenderers?|It|This|These|No|Such|Where|When|However|Further|Only|EMD|Earnest|Payment|Contractors?|Offers?|Note)\b(?!\.)|\s*\d{1,2}[.)]\s")
 
 
 @dataclass
@@ -27,6 +28,7 @@ class Sentence:
     page: int
     text: str
     lead: str = ""   # the line that opens the list this is an item of: "The bidder shall submit the following:"
+    detail: bool = False   # an item inside an item that opened no list of its own: a row of an equipment table
 
     @property
     def context(self) -> str:
@@ -40,13 +42,17 @@ _MARK = re.compile(r"\s*(?P<m>\(?(?:\d{1,2}(?:\.\d{1,2}){0,3}|[०-९]{1,2})[.)
 # A line that starts with one of the marks begins a new item. A bare number does so only before a capital, so that
 # "during the last" + "7 years" broken over two lines stays one sentence.
 _LINE_MARK = re.compile(r"\n(?=[ \t]*(?:\(?\d{1,2}(?:\.\d{1,2}){0,3}[.)]\s|\(?[०-९]{1,2}[.)]\s|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)\s|(?:[ivx]{1,5}|[a-z]|[A-Z]|[क-ह])\.\s|[•●▪◦➢➤✓*–-]\s|"
-                        r"\d{1,2}(?:\.\d{1,2}){0,3}\s+(?!(?:Days?|Months?|Years?|Weeks?|Lakhs?|Lacs?|Crores?|Cr|Nos?|Hours?|Hrs|MB|KM|Km|MT|DAYS|MONTHS|YEARS)\b)[A-Z\"“\u0900-\u097f]))")
-_LIST_INTRO = re.compile(r":\s*[-–]*\s*$|\bfollowing\b|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|निम्न\S*|नीचे|अधोलिखित", re.I)
+                        r"\d{1,2}(?:\.\d{1,2}){0,3}\s+(?!(?:Days?|Months?|Years?|Weeks?|Lakhs?|Lacs?|Crores?|Cr|Nos\b|No\.|Hours?|Hrs|MB|KM|Km|MT|DAYS|MONTHS|YEARS)\b)[A-Z\"“\u0900-\u097f]))")
+_LIST_INTRO = re.compile(r":\s*[-–]*\s*$|\bfollowings?\b|:\s*\(\s*please\s+(?:attach|enclose|upload|submit)|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|\blist\s+of\s+(?:\w+\s+){0,2}(?:documents?|papers|enclosures)|निम्न\S*|नीचे|अधोलिखित", re.I)
 # What makes the list one of papers for the bid: a verb of giving, a checklist, or "Cover 1 shall contain".
-_LIST_OF_PAPERS = re.compile(r"\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|accompan\w*)\b|check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा|"
+_LIST_OF_PAPERS = re.compile(r"qualification\s+information\s*:|\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|accompan\w*)\b|check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा|"
                              r"\b(?:cover|envelope|packet|folder|bid|tender|proposal|offer)\b[^.;]{0,60}\b(?:contain|compris|includ|consist|provid)\w*|"
                              r"\b(?:documents?|certificates?|papers)\b[^.;]{0,40}\b(?:required|necessary|needed|mandatory)\b|\b(?:required|necessary|mandatory|list\s+of)\s+(?:\w+\s+)?(?:documents?|certificates?|papers)\b", re.I)
 _NOT_PAPERS = re.compile(r"form(?:s|ing)?\s+(?:a\s+)?(?:part|integral)|deemed\s+to|order\s+of\s+(?:precedence|priority)|read\s+(?:and|with)|construed|\bmeans?\b|scope\s+of\s+work", re.I)
+# "Check List 105", "List of documents to be uploaded 20-21": a line of the contents page.
+_CONTENTS_LINE = re.compile(r"^[^:]{3,140}[a-z)]\s+(?:page\s+)?\d{1,3}(?:\s*[-–]\s*\d{1,3})?$|\.{5,}|(?:check\s*-?\s*list|documents)\s+\d{1,3}\b(?!\s*[.)/])", re.I)
+_PAPER_LINE = re.compile(r"\W*(?:\w+\s+){0,4}?(?:certificates?|cop(?:y|ies)|details|statement|affidavit|undertaking|declaration|list|proof|letter|licen[cs]e)\b(?!.*\b(?:shall|must|should|will)\b)", re.I)
+_HINDI = re.compile(r"[\u0900-\u097f]")
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10, "xi": 11, "xii": 12, "xiii": 13, "xiv": 14, "xv": 15}
 _HINDI_LETTERS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"
 
@@ -89,50 +95,152 @@ def _place(mark: str) -> list[tuple[str, int]]:
     return out or [(f"bullet{mark}", 0)]
 
 
+@dataclass
+class _Level:
+    lead: str
+    at: tuple[str, int] | None = None
+    plain: int = 0
+    detail: bool = False
+    seen: dict[bool, tuple[str, int]] = field(default_factory=dict)   # the last item in Hindi and in English, where the list is printed in both
+
+
 class ListReader:
     """
-    Remembers the line that opens a list of papers and gives it to each item, also across a page break. The list ends at the
-    first mark that does not carry on its numbering, or when plain text runs on for more than a few lines.
+    Remembers the line that opens a list of papers and gives it to each item, also across a page break. A list inside an
+    item is read on its own, and the outer list goes on after it. A list ends at the first mark that carries on no open
+    numbering, or when plain text runs on for more than a few lines.
     """
     PLAIN = 6
 
     def __init__(self) -> None:
-        self.lead, self.at, self.plain, self.inner = "", None, 0, None
+        self.levels: list[_Level] = []
+        self.detail = False
 
     def lead_for(self, mark: str, said: str) -> str:
-        opens = bool(_LIST_INTRO.search(said) and _LIST_OF_PAPERS.search(said) and not _NOT_PAPERS.search(said))
-        lead = ""
-        if self.lead and mark:
-            lead = self.lead if self._carries_on(_place(mark)) else ""
-            if not lead and not opens:
-                self.lead = ""
-        elif self.lead and not opens:
-            self.plain += 1
-            if self.plain > self.PLAIN:
-                self.lead = ""
-        if opens and not (lead and not re.search(r":\s*[-–]*\s*$", said)):
-            self.lead, self.at, self.plain, self.inner = said[-300:], None, 0, None
+        opens = bool(_LIST_INTRO.search(said) and _LIST_OF_PAPERS.search(said) and not _NOT_PAPERS.search(said) and not _CONTENTS_LINE.search(said))
+        lead, self.detail = "", False
+        if self.levels and mark:
+            lead = self._carry_on(_place(mark), said)
+        elif self.levels and not opens:
+            self.levels[-1].plain += 1
+            if self.levels[-1].plain > self.PLAIN:
+                self.levels = []
+        if opens and (not lead or re.search(r":\s*[-–]*\s*$|:\s*\(\s*please\b", said, re.I)):
+            level = _Level(f"{lead} {said}".strip()[-300:])
+            self.levels = [*self.levels, level] if lead else [level]
         return lead
 
-    def _carries_on(self, places: list[tuple[str, int]]) -> bool:
-        def follows(at: Any) -> tuple[str, int] | None:
-            for style, n in places:
-                if (at is None and n <= 1) or (at and at[0] == style and (n == at[1] + 1 or n == 0)):
-                    return style, n
-            return None
+    def _carry_on(self, places: list[tuple[str, int]], said: str) -> str:
+        for follows in (self._next, self._nearly_next):
+            for k in range(len(self.levels) - 1, -1, -1):
+                level = self.levels[k]
+                if hit := follows(level, places, said):
+                    del self.levels[k + 1:]
+                    level.at, level.plain, self.detail = hit, 0, level.detail
+                    level.seen[bool(_HINDI.search(said))] = hit
+                    return level.lead
+        # Items inside an item: "3. Proof of experience (a) work orders (b) completion certificates".
+        top = self.levels[-1]
+        inside = next((p for p in places if p[1] <= 1 and top.at and p[0] != top.at[0]), None)
+        if inside is None or len(self.levels) > 3:
+            self.levels = []
+            return ""
+        self.levels.append(_Level(top.lead, inside, detail=True))
+        self.detail = True
+        return top.lead
 
-        if self.at is None or (hit := follows(self.at)):
-            hit = follows(self.at)
-            if hit is None:
-                return False
-            self.at, self.inner, self.plain = hit, None, 0
-            return True
-        # Items inside an item: "3. Proof of experience: (a) work orders (b) completion certificates".
-        hit = follows(self.inner)
-        if hit is None or hit[0] == self.at[0]:
-            return False
-        self.inner, self.plain = hit, 0
-        return True
+    @staticmethod
+    def _next(level: _Level, places: list[tuple[str, int]], said: str) -> tuple[str, int] | None:
+        if level.at is None:
+            return next((p for p in places if p[1] <= 1), None)
+        return next((p for p in places if p[0] == level.at[0] and (p[1] == level.at[1] + 1 or p[1] == 0)), None)
+
+    @staticmethod
+    def _nearly_next(level: _Level, places: list[tuple[str, int]], said: str) -> tuple[str, int] | None:
+        if level.at is None:
+            return None
+        # "4) ... 7)" in Hindi, then "5) ... 7)" in English.
+        if (own := level.seen.get(bool(_HINDI.search(said)))) and (own[0], own[1] + 1) in places:
+            return own[0], own[1] + 1
+        style, n = level.at
+        for other, k in places:
+            if other == style and n + 1 < k <= n + 5 and len(said) < 120 and _PAPER_LINE.match(said) or other == style and k == n + 2 and re.search(r"check\s*-?\s*list", level.lead, re.I):
+                return other, k   # a row or two of the table could not be read
+            if k == n + 1 > 1 and style.strip("().") == other.strip("()."):
+                return other, k   # "a) ... b. ... c)": one list, typed carelessly
+            # 13.1, 13.2, 14.0, 14.1 of a standard bidding document
+            if re.search(r"qualification\s+information", level.lead, re.I) and (m := re.match(r"(\d+)#", style)) and (o := re.match(r"(\d+)#", other)) \
+                    and int(o[1]) == int(m[1]) + 1 and k <= 1 and re.search(r"qualification|experience|evidence|report|information|proposed|programme|equipment|personnel", said[:80], re.I):
+                return other, k
+        return None
+
+
+# The portal's own table of covers: "Cover Details, No. Of Covers - 3", with ".pdf" or ".xls" in every row.
+_COVER_TABLE = re.compile(r"cover\s+details\b.{0,20}\bno\.?\s*of\s+covers", re.I | re.S)
+_FILE_TYPE = re.compile(r"\s\.(?:pdf|xlsx?|docx?|rar|zip|jpe?g|dwfx?)\b", re.I)
+_COVER_NAME = re.compile(r"\n\s*(?:(?P<n>[1-6])\s+)?(?:fee|pre\s*-?\s*qual\w*|technical|financ\w*|price\s+bid)\b[^\n]{0,40}(?:\n[^\n]{0,20}){0,2}$", re.I)
+_OTHER_PAPERS = re.compile(r"\bOID\s+Bid\b|other\s+important\s+documents\s+to\s+be\s+uploaded", re.I)
+_ROW_TAIL = re.compile(r"\s+\d{1,2}\s+(?:certificate|statutory|bidder|miscellaneous)\s+details\b.*$|\s+OID\s+Bid\b.*$", re.I | re.S)
+
+
+def cover_table(text: str) -> list[tuple[str, str]]:
+    """[(opening line, row)] of the portal's table of covers on this page, each row in the tender's own words."""
+    if not (m := _COVER_TABLE.search(text)):
+        return []
+    parts = _FILE_TYPE.split(text[m.end():])
+    out, cover, other = [], 0, False
+    for n, part in enumerate(parts):
+        row = part
+        if n and _OTHER_PAPERS.search(parts[n - 1]):
+            other = True
+        if name := None if other else _COVER_NAME.search(part):
+            row = part[:name.start()]
+        if n and (row := re.sub(r"\s+", " ", _ROW_TAIL.sub("", row)).strip()):
+            # The checklist is named in the last column only.
+            if c := re.search(r"duly\s+filled\b.*check\s*-?\s*list", row, re.I):
+                row = row[c.start():]
+            if not re.match(r"(?:technical\s+bid\s+)?tender\s+documents?\s*(?:&|and)", row, re.I):
+                out.append(("Other important documents to be uploaded with the bid" if other else f"Cover {cover} shall contain the following documents", row[:400]))
+        if name:
+            cover = int(name["n"] or 0) if int(name["n"] or 0) > cover else cover + 1
+    return out
+
+
+def _tidy_pages(texts: list[str]) -> list[str]:
+    """The pages without their running headers, footers and page numbers, which would cut a list or a sentence in two."""
+    pages = [(t or "").split("\n") for t in texts]
+    def shape(line: str) -> str:
+        return re.sub(r"\d+", "#", re.sub(r"\s+", " ", line)).strip().lower()
+    ends = []
+    for lines in pages:
+        full = [n for n, x in enumerate(lines) if x.strip()]
+        ends.append(set(full[:7]) | set(full[-7:]))
+    seen = Counter(x for lines, near in zip(pages, ends) for x in {shape(lines[n]) for n in near} if len(x) > 3)
+    often = {x for x, k in seen.items() if k >= max(3, 0.4 * len(pages))}
+    out = []
+    for lines, near in zip(pages, ends):
+        full = sorted(near)
+        numbers = {n for n in (full[:1] + full[-1:]) if re.fullmatch(r"\W*(?:page\s*)?\d{1,3}\W*(?:of\s+\d+)?\W*", lines[n].strip(), re.I)}
+        # "3.5LIST OF DOCUMENTS": the number is glued to its heading.
+        lines = [re.sub(r"^(\s*\d{1,2}\.\d{1,2})(?=[A-Z][A-Za-z]{2})", r"\1 ", x) for x in lines]
+        kept = [x for n, x in enumerate(lines) if not (n in near and (shape(x) in often or n in numbers))]
+        # In a table kept as columns the serial number can stand on the second line of its row.
+        for n in range(1, len(kept)):
+            here, above = kept[n], kept[n - 1]
+            if re.fullmatch(r"\s*\d{1,2}\s*", here) and above.strip() and not re.match(r"\s*\d", above) and len(above) - len(above.lstrip()) > len(here) - len(here.lstrip()) + 2:
+                kept[n - 1], kept[n] = here.rstrip() + " " + above.strip(), ""
+        out.append("\n".join(kept))
+    return out
+
+
+@dataclass
+class Listed:
+    """One item of a list of papers, whole: the marked line and the plain lines after it."""
+    doc_id: str
+    page: int
+    text: str
+    lead: str
+    detail: bool = False
 
 
 class Corpus:
@@ -140,13 +248,24 @@ class Corpus:
 
     def __init__(self, docs: Iterable[DocPages]):
         self.items: list[Sentence] = []
+        self.listed: list[Listed] = []
         for d in docs:
-            lists = ListReader()
-            for pno, text in enumerate(d.texts, 1):
-                for mark, said in _sentences((text or "").translate(LIGATURES)):
+            lists, whole = ListReader(), None
+            for pno, text in enumerate(_tidy_pages(d.texts), 1):
+                for lead, row in cover_table(text.translate(LIGATURES)):
+                    self.items.append(Sentence(d.doc_id, pno, row, lead))
+                    self.listed.append(Listed(d.doc_id, pno, row, lead))
+                for mark, said in _sentences(text.translate(LIGATURES)):
                     lead = lists.lead_for(mark, said)
                     if len(said) > 3:
-                        self.items.append(Sentence(d.doc_id, pno, said, lead))
+                        self.items.append(Sentence(d.doc_id, pno, said, lead, lists.detail))
+                    if lead:
+                        whole = Listed(d.doc_id, pno, said, lead, lists.detail)
+                        self.listed.append(whole)
+                    elif mark or not lists.levels:
+                        whole = None
+                    elif whole and whole.page == pno and len(whole.text) < 400:
+                        whole.text += " " + said
 
     def find(self, pattern: str | re.Pattern, also: str | re.Pattern | None = None) -> Sentence | None:
         """The first sentence matching both patterns. Papers asked for are found by asking.py."""
@@ -205,6 +324,8 @@ def emd_rules(c: Corpus) -> dict[str, Any]:
         out["payee_unclear" if cut(first) else "beneficiary"] = {"name": first[0], **first[1].cite()}
     if ways := emd_payment.read(c.items):
         out["ways"] = ways
+    if split := emd_payment.parts(c.items):
+        out["parts"] = split
     if sums := emd_payment.amounts(c.items):
         out["amounts"] = sums
     return out

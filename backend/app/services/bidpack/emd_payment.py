@@ -106,3 +106,16 @@ def amounts(items: list[Any]) -> list[dict]:
                 continue
             out.setdefault(m.value, {"value": m.value, **s.cite()})
     return sorted(out.values(), key=lambda x: -x["value"])
+
+
+def parts(items: list[Any]) -> dict | None:
+    """{"total", "values": [...], ...cite} when one clause splits the EMD: "Rs. 1,98,900; includes Rs. 19,890 online and Rs. 1,79,010 by DD"."""
+    for s in items:
+        if not any(m.lastgroup == "emd" for m in _SUBJECT.finditer(s.text)):
+            continue
+        sums = list(dict.fromkeys(m.value for m in find_money(s.text) if m.value >= 100 and re.search(r"\d", s.text[m.start:m.end])))
+        for total in sums:
+            rest = [v for v in sums if v < total]
+            if 2 <= len(rest) <= 4 and sum(rest) == total:
+                return {"total": total, "values": rest, **s.cite()}
+    return None

@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 import pytest
 
-from app.services.bidpack import pack, rules
+from app.services.bidpack import lists, pack, rules
 from app.services.bidpack.annexures import DocPages
 from app.services.bidpack.blocks import blocks_text, para, table
 from app.services.bidpack.fields import build_profile
@@ -446,3 +446,311 @@ def test_a_cut_payee_is_completed_or_left_to_the_user(text, name):
     said = run(i, s)[0]["emd_beneficiary"]
     assert (s["rules"]["emd"].get("beneficiary") or {}).get("name") == name
     assert (name in said.detail) if name else (said.title == "Check the payee of the EMD" and said.citation)
+
+
+# ── The tender's own lists of papers ─────────────────────────────────
+
+def listed(*pages: str) -> list:
+    return rules.Corpus([DocPages("d", "nit.pdf", list(pages))]).listed
+
+
+def test_a_list_goes_on_after_a_list_inside_it_and_over_a_page():
+    found = listed("The bidder shall upload the following documents:\n1) Solvency certificate\n2) Valid certificates of\na. PAN\nb. Labour licence\n", "3) Undertaking on stamp paper\n4. Site visit report\n")
+    assert [(x.text, x.detail) for x in found] == [("Solvency certificate", False), ("Valid certificates of", False), ("PAN", True), ("Labour licence", True),
+                                                   ("Undertaking on stamp paper", False), ("Site visit report", False)]
+
+
+def test_a_contents_page_opens_no_list():
+    assert listed("11. Check List 105\nPART II\n1. Notice Inviting Tender 9\n2. General Conditions 24\n") == []
+
+
+def test_a_table_read_cell_by_cell_is_a_list():
+    found = listed("CHECK LIST OF DOCUMENTS SUBMITTED:\nSr No.\nParticulars\nSubmitted\n1 \nCopy of PAN card\n2 \nDetailed tentative BAR Chart\n3\nCopies of work orders with\ncompletion certificate\n")
+    assert [x.text for x in found] == ["Copy of PAN card", "Detailed tentative BAR Chart", "Copies of work orders with completion certificate"]
+
+
+IN_PARTS = ("Earnest Money Deposit of Rs.1,98,900/- (Rupees One Lakh Ninety Eight Thousand & Nine Hundred only; includes Rs.19,890/- to be paid online & Rs.1,79,010/- to be paid by DD only "
+            "before the due date & time of the tender).")
+
+
+def in_parts(*rows):
+    i = inputs(instruments=list(rows))
+    i.tender.emd_inr = 198900
+    checks, items = run(i, pack.build_sources(i, [DocPages("d", "nit.pdf", [IN_PARTS])]))
+    return {k: c for k, c in checks.items() if k.startswith("emd")}, items
+
+
+def test_emd_recorded_in_two_parts_is_added_up():
+    checks, items = in_parts(emd(amount_inr=179010, mode="dd"), emd(amount_inr=19890, mode="online", reference_no="UTR99"))
+    assert "emd_amount" not in checks and "emd_mode" not in checks
+    letter = blocks_text(next(x for x in items if x.id == "cover_letter").blocks)
+    assert "1,79,010" in letter and "19,890" in letter and "UTR99" in letter
+
+
+def test_one_part_of_the_emd_asks_for_the_other_part():
+    checks, _ = in_parts(emd(amount_inr=179010, mode="dd"))
+    assert checks["emd_amount"].severity == "warning" and "19,890" in checks["emd_amount"].detail
+
+
+def test_an_emd_that_is_no_stated_part_is_still_short():
+    checks, _ = in_parts(emd(amount_inr=150000, mode="dd"))
+    assert checks["emd_amount"].severity == "blocker"
+    checks, _ = in_parts(emd(amount_inr=100000, mode="dd"), emd(amount_inr=50000, mode="online"))
+    assert checks["emd_amount"].severity == "blocker" and "1,50,000" in checks["emd_amount"].detail
+
+
+# ── Forms for after the award, and what never goes in the technical cover ──
+
+def forms_of(*pages: str) -> dict[str, dict]:
+    i = inputs()
+    return {f["id"]: f for f in pack.build_sources(i, [DocPages("d", "nit.pdf", list(pages))])["forms"]}
+
+
+def test_a_numbered_heading_names_the_form_and_the_stamp_paper_line_does_not():
+    blank = "\nThis agreement made on this ____ day of ____ between M/s. __________ and the Institute.\nSignature of the Contractor ________\nSeal ________\nWitness ________\n"
+    found = forms_of("ANNEXURE- II\n9.10. ARTICLES OF AGREEMENT\n(ON NON-JUDICIAL STAMP PAPER OF RS. 500/-)" + blank,
+                     "ANNEXURE- I\n9.9.\nFORM OF BANK GUARANTEE\nIn consideration of the Director having agreed to the bank guarantee of Rs. ______ as security from the contractor(s) for compliance of his obligations under the said agreement ______\n"
+                     "Signature ________\nSeal ________\nWitness ________\n")
+    assert "Agreement" in found["annexure-ii"]["title"] and found["annexure-ii"]["kind"] == "after_award"
+    assert found["annexure-i"]["kind"] == "after_award"
+
+
+THREE = ("PACKET – A\nThe Packet ‘A’ shall contain scanned certified copies of the following documents\n a) Valid Bank Solvency Certificate.\n b) A document in support of Registration under GST Act 2017.\n"
+         " c) Certified copies of valid ‘PAN’ documents.\nPACKET – ‘B’\nThe Packet ‘B’ shall contain the following technical documents-\n a) Annual financial turnover certified by a Chartered Accountant.\n"
+         " b) Drawings of the pump house in triplicate.\n c) Rate analysis of major items.\nPACKET – C\n Financial bid. Percentage quoted by the bidder.\n")
+
+
+def test_the_packet_list_decides_the_cover_but_never_for_a_price():
+    i = inputs()
+    src = pack.build_sources(i, [DocPages("d", "nit.pdf", [THREE])])
+    items, _ = pack.assemble(i, src, {}, {}, {})
+    cover = {x.id: x.cover for x in items}
+    assert [cover[k] for k in ("doc-solvency", "doc-gst", "doc-pan")] == [1, 1, 1]
+    assert cover["turnover"] == 2 and cover["price-bid"] == 3
+    assert next(x for x in items if x.title.startswith("Drawings of the pump house")).cover == 2
+    assert next(x for x in items if x.title.startswith("Rate analysis")).cover == 3
+
+
+def test_a_rate_analysis_form_goes_with_the_price():
+    form = "ANNEXURE - D\nRATE ANALYSIS\nPacket B\nItem ______ Material Rs. ______ Labour Rs. ______ Total rate Rs. ______\nSignature of the bidder ________\nSeal ________\n"
+    i = inputs()
+    src = pack.build_sources(i, [DocPages("d", "nit.pdf", [THREE, form])])
+    items, _ = pack.assemble(i, src, {}, {}, {})
+    assert next(x for x in items if x.id == "annexure-d").cover == 3
+
+
+# ── Every item of a list of papers appears ───────────────────────────
+
+def papers_for(*pages: str) -> dict[str, dict]:
+    src = pack.build_sources(inputs(), [DocPages("d", "nit.pdf", list(pages))])
+    return {**{p["title"]: p["source"] or {} for p in src["papers"]}, **{k: v or {} for k, v in src["asked"].items()}}
+
+
+def test_an_unknown_item_of_a_list_keeps_the_tenders_words():
+    got = papers_for("The bidder shall upload the following documents:\n1. PAN Card\n2. Structure and Organization of the\nAgency\n3. CPWD - 7\n4. TIN Registration Certificate\n5. Accreditation certificate, if any\n6. Any other documents\n")
+    assert {"PAN card", "Structure and Organization of the Agency", "CPWD - 7", "TIN Registration Certificate"} <= set(got)
+    assert got["Accreditation certificate, if any"]["unsure"] and not got["CPWD - 7"]["unsure"]
+    assert not any("ny other" in t for t in got)
+
+
+@pytest.mark.parametrize("text", [
+    "The Contractor must submit the following to Engineer-In-Charge before commencement of work:\n1. Safety plan\n2. List of workers\n",
+    "The bid submitted shall become invalid if:\n1. The bidder does not upload all the documents\n2. Copies of certificates are not legible\n",
+    "The contractor shall submit the following documents with each running bill:\n1. Test report\n2. Measurement sheet copy\n",
+    "Bidder shall meet the following eligibility criteria:\n1. The firm should not have a loss in two years\n2. Tipper 02\n",
+])
+def test_other_lists_add_no_paper(text):
+    assert not [t for t in papers_for(text) if t != "cover_letter"]
+
+
+def test_work_orders_as_proof_are_not_a_statement_to_write():
+    got = papers_for("निविदाकर्ताओं को निम्नलिखित दस्तावेज जमा करने चाहिए:\n1. कार्य अनुभव के लिए कार्य आदेश और पूर्णता प्रमाणपत्र।\n2. पैन कार्ड\n")
+    assert "similar_works" not in got and "Completion certificates of similar works" in got
+
+
+@pytest.mark.parametrize("text,absent", [
+    ("No power of attorney need be uploaded with the bid; the lowest bidder shall produce it before signing the agreement.", "authorisation"),
+    ("Bidder shall procure equipment from the approved vendor list of the company for individual items.", "machinery"),
+    ("Data in Formats Form A to F (Section VII of Tender Document) are to be filled, signed, scanned and uploaded.", "Tender document signed on every page"),
+    ("The bidder should submit valid authorization letter from manufacturer of the transformer.", "authorisation"),
+])
+def test_not_asked(text, absent):
+    assert absent not in papers_for(text)
+
+
+def test_a_method_statement_during_the_work_is_only_a_maybe():
+    got = papers_for("The quality assurance plan and method statement to be followed shall be furnished in the form of a manual.")
+    assert all(got[k]["unsure"] for k in ("methodology", "quality_safety") if k in got)
+
+
+# ── Third set of real tenders: covers printed as a table, schedules, forms in curly quotes ──
+
+COVER_TABLE = """HELP PAGE FOR COVER-WISE UPLOADING THE TENDER DOCUMENTS
+Cover Details, No. Of Covers - 3
+Cover
+No
+Document
+Type
+Description
+Remarks
+1
+Fee
+.pdf
+EMD (Earnest Money Deposit)
+Scan copy of the receipt
+2
+Pre-Qual/ Technical
+.pdf
+Declaration by the firm that it has never
+been black-listed
+Self-declaration by the firm duly
+signed & stamped
+.pdf
+Details are to be furnished by the
+Contractor.
+Duly filled and signed and stamped
+Checklist for Bid / Tender
+.pdf
+Technical Bid
+Tender Document & Tender
+Related Documents
+3
+Finance
+.xls
+Price Bid (BoQ)
+Duly filled in Price Bid Excel file
+.pdf
+Scanned copy of item-wise breakup of
+price bid.
+OID Bid (Other Important Documents to be uploaded)
+S.No Category Sub Category
+1
+Certificate
+Details
+Permanent Account Number
+.pdf
+Scanned Copy of the Original PAN CARD of the firm.
+2
+Certificate
+Details
+Bidders Address Format
+.pdf
+Bidder Complete Profile (To be provided by the
+bidder on their business letterhead)
+"""
+
+
+def test_the_portals_cover_table_is_a_list_of_papers():
+    i = inputs()
+    src = pack.build_sources(i, [DocPages("d", "nit.pdf", [COVER_TABLE])])
+    items, _ = pack.assemble(i, src, {}, {}, {})
+    cover = {x.id: x.cover for x in items}
+    assert cover["non_blacklisting"] == 2 and "doc-pan" in cover
+    assert next(x for x in items if "Checklist" in x.title).cover == 2
+    assert next(x for x in items if x.title.startswith("Bidder Complete Profile"))
+    assert next(x for x in items if "breakup" in x.title).cover == 3
+    assert not [x.title for x in items if "Related Documents" in x.title]
+
+
+def forms_of(*pages: str) -> dict[str, dict]:
+    return {f["id"]: f for f in pack.build_sources(inputs(), [DocPages("d", "nit.pdf", list(pages))])["forms"]}
+
+
+NO_RELATION = "I/We hereby certify that I/We am/are not related to any officer of the Department. ______\nSignature of the Tenderer ______\nDate ______\n"
+
+
+def test_schedules_with_a_letter_are_forms():
+    got = forms_of(f"SCHEDULE – A\nCERTIFICATE OF NO RELATIONSHIP\n{NO_RELATION}"
+                   f"SCHEDULE-”E”\nINFORMATION REGARDING CURRENT LITIGATION\n1. Is the tenderer in any litigation? Yes / No ______\nI/We certify the above is true.\nSignature of the Tenderer ______\n",
+                   f"CERTIFICATE OF LIST OF WORKS IN HAND\nSCHEDULE-B\nI/We do hereby certify that the following works are in my/our hand. ______\nSignature of the Tenderer ______\nDate ______\n")
+    assert set(got) == {"schedule-a", "schedule-e", "schedule-b"}
+    assert "No Relationship" in got["schedule-a"]["title"] and "Works in Hand" in got["schedule-b"]["title"]
+
+
+def test_a_schedule_of_the_contract_is_no_form():
+    assert not forms_of("SCHEDULE A\nSCOPE OF WORK\nThe Contractor shall certify ______ the work.\nSignature of the Engineer ______\nSeal ______\n")
+
+
+def test_a_form_letter_in_curly_quotes_is_a_heading():
+    got = forms_of(f"FORM ‘E’\nSTRUCTURE AND ORGANISATION\nName of the bidder ______\nLegal status ______\n{NO_RELATION}", f"FORM ’C’\nDETAILS OF ALL WORKS OF SIMILAR NATURE\nName of the bidder ______\n{NO_RELATION}")
+    assert set(got) == {"form-e", "form-c"}
+
+
+def test_instructions_registers_and_security_deposit_guarantees_are_not_papers_for_the_bid():
+    got = forms_of("ANNEXURE – IV\nINSTRUCTIONS FOR ONLINE BID SUBMISSION\nBidders are required to certify ______ and use the seal ______\nSignature ______\n",
+                   "ANNEXURE – II\nBANK GUARANTEE FOR SECURITY DEPOSIT\nWe, the bank, hereby undertake to pay ______\nSignature of the bank ______\nSeal ______\n",
+                   "ENCLOSURE – II\nMAINTENANCE COMPLAINT REGISTER\nComplaint ______\nI/We certify the work is done ______\nSignature ______\nSeal ______\n")
+    assert {k for k, f in got.items() if f["kind"] != "after_award"} == set()
+
+
+@pytest.mark.parametrize("text", [
+    "The Tender document need not be signed and uploaded. Only the declaration shall be uploaded.\nTENDERERS should fill in the blank spaces in the tender documents and all pages duly signed shall be uploaded with the bid.",
+    "There is no need to submit separate signed copy of tender document.\nThe tender documents duly signed on all pages shall be uploaded with the bid.",
+])
+def test_a_signed_tender_is_not_asked_when_the_tender_waives_it(text):
+    assert "Tender document signed on every page" not in papers_for(text)
+
+
+def test_followings_opens_a_list_of_papers():
+    got = papers_for("147. ELIGIBILITY CRITERIA FOR QUALIFICATION : Applicants shall furnish the followings.\na. Required E.M.D as per Clause 2.\nb. Money Receipt towards cost of tender paper.\nc. Scanned copy of valid Registration Certificate, valid GST clearance certificate, PAN card along with the tender\n"
+                     "d. Information regarding current litigation, debarring of the applicant.\ne. Deleted\nf. Deleted\ng. Experience in Building works and details of works in progress with certificates\nh. Evidence of ownership of construction equipment\ni. Details of the technical personnel proposed to be employed for the Contract\n")
+    assert {"PAN card", "Contractor registration or licence", "works_in_hand", "Proof of tender fee payment"} <= set(got)
+    assert any("technical personnel" in t for t in got) and any("litigation" in t.lower() for t in got) and not any("eleted" in t for t in got)
+
+
+def test_a_checklist_goes_on_after_a_row_that_was_glued():
+    got = papers_for("Check list to be filled and uploaded by the bidder:\n5\nNature of Business\n6\nYear of Commencement\n7\nLocation\n", "")
+    assert isinstance(got, dict)
+    got = papers_for("Bidder shall upload the following documents (check list):\n1\nPAN card copy\n2\nStatus of firm\n3\nYear of commencement of business\n4\nDetails of Manpower available with the bidder\n5\nLabour license\n")
+    assert any("Manpower" in t for t in got) and "Labour licence" in got
+
+
+@pytest.mark.parametrize("text,has", [
+    ("The Envelope 1 shall contain scanned copies of the following documents:\n1. The power of Attorney or Board Resolution for Authorized person of bidder as a signing authority to participate in tender.\n", "authorisation"),
+    ("The Envelope 1 shall contain scanned copies of the following documents:\n1. Certified copies of valid PAN documents and photographs of the individuals, owners, partners.\n", "Photographs of the owner, partners or directors"),
+    ("Total value of Civil Engineering construction work performed in the last five years is to be furnished for which certificate from Chartered Accountant is to be furnished.", "turnover"),
+    ("The Tenderer should furnish along with their tender a list of works, which are at present in their hand.", "works_in_hand"),
+    ("The tenders should furnish along with their tender a list of works executed during the last three years duly certified by the Engineer.", "similar_works"),
+    ("In case of works for private parties the bidder shall upload TDS certificates with the completion certificates.", "TDS certificates or Form 26AS"),
+    ("The tenderer should also submit the copy of registration, PAN, GST along with the technical bid.", "Contractor registration or licence"),
+])
+def test_asked_in_the_tenders_own_way(text, has):
+    assert has in papers_for(text)
+
+
+def test_a_proforma_named_in_brackets_is_a_mention_not_a_heading():
+    got = forms_of("12. Annual financial turnover certified by CA\n(Proforma –V).\n13. Details of works in hand\nI/We certify ______ signature ______ seal ______ Name of the bidder ______\n" * 2)
+    assert "proforma-v" not in got
+
+
+def test_form_of_tender_is_part_of_the_bid():
+    got = forms_of("SECTION 11\nAPPENDIX\n(Form of Tender, Agreement Form)\nFORM OF TENDER\nTo, Director\nI/We hereby offer to do the work ______\nSignature of the Tenderer ______\nSeal ______\n")
+    assert [f["kind"] for f in got.values()] == ["technical"]
+
+
+def test_a_form_of_questions_or_a_named_table_is_a_form():
+    got = forms_of("SCHEDULE – E\nINFORMATION REGARDING CURRENT LITIGATION\n1. a) Is the tenderer currently involved\nYes / No\nin any litigation relating to the works.\nb) If yes: give details:\nSignature of Tenderers\n",
+                   "FORM ‘D’\nPERFORMANCE REPORT FOR WORKS REFERRED TO IN FORM ‘C’\n1. Name of the work\n2. Agreement No.\n3. Date of completion\nSignature of the Executive Engineer\n")
+    assert set(got) == {"schedule-e", "form-d"}
+
+
+def test_facts_money_and_conditions_in_a_checklist_are_no_papers():
+    got = papers_for("Bidder shall upload the following documents (check list):\n1. Name and complete postal address of the firm\n2. Status of the tenderer\n3. Location of the registered office\n4. Nature of the business\n5. Required E.M.D as per Clause 2\n"
+                     "6. Submission of original bid security and tender paper cost\n7. The bidder of higher class shall upload the order of the court\n8. Employees State Insurance certificate\n9. Test equipment calibration report\n")
+    assert {t for t in got if t not in ("cover_letter", "Proof of tender fee payment")} == {"The bidder of higher class shall upload the order of the court", "EPF and ESIC registration", "Test equipment calibration report"}
+    assert got["The bidder of higher class shall upload the order of the court"]["unsure"]
+
+
+def test_the_electrical_licence_is_named_when_a_list_names_it():
+    got = papers_for("The Contractor (licensed) shall promptly furnish every document required for registration of the contractor with the bid.\nThe bidder shall upload the following documents:\n1. PAN card\n2. Self-attested copy of the electrical license\n")
+    assert "Electrical contractor licence" in got
+
+
+def test_one_shared_word_does_not_make_two_papers_one():
+    assert not lists.alike("Sign the Agreement; and/or", "(Form of Tender, Agreement Form)")
+    assert lists.alike("Declaration about Site Inspection", "Site inspection declaration as per 5.6")
+
+
+def test_signing_the_agreement_is_no_paper():
+    got = papers_for("The Envelope 2 shall contain the following documents:\n1. Priced offer letter\n2. Sign the Agreement; and/or\n3. Furnish the required Security Deposits.\n")
+    assert not [t for t in got if "Agreement" in t]
