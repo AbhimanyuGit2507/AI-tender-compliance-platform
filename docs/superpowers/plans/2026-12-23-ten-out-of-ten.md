@@ -17,38 +17,38 @@
 ## Workstreams (each owns its files)
 
 ### 1. Reading (`ingestion`, `document_classifier`, `money_parse`, `rag*`, `embeddings`, `lexical_sieve`)
-- [ ] Tenders that mention PAN, Aadhaar, licences, GST or Udyam are accepted; Hindi NITs are accepted.
-- [ ] A second upload never erases a good read. Reads never leak through a cross-tenant cache.
-- [ ] Scanned pages are read before pages are selected; long documents are read whole, not the first pages.
-- [ ] DOCX tables and GePNIC BOQ sheets are read correctly. All Indian money formats parse.
-- [ ] Ask: working full-text search in English and Hindi, streaming, saved conversation, no charge without an answer.
-- [ ] Golden set with an accuracy score, run by the test suite.
+- [x] Tenders that mention PAN, Aadhaar, licences, GST or Udyam are accepted; Hindi NITs are accepted.
+- [x] A second upload never erases a good read. Reads never leak through a cross-tenant cache.
+- [x] Scanned pages are read before pages are selected; long documents are read whole, not the first pages.
+- [x] DOCX tables and GePNIC BOQ sheets are read correctly. All Indian money formats parse.
+- [x] Ask: working full-text search in English and Hindi, streaming, saved conversation, no charge without an answer.
+- [x] Golden set with an accuracy score, run by the test suite.
 
 ### 2. Verdict (`compliance*`, `procurement_math`, `company`, `corrigendum`, Eligibility and Changes tabs, company screens)
-- [ ] Certificates match by standard, not by shared words. Similar work compares nature of work.
+- [x] Certificates match by standard, not by shared words. Similar work compares nature of work.
 - [ ] ELIGIBLE is impossible while a mandatory row is unresolved. Bid capacity counts only when the tender asks for it.
 - [ ] MSE relief is applied only where it applies; a denial in the tender wins.
-- [ ] No invented completion years, expiry dates or other company facts.
-- [ ] Pre-bid letter asks neutral questions and never reveals the bidder's shortfall.
-- [ ] A corrigendum shows what changed and re-checks the verdict with the full rules.
-- [ ] "What would make me eligible": gaps with the exact shortfall, JV and relief routes.
+- [x] No invented completion years, expiry dates or other company facts.
+- [x] Pre-bid letter asks neutral questions and never reveals the bidder's shortfall.
+- [x] A corrigendum shows what changed and re-checks the verdict with the full rules.
+- [x] "What would make me eligible": gaps with the exact shortfall, JV and relief routes.
 
 ### 3. Bid pack (`generation`, `bid_compiler`, `boq`, Bid file and BOQ tabs)
-- [ ] The tender's own annexures and forms, filled from company facts, blanks marked, clean Word formatting.
-- [ ] Forms B to F generated where the tender uses them.
+- [x] The tender's own annexures and forms, filled from company facts, blanks marked, clean Word formatting.
+- [x] Forms B to F generated where the tender uses them.
 - [ ] Rejection shield: cover split, price leak, signature, stamp, expiry, page and size checks.
-- [ ] BOQ pricing: totals in words, abnormally low bid warning, performance security effect.
+- [x] BOQ pricing: totals in words, abnormally low bid warning, performance security effect.
 
 ### 4. Platform and growth (`plans`, `auth`, `security`, `team`, `alerts`, `tenders`, `trial`, `whatsapp`, `market_intel`, `admin`, `email`)
 - [ ] Payments: only captured payments give credits; refunds and disputes reverse them.
-- [ ] Sign-in audience check, guest limits, signed WhatsApp webhook, file removal on delete.
-- [ ] Team invites and roles; consultant desk: one login, several client companies.
-- [ ] EMD recovery letters with dates and escalation. Annual pass gives what it says.
-- [ ] Honest empty states for tender feed and award data.
+- [x] Sign-in audience check, guest limits, signed WhatsApp webhook, file removal on delete.
+- [x] Team invites and roles; consultant desk: one login, several client companies.
+- [x] EMD recovery letters with dates and escalation. Annual pass gives what it says.
+- [x] Honest empty states for tender feed and award data.
 
 ### 5. Screens (Ask, Today, Tenders, layout, mobile)
-- [ ] Ask becomes a proper chat with streaming, saved history and citations beside the answer.
-- [ ] No sideways scroll at 390 px on any signed-in page.
+- [x] Ask becomes a proper chat with streaming, saved history and citations beside the answer.
+- [x] No sideways scroll at 390 px on any signed-in page.
 
 ### 6. Integration
 - [ ] CI running the four checks. Locked Python packages.

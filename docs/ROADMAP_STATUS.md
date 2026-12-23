@@ -1,6 +1,6 @@
 # BidBharo roadmap status
 
-Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-15.
+Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 
 ## Business rules (decided)
 
@@ -22,6 +22,10 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-15.
 | Credits can move only between companies owned by the same person, keep their expiry date, and welcome credits don't move | Same reason. |
 | A payment that is refunded or disputed takes its credits back in proportion. If they were already used, the rest is recorded as credits owed and shown, not collected automatically | The balance never goes negative. |
 | The morning saved-search digest runs only for tenants with a completed credit purchase (signup bonus and admin grants do not count) | Each saved search is a billed tender-feed call every day (about Rs 18 a month). Saving and browsing searches stays free. |
+| A question the tender does not answer is free, and so is one that fails | Nobody pays for "not found". |
+| Only facts the user typed or confirmed count, in matching, eligibility and forms. What the AI reads from a paper waits for confirmation | A guessed year or amount in a verdict or a form can lose a bid. |
+| A corrigendum changes nothing until the user accepts it. Accepting re-runs a paid eligibility check for free | The user must see what changed. |
+| A tender's closing time is Indian time (`app/core/deadlines.py`). A date without a time is open until the end of that day | Every other timestamp is UTC; mixing them moved deadlines by 5½ hours. |
 | Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |
 
 ## Week 0: emergency (ops, owner: you)
@@ -47,9 +51,14 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-15.
 | Server-side sign-out (`token_version`), suspended-account block; "Sign out of all devices" in Settings | Done, verified live |
 | Durable Postgres job queue with restart recovery | Done |
 | Alembic baseline and migrations as the only schema path (prod is stamped on first deploy; take a `pg_dump` first) | Done |
-| Structured extraction with page and snippet verification; populate `clause_ref` | Next |
+| Structured extraction with page and snippet verification; populate `clause_ref` | Done (rules read the notice first, the AI fills the rest, and each fact needs its words on the page) |
 | Sentry (frontend and backend), per-tenant AI cost table | Next |
-| Eval set: 50 real NIT/BOQ/corrigendum sets with gold labels | Next |
+| Golden sets run by the test suite: synthetic notices for reading, about 98 cases for verdicts | Done |
+| Eval set of 50 **real** NIT/BOQ/corrigendum sets with gold labels | Next: needs real tender files and an AI key. Until then no real-world accuracy figure exists |
+| Ask: streamed answers with the page beside them, English, Hindi and Hinglish, BOQ rows included | Done |
+| Eligibility: each condition by rule, path to eligible, what-if, pre-bid letter | Done |
+| Bid pack: the tender's own forms filled, one PDF per cover, rejection checks, BOQ pricing | Done |
+| Before `ENABLE_EXPERIMENTAL_AI` is ever turned on: the voice briefing assumes a turnover nobody entered | Open |
 
 ## Frontend rework
 
@@ -71,8 +80,11 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-15.
 | Reminders: document expiry, guarantee expiry, refunds pending, tenders closing; bell in the top bar and a morning email | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
 | Win/loss record: moving a tender to Won or Lost asks for your price, L1 and rank; the tender header shows the gap to L1, and Today shows win rate and average gap to L1 | Done |
 | Hindi UI and Hindi tender summaries | Later |
-| WhatsApp alerts | Later (needs a WhatsApp Business provider account) |
+| Teams: invites, roles, several companies in one login, Desk across companies | Done |
+| EMD recovery letters: request, reminder, escalation | Done |
+| CI: lint, tests and build on every push (`.github/workflows/ci.yml`) | Done |
+| WhatsApp alerts | Built and signed; needs a WhatsApp Business account and its secrets |
 
 ## Phase 3: data moat
 
-Licensed tender mirror, award and L1 price intelligence, consultant mode (several company profiles), content library, programmatic SEO pages, pricing relaunch. Starts after the ITR written licence.
+Licensed tender mirror, award and L1 price intelligence, content library, programmatic SEO pages, pricing relaunch. Starts after the ITR written licence.
