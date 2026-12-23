@@ -118,8 +118,8 @@ def test_similar_work_uses_nit_threshold():
     road = tender()
     road.title = "Construction of road"
     assert evaluate_one(r, [_work(4_20_00_000, 2025)], t=road).status == "COMPLIANT"
-    # 4 Cr passes only if raised at 7% a year, and this clause does not say so.
-    assert evaluate_one(r, [_work(4_00_00_000, 2025)], t=road).status == "NEEDS_REVIEW"
+    # 4 Cr would pass only if raised at 7% a year. The tender does not say so, so it falls short.
+    assert evaluate_one(r, [_work(4_00_00_000, 2025)], t=road).status == "NON_COMPLIANT"
     assert evaluate_one(r, [_work(3_00_00_000, 2025)], t=road).status == "NON_COMPLIANT"
 
 

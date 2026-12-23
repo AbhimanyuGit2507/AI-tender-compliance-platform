@@ -37,7 +37,7 @@ c("railway 60%: one 6.1","E",S(RLY,"Technical eligibility criteria"),facts=[W(6.
 c("railway 60%: one 5.5 recent","N",S(RLY,"Technical eligibility criteria"),facts=[W(5.5*CR,date="2026-11-10")])
 c("railway substantially completed","E",S(RLY,"Technical eligibility criteria"),facts=[W(7*CR,completion_status="substantial")])
 c("railway turnover 150% of advertised in total of 3 yrs","N",M("Financial eligibility","The tenderer must have received total contractual payments of at least 150% of the advertised value of the tender during the last three financial years and the current financial year, as per audited balance sheet (turnover)."),facts=turnover(y2026=4*CR,y2025=4*CR,y2024=4*CR))
-c("railway V/N formula","O",M("Financial eligibility - turnover","The tenderer must have minimum average annual contractual turnover of V/N or V whichever is less; where V = advertised value of the tender in crores of Rupees, N = Number of years prescribed for completion of work."),facts=turnover(y2026=1*CR,y2025=1*CR,y2024=1*CR))
+c("railway V/N formula","N",M("Financial eligibility - turnover","The tenderer must have minimum average annual contractual turnover of V/N or V whichever is less; where V = advertised value of the tender in crores of Rupees, N = Number of years prescribed for completion of work."),facts=turnover(y2026=1*CR,y2025=1*CR,y2024=1*CR))
 c("railway V/N formula with extracted 10cr as value & low turnover","N",M("Financial eligibility - turnover","The tenderer must have minimum average annual contractual turnover of V/N or V whichever is less; where V = Advertised value of the tender Rs. 10 Crore, N = Number of years prescribed for completion of work i.e. 1.",10*CR),facts=turnover(y2026=1*CR,y2025=1*CR,y2024=1*CR))
 # GeM
 gem=lambda **k: tender(title="Supply of LED street light fittings",kind="goods",est=1*CR,emd=2*L,**k)
@@ -73,7 +73,7 @@ c("net worth not eroded 30%","O",M("Net Worth","The net worth of the bidder shou
 c("net worth + turnover alternatives","N",M("Net worth","Net worth as on 31 March 2026 should not be less than Rs. 2,50,00,000.",2.5*CR),facts=[F("net_worth",2.4*CR)])
 c("working capital credit line","N",M("Working capital","The applicant should have liquid assets/credit facilities of not less than Rs. 1.5 Crore.",1.5*CR),facts=[F("working_capital",1*CR)])
 # similar work variants
-c("similar def: RCC framed building G+4; road co","O",S(CPWD+" Similar work shall mean RCC framed multi-storeyed building of at least G+4 storeys."),facts=[W(9*CR)])
+c("similar def: RCC framed building G+4; road co","N",S(CPWD+" Similar work shall mean RCC framed multi-storeyed building of at least G+4 storeys."),facts=[W(9*CR)])
 c("building tender, building repair work","O",S(CPWD),facts=[bld(9*CR,name="Renovation and repair of district court building")],t=tender(title="Construction of 100 bedded hospital building at Beed"))
 c("quantity requirement separate","O",S("One similar work of not less than Rs. 8 Crore in last 7 years having executed at least 15000 cum of cement concrete."),facts=[W(9*CR)])
 c("qty in 'metric tonnes'","O",S("One similar work of value not less than Rs. 8 Crore in last 7 years, with laying of 5000 MT of bitumen concrete in a single year."),facts=[W(9*CR,name="Bituminous road at Pune")])

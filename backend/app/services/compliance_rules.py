@@ -108,8 +108,8 @@ def default_similar_work_spec(authority: str | None, base_inr: int) -> SimilarWo
 
 _COUNT_WORDS = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4,
                 "एक": 1, "दो": 2, "तीन": 3}
-_COUNT = r"(?<![\w.])0?(one|single|two|three|four|[1-4]|एक|दो|तीन)(?!\w)(?:\s*\(\s*\w+\s*\))?"
-_COUNT_RE = re.compile(_COUNT + r"\s+(?:nos?\.?\s+)?(?:of\s+)?(?:[a-z]+\s+){0,4}?(?:works?|jobs?|contracts?|projects?|orders?)\b"
+_COUNT = r"(?<!\w)(?<!\d\.)0?(one|single|two|three|four|[1-4]|एक|दो|तीन)(?!\w)(?:\s*\(\s*\w+\s*\))?"
+_COUNT_RE = re.compile(_COUNT + r"\s+(?:nos?\.?\s+)?(?:of\s+)?(?:[a-z&,/-]+\s+){0,5}?(?:works?|jobs?|contracts?|projects?|orders?|services?)\b"
                        r"|(?<!\w)(एक|दो|तीन)\s+(?:\S+\s+){0,3}?(?:कार्य|काम)", re.I)
 # "one work of 80% / two of 60% / three >= 40%": later options drop the word "work".
 _COUNT_ELIDED_RE = re.compile(_COUNT + r"\s*(?:nos?\.?\s*)?(?=>=|≥|>|\(|@|each\b|costing\b|valu|not\s+less|of\s+(?:rs|₹|inr|\d|at\s+least|"
@@ -158,7 +158,7 @@ def _parse_options(text: str, estimated_inr: int = 0) -> list[SimilarWorkOption]
 
 def count_phrases(text: str) -> tuple[list[str], list[str]]:
     """(counts that carry a figure, phrases with a count and no figure) in a similar-work clause."""
-    text = re.sub(r"\b(?:any\s+)?one\s+of\s+the\b", lambda m: " " * len(m.group(0)), text, flags=re.I)
+    text = re.sub(r"\b(?:any\s+)?one\s+of\s+the\b|\b(?:in|under|through|against|by)\s+(?:a\s+|one\s+)?single\s+(?:contract|work\s*order|order|agreement)\b|(?<=\bone )single\b", lambda m: " " * len(m.group(0)), text, flags=re.I)
     main = [m for rx in (_RULE_RE, _COUNT_RE) for m in rx.finditer(text)]
     if not main:
         return [], []
@@ -384,6 +384,11 @@ _TAKEN_BACK_RE = re.compile(r"\b(?:withdr\w+|revok\w*|rescind\w*|cancel\w*|disco
 _OTHER_RELIEF_RE = re.compile(r"\bexperience\b|\bturn\s*-?\s*over\b|\bperformance\s+(?:security|guarantee)|\bsecurity\s+deposit\b|\bpurchase\s+preference\b|\bprice\s+preference\b|\bgst\b|\btax", re.I)
 
 
+# The standard GeM paragraph: relief by what the enterprise does, for goods and for services.
+_GEM_POLICY_RE = re.compile(r"\bonly\s+manufacturers?\s+(?:for|of)\s+goods\s+and\s+service\s+providers?\s+for\s+services?\s+are\s+eligible\s+for\s+(?:the\s+)?exemption\s+from\s+(?:the\s+)?(?:emd|bid\s+security|earnest\s+money)", re.I)
+_GEM_TAIL_RE = re.compile(r"\btraders?\s+(?:are|is)\s+excluded\s+from\s+the\s+purview\b|\bseeking\s+(?:\w+\s+)?(?:emd|bid\s+security)\s+exemption\b[^.;]{0,20}\bmust\s+submit\b[^.;]*\b(?:document|certificate)s?\b", re.I)
+
+
 def _taken_back(sentence: str, mine: re.Pattern, other: re.Pattern) -> bool:
     """"The exemption stands withdrawn", with or without the EMD being named again, unless it speaks of some other relief."""
     if not (re.search(_RELIEF, sentence, re.I) and _TAKEN_BACK_RE.search(sentence)):
@@ -415,6 +420,11 @@ def nit_mse_emd_relaxation(texts: list[str | None], about: Literal["emd", "tende
     for text in texts:
         for sentence in sentences(text):
             quote = sentence.strip()[:300]
+            if about == "emd" and who is _MSE_RE and _GEM_POLICY_RE.search(sentence):
+                grant = grant or Relaxation("mse_emd", "yes", quote)
+                continue
+            if _GEM_TAIL_RE.search(sentence):
+                continue
             if _taken_back(sentence, mine, other):
                 return Relaxation("mse_emd", "no", quote)
             if not (at := mine.search(sentence)):
@@ -455,6 +465,10 @@ def mse_emd_outcome(procurement_kind: str | None, msme_category: str | None,
     if nit_relaxation is not None and nit_relaxation.value == "unclear":
         return "unknown"  # partial or limited relief: never counted as an exemption
     kind = (procurement_kind or "").lower() or None
+    if activity and (kind, activity) in (("goods", "services"), ("services", "manufacturing")):
+        return "unknown"        # the relief is for makers of the goods and providers of the service asked for
+    if kind == "works" and nit_relaxation is not None and _GEM_POLICY_RE.search(nit_relaxation.snippet or ""):
+        return "not_stated"
     if kind in ("goods", "services") or nit_relaxation is not None:
         return "exempt"
     return "not_stated"
@@ -495,6 +509,15 @@ def company_msme_activity(facts: list[Any]) -> str | None:
     return None
 
 
+_STARTUP_RE = re.compile(r"\bstart\s*-?\s*ups?\b|स्टार्ट\s*-?\s*अप", re.I)
+
+
+def company_is_startup(facts: list[Any]) -> bool:
+    """A DPIIT recognition number the user has confirmed."""
+    return any((getattr(f, "fact_key", "") or "").lower() in ("startup", "dpiit") and (getattr(f, "verification_status", None) or "verified") not in UNCONFIRMED
+               and (raw := str(getattr(f, "raw_value", None) or "").strip()) and raw.upper() != "DPIIT-VERIFIED" for f in facts)
+
+
 def tender_procurement_kind(tender: Any) -> str | None:
     """"works" | "goods" | "services" from the extracted facts in summary_jsonb (Tender has no category column)."""
     from app.services.ingestion import procurement_kind
@@ -504,7 +527,12 @@ def tender_procurement_kind(tender: Any) -> str | None:
 
 
 def emd_exemption_outcome(tender: Any, facts: list[Any], requirements: list[Any], extra_texts: list[str] | None = None) -> MseOutcome:
-    """The one MSE EMD rule shared by the eligibility matrix and the final check. `extra_texts`: further tender text to read for it."""
+    """
+    The one EMD relief rule shared by the eligibility matrix and the final check: micro and small enterprises, and
+    recognised startups when the tender's own words exempt them. `extra_texts`: further tender text to read for it.
+    """
     texts = [getattr(r, "exact_snippet", None) for r in requirements] + [getattr(r, "title", None) for r in requirements] + list(extra_texts or [])
-    return mse_emd_outcome(tender_procurement_kind(tender), company_msme_category(facts), nit_mse_emd_relaxation(texts),
-                           company_msme_activity(facts))
+    out = mse_emd_outcome(tender_procurement_kind(tender), company_msme_category(facts), nit_mse_emd_relaxation(texts), company_msme_activity(facts))
+    if out != "exempt" and company_is_startup(facts) and (own := nit_mse_emd_relaxation(texts, who=_STARTUP_RE)) and own.value == "yes":
+        return "exempt"
+    return out

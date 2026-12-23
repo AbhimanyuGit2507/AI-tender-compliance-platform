@@ -18,14 +18,14 @@ from app.services.clause_text import req_text, sentences
 from app.services.company_profile import CompanyProfile, CompanyWork, build_profile
 from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage, TenderView, emd_position, evaluate, experience_relief, reserved_for_mse
 
-ENGINE_VERSION = 2      # raise when a rule changes, so that stored verdicts are worked out again
+ENGINE_VERSION = 3      # raise when a rule changes, so that stored verdicts are worked out again
 
 ELIGIBLE, NOT_ELIGIBLE, OPEN, NO_PAPERS = "ELIGIBLE", "NOT_ELIGIBLE", "CONDITIONALLY_ELIGIBLE", "PROFILE_INCOMPLETE"
 
 # Tender lines worth reading for terms that apply across rows (used to pick chunks from the database).
-PASSAGE_TERMS = ("joint venture", "consorti", "jv ", "mse", "msme", "micro", "udyam", "startup", "start-up", "similar", "sub-contract", "subcontract", "sub contract", "bid capacity", "bidding capacity",
+PASSAGE_TERMS = ("joint venture", "joint-venture", "consorti", "jv ", "mse", "msme", "micro", "udyam", "startup", "start-up", "similar", "sub-contract", "subcontract", "sub contract", "bid capacity", "bidding capacity",
                  "manufacturer's authori", "manufacturer authori", "maf", "earnest money", "emd", "bid security", "tender fee",
-                 "exempt", "relax", "waive", "concession", "reserved")
+                 "exempt", "relax", "waive", "concession", "reserved", "costing level")
 
 
 @dataclass
@@ -174,11 +174,11 @@ def _reason(ev: Evaluation) -> str:
 
 # ── Ways in ──────────────────────────────────────────────────────────
 
-_JV_RE = re.compile(r"\bjoint\s+ventures?\b|\bconsorti(?:um|a)\b|\bjv\b", re.I)
-_JV_NO_RE = re.compile(r"\b(?:joint\s+ventures?|consorti(?:um|a)|jv)\b[^.;]{0,80}?\b(?:not|never)\s+(?:be\s+)?(?:\w+\s+)?(?:allow|permit|accept|eligible|"
-                       r"entertain|consider|applicable|acceptable)\w*|\bno\s+(?:joint\s+venture|consortium|jv)\b|"
-                       r"\b(?:joint\s+ventures?|consortium|jv)\b[^.;]{0,20}[:\-–]\s*(?:no|not\s+(?:allowed|permitted))\b|"
-                       r"\bnot\s+(?:allow|permit|accept)\w*[^.;]{0,40}\b(?:joint\s+venture|consortium|jv)\b", re.I)
+_JV_RE = re.compile(r"\bjoint\s*[-–]?\s*ventures?\b|\bconsorti(?:um|a)\b|\bjv\b", re.I)
+_JV_NO_RE = re.compile(r"\b(?:joint\s*[-–]?\s*ventures?|consorti(?:um|a)|jv)\b[^.;]{0,80}?\b(?:not|never)\s+(?:be\s+)?(?:\w+\s+)?(?:allow|permit|accept|eligible|"
+                       r"entertain|consider|applicable|acceptable)\w*|\bno\s+(?:joint\s*[-–]?\s*venture|consortium|jv)\b|"
+                       r"\b(?:joint\s*[-–]?\s*ventures?|consortium|jv)\b[^.;]{0,20}[:\-–]\s*(?:no|not\s+(?:allowed|permitted))\b|"
+                       r"\bnot\s+(?:allow|permit|accept)\w*[^.;]{0,40}\b(?:joint\s*[-–]?\s*venture|consortium|jv)\b", re.I)
 _JV_YES_RE = re.compile(r"\b(?:allow|permit|accept|eligible|may|can)\w*\b|\blead\s+(?:partner|member)|\beach\s+(?:partner|member)|"
                         r"\bmembers?\s+of\s+(?:the\s+)?(?:jv|joint|consort)|\bmaximum\b", re.I)
 _OEM_RE = re.compile(r"\bmanufacturer['’]?s?\s+authori[sz]ation|\bmaf\b|\boem\s+authori[sz]", re.I)
