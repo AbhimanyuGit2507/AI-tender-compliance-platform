@@ -61,9 +61,9 @@ _FEE = re.compile(r"earnest\s+money|bid[\s-]*secur|\bEMD\b|tender\s+fee|cost\s+o
 
 # What a form is about. Used to avoid making our own version of a form the tender already prescribes.
 TOPICS: dict[str, re.Pattern] = {k: re.compile(v, re.I) for k, v in {
-    "cover_letter": r"letter\s+of\s+(?:transmittal|bid|tender|submission)|tender\s+acceptance|bid\s+submission|covering\s+letter|(?:bid|tender)\s+form\b|form\s+of\s+(?:bid|tender)\b",
+    "cover_letter": r"letter\s+of\s+(?:transmittal|bid|tender|submission)|bid\s+submission|covering\s+letter|(?:bid|tender)\s+form\b|form\s+of\s+(?:bid|tender)\b",
     "non_blacklisting": r"black\s*-?\s*list|debar|ब्लैक\s*लिस्ट|काली\s+सूची",
-    "no_deviation": r"deviation|unconditional\s+acceptance|acceptance\s+of\s+(?:all\s+)?(?:tender\s+)?(?:terms|conditions)",
+    "no_deviation": r"tender\s+acceptance|deviation|unconditional\s+acceptance|acceptance\s+of\s+(?:all\s+)?(?:tender\s+)?(?:terms|conditions)",
     "turnover": r"turn\s*-?over|financial\s+(?:information|capacity|capability|standing|data|statement)|टर्नओवर",
     "similar_works": r"similar\s+(?:nature|works?)|works?\s+(?:completed|executed|experience)|completed\s+(?:\w+\s+){0,2}works?|experience\s+(?:of|record|certificate|statement|details)|past\s+performance|अनुभव",
     "works_in_hand": r"works?\s+in\s+hand|on-?\s?going\s+works?|existing\s+commitment|current\s+commitment|bid(?:ding)?\s+capacity",

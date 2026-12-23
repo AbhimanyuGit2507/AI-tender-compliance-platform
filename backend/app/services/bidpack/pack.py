@@ -1,0 +1,389 @@
+"""
+The bid pack of one tender: what goes in, in which cover, what state each paper is in.
+
+`build_sources` reads the tender once (when the user makes the pack) and stores what it found. `assemble` puts the
+user's answers, uploads and choices on top of that every time the pack is shown or downloaded, so filling a blank
+costs nothing and never needs the AI again.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+import structlog
+
+from app.services.bidpack import annexures as ax
+from app.services.bidpack import rules as tr
+from app.services.bidpack.blocks import blocks_text, fields_in
+from app.services.bidpack.boq_pricing import compute, price_values
+from app.services.bidpack.covers import cover_for, find_covers
+from app.services.bidpack.fields import FIELDS, Profile, build_profile, real, tender_values
+from app.services.bidpack.fill import Filler
+from app.services.bidpack.forms import PAPERS, SPEC, SPECS, FormContext
+from app.services.bidpack.money import dec, group
+from app.services.bidpack.render_docx import Paper
+
+logger = structlog.get_logger(__name__)
+
+READY, NEEDS_YOU, NEEDS_OTHER, AFTER_AWARD, LEFT_OUT = "ready", "needs_you", "needs_other", "after_award", "left_out"
+SKIP_CATEGORIES = {"boq", "prebid", "company"}
+ANSWERS_FACT = "bid_pack_answers"
+_MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.value|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
+_REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
+WHO = {"ca": "your CA", "notary": "a notary", "bank": "your bank", "client": "your client", "oem": "the manufacturer"}
+
+
+@dataclass
+class Inputs:
+    """Everything the pack is made from, already loaded for one tenant and one tender."""
+    tender: Any
+    company_name: str
+    facts: list[Any] = field(default_factory=list)
+    requirements: list[Any] = field(default_factory=list)
+    changes: list[Any] = field(default_factory=list)       # corrigendum changes
+    documents: list[Any] = field(default_factory=list)     # tender documents (rows)
+    company_docs: list[Any] = field(default_factory=list)
+    instruments: list[Any] = field(default_factory=list)
+    boq: list[Any] = field(default_factory=list)
+    files: list[Any] = field(default_factory=list)         # the user's uploads into this pack
+
+
+@dataclass
+class Item:
+    id: str
+    kind: str                       # "form" (the tender's own) | "standard" | "paper" | "fee" | "price" | "extra"
+    title: str
+    cover: int
+    state: str = READY
+    note: str = ""
+    who: str | None = None          # who must act when the state is needs_other
+    needs: list[str] = field(default_factory=list)
+    source: dict | None = None      # {"doc_id", "page", "page_end", "quote"}
+    blocks: list[dict] = field(default_factory=list)
+    fields: list[dict] = field(default_factory=list)
+    attachments: list[dict] = field(default_factory=list)   # company documents enclosed here
+    files: list[dict] = field(default_factory=list)         # final files the user uploaded for it
+    check_original: bool = False
+    on_letterhead: bool = False
+    signed_off: bool = False
+    raw_text: str = ""              # the form as the tender prints it, before filling
+    ai: bool = False
+
+    @property
+    def blanks(self) -> list[dict]:
+        return [f for f in self.fields if f["blank"]]
+
+    def to_api(self) -> dict:
+        return {k: getattr(self, k) for k in ("id", "kind", "title", "cover", "state", "note", "who", "needs", "source", "fields", "attachments",
+                                              "files", "check_original", "signed_off", "ai")} | {"has_document": bool(self.blocks), "blank_count": len(self.blanks)}
+
+
+# ── What changed since the pack was made ─────────────────────────────
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def basis(i: Inputs) -> dict[str, str]:
+    s = i.tender.summary_jsonb or {}
+    return {
+        "company": _digest([i.company_name, sorted([f.fact_key, f.raw_value, str(f.numeric_value), f.json_payload, getattr(f, "verification_status", None)] for f in i.facts
+                                                   if f.fact_key not in (ANSWERS_FACT, "company_letterhead_config")).__repr__()]),
+        "tender": _digest([i.tender.title, i.tender.reference_no, i.tender.authority, str(i.tender.emd_inr), str(i.tender.closing_at), s.get("bid_validity_days")]),
+        "documents": _digest(sorted(f"{d.id}{d.file_sha256}" for d in i.documents if d.doc_category not in SKIP_CATEGORIES)),
+        "corrigenda": _digest(sorted(str(c.id) for c in i.changes)),
+    }
+
+
+_CHANGED = {"company": "Your company details changed", "tender": "The tender details changed", "documents": "A tender file was added or removed",
+            "corrigenda": "A corrigendum changed the tender"}
+
+
+def stale_reasons(stored: dict | None, now: dict) -> list[str]:
+    return [_CHANGED[k] for k in _CHANGED if (stored or {}).get(k) != now[k]]
+
+
+# ── Reading the tender ───────────────────────────────────────────────
+
+def _supported(corpus: tr.Corpus, name: str) -> tr.Sentence | None:
+    """A sentence of the tender that carries the words of a document name the AI listed. None = not in the tender."""
+    words = {w for w in re.findall(r"[a-z]{4,}", name.lower())} - {"copy", "certificate", "document", "documents", "valid", "proof", "with", "from", "details", "letter"}
+    if not words:
+        return None
+    for s in corpus.items:
+        text = s.text.lower()
+        if sum(w[:7] in text for w in words) >= max(1, round(len(words) * 0.75)):
+            return s
+    return None
+
+
+def build_sources(i: Inputs, docs: list[ax.DocPages], saved_answers: dict | None = None) -> dict:
+    """Everything the pack needs from the tender, as JSON. No AI."""
+    tender, s = i.tender, i.tender.summary_jsonb or {}
+    corpus = tr.Corpus(docs)
+    found = ax.find_annexures(docs)
+    ax.copy_forms(found, docs)
+    forms, prescribed = [], set()
+    for a in found:
+        if not a.fillable or not a.blocks:
+            continue
+        kind, tops = ax.cover_kind(a), ax.topics(a)
+        if kind != "after_award":
+            prescribed |= set(tops)
+        forms.append({"id": a.id, "title": a.name, "blocks": a.blocks, "check_original": a.check_original, "kind": kind, "topics": tops,
+                      "third": ax.third_party(a), "needs": ax.needs(a.text), "stated_cover": ax.stated_cover(a.text), "is_corrigendum": a.is_corrigendum,
+                      "letterhead": bool(re.search(r"letter\s*-?\s*head", a.text, re.I)),
+                      "source": {"doc_id": a.doc_id, "page": a.page_start, "page_end": a.page_end, "filename": a.filename}})
+
+    asked: dict[str, dict | None] = {}
+    for spec in SPECS:
+        if spec.asks and spec.id not in prescribed and (hit := corpus.find(spec.asks, asked=True)):
+            asked[spec.id] = {**hit.cite(), "stamp_paper": "stamp_paper" in ax.needs(hit.text), "notary": "notary" in ax.needs(hit.text)}
+    if "cover_letter" not in prescribed:
+        asked["cover_letter"] = None
+
+    papers: list[dict] = []
+    for p in PAPERS:
+        if p.id not in prescribed and (hit := corpus.find(p.asks, asked=True)):
+            papers.append({"id": f"doc-{p.id}", "spec": p.id, "title": p.title, "kind": p.kind, "source": hit.cite()})
+    known = [re.compile(x.asks, re.I) for x in (*PAPERS, *SPECS) if x.asks] + list(ax.TOPICS.values()) + [re.compile(r"\bEMD\b|earnest|tender\s+fee|cost\s+of\s+tender|\bBOQ\b|price\s+bid", re.I)]
+    for name in (s.get("key_documents_required") or [])[:25]:
+        name = re.sub(r"\s+", " ", str(name)).strip()[:120]
+        if name and not any(rx.search(name) for rx in known) and (hit := _supported(corpus, name)):
+            pid = "doc-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40]
+            if all(x["id"] != pid for x in papers):
+                papers.append({"id": pid, "spec": None, "title": name[:1].upper() + name[1:], "kind": "technical", "source": hit.cite()})
+
+    from app.services.compliance_rules import emd_exemption_outcome
+    outcome = emd_exemption_outcome(tender, i.facts, i.requirements)
+    mse = corpus.find(r"\bMSEs?\b|MSME|micro\s+(?:and|&)\s+small|udyam", r"exempt|waive|relax")
+    years = re.search(r"last\s+(three|five|3|5)\b[^.]{0,40}year", (corpus.find(r"turn\s*-?over", r"last\s+(?:three|five|3|5)") or tr.Sentence("", 0, "")).text, re.I)
+    prof = build_profile(i.company_name, i.facts)
+    # Papers a corrigendum was read from, by file, and the changes themselves for the narrative sections.
+    names = [d.filename for d in i.documents if d.is_corrigendum]
+    return {
+        "covers": find_covers(docs, tender.evaluation_type), "forms": forms, "asked": asked, "papers": papers,
+        "rules": {"emd": tr.emd_rules(corpus), "files": tr.file_rules(corpus), "validity": tr.validity_days(corpus),
+                  "capacity": tr.bid_capacity_formula(corpus), "price": tr.price_rules(corpus)},
+        "mse": {"outcome": outcome, "quote": mse.cite() if mse else None}, "turnover_years": 5 if years and years.group(1).lower() in ("five", "5") else 3,
+        "corrigenda": names, "profile": prof.to_json(), "tender_values": tender_values(tender),
+        "requirements": [{"text": (r.exact_snippet or r.title)[:400], "ref": r.clause_ref or (f"Page {r.page_number}" if r.page_number else "")}
+                         for r in i.requirements if (r.category or "") == "technical" and r.is_mandatory and not r.is_superseded
+                         and getattr(r, "citation_status", None) in ("verified", "relocated")][:60],
+        "basis": basis(i), "readable": bool(corpus.items), "narratives": {}, "narrative_errors": [],
+    }
+
+
+def price_rules(sources: dict | None) -> dict:
+    return ((sources or {}).get("rules") or {}).get("price") or {}
+
+
+# ── The user's answers ───────────────────────────────────────────────
+
+def clean_answer(key: str, value: Any) -> Any:
+    """A storable answer. None or '' removes it. Raises ValueError with a plain message."""
+    if value is None or value == "" or value == []:
+        return None
+    if isinstance(value, list):
+        rows = [[str(c or "").strip()[:500] for c in r][:20] for r in value[:100] if isinstance(r, list)]
+        return [r for r in rows if any(r)] or None
+    text = str(value).strip()[:4000]
+    if _MONEY_KEY.match(key):
+        d = dec(re.sub(r"(?i)^(?:rs\.?|₹|inr)\s*|/-$", "", text))
+        if d is None or d < 0:
+            raise ValueError("Enter the amount in rupees, digits only. For example 45000000.")
+        return str(d) if key != "emd_amount" else group(d)
+    return text or None
+
+
+def reusable(answers: dict) -> dict:
+    """The answers about the company, kept for the next tender too."""
+    return {k: v for k, v in answers.items() if (k in FIELDS and FIELDS[k].scope == "company") or _REUSED.match(k)}
+
+
+def saved_company_answers(facts: list[Any]) -> dict:
+    return next((dict(f.json_payload or {}) for f in facts if f.fact_key == ANSWERS_FACT), {})
+
+
+def keep_matching_answers(answers: dict, labels: dict, items: list[Item]) -> dict:
+    """After the tender changed, an answer to a numbered blank stays only if the same blank is still there."""
+    now = {f["key"]: f["label"] for it in items for f in it.fields}
+    own = tuple(f"{it.id}." for it in items)
+    return {k: v for k, v in answers.items() if not re.search(r"\.[bt]\d+$", k) or (k.startswith(own) and now.get(k) is not None and labels.get(k, now[k]) == now[k])}
+
+
+# ── Putting it together ──────────────────────────────────────────────
+
+def _file_api(f: Any) -> dict:
+    return {"id": str(f.id), "filename": f.filename, "size": f.size_bytes, "pages": f.page_count, "created_at": f.created_at.isoformat() if f.created_at else None}
+
+
+def emd_instrument(i: Inputs) -> Any | None:
+    """The live EMD recorded for this tender, newest first."""
+    rows = [x for x in i.instruments if x.kind in ("emd", "bsd") or (x.kind == "bg" and x.mode == "bg")]
+    rows = [x for x in rows if x.status == "active"]
+    return max(rows, key=lambda x: (x.kind == "emd", x.created_at), default=None)
+
+
+def _emd_line(inst: Any, i: Inputs) -> str:
+    if inst is None:
+        return ""
+    if inst.mode == "exempt":
+        return "We claim exemption from the Earnest Money Deposit. The supporting papers are enclosed."
+    if not real(inst.reference_no):
+        return ""
+    how = {"online": "online transfer", "dd": "demand draft", "bg": "bank guarantee", "fdr": "fixed deposit receipt"}[inst.mode]
+    when = f" dated {inst.issued_on:%d-%m-%Y}" if inst.issued_on else ""
+    bank = f" of {real(inst.bank)}" if real(inst.bank) else ""
+    return f"The Earnest Money Deposit of Rs. {group(inst.amount_inr)} is furnished by {how} No. {real(inst.reference_no)}{when}{bank}."
+
+
+def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: dict) -> tuple[list[Item], dict]:
+    """(papers of the pack in order, computed price)."""
+    covers = sources["covers"]["covers"]
+    prof = Profile.from_json(sources.get("profile"))
+    inst = emd_instrument(i)
+    values = {**prof.values, **sources.get("tender_values", {}), **{k: v for k, v in tender_values(i.tender, inst).items() if k.startswith("emd_")}}
+    answers = {**answers}
+    price = compute(i.boq, pricing, price_rules(sources), i.tender.estimated_value_inr)
+    out_ids: dict = options.get("left_out") or {}
+    signed: dict = options.get("signed_off") or {}
+    uploads: dict[str, list[Any]] = {}
+    for f in i.files:
+        uploads.setdefault(f.item_id or "", []).append(f)
+    summary = i.tender.summary_jsonb or {}
+    mse = sources.get("mse") or {}
+    claim_mse = options["mse_claim"] if "mse_claim" in options else (mse.get("outcome") == "exempt" and (inst is None or inst.mode == "exempt"))
+    items: list[Item] = []
+
+    def finish(it: Item, third: str | None = None) -> None:
+        """Decide the state from what is still missing. The order matters: blanks first, then other people's part."""
+        it.files = [_file_api(f) for f in uploads.pop(it.id, [])]
+        it.signed_off = it.id in signed
+        if it.blocks:
+            it.fields = [{**f, "long": FIELDS[f["key"]].long if f["key"] in FIELDS else False, "money": bool(_MONEY_KEY.match(f["key"])),
+                          "value": answers.get(f["key"], values.get(f["key"], ""))} for f in fields_in(it.blocks)]
+        if it.id in out_ids:
+            it.state, it.note = LEFT_OUT, str(out_ids[it.id] or "")
+        elif it.state == AFTER_AWARD or it.files or it.signed_off:
+            it.state = it.state if it.state == AFTER_AWARD else READY
+        elif it.state == READY and it.blanks:
+            it.state = NEEDS_YOU
+        elif it.state == READY and (third or "notary" in it.needs or "stamp_paper" in it.needs):
+            it.state, it.who = NEEDS_OTHER, WHO.get(third or "notary")
+        items.append(it)
+
+    # The tender's own forms
+    for f in sources["forms"]:
+        cover = cover_for(covers, "technical" if f["kind"] == "after_award" else f["kind"], f.get("stated_cover"))
+        filler = Filler(f["id"], values, answers, prof, third=f["third"], price=price_values(price) if f["kind"] == "financial" else None)
+        after = f["kind"] == "after_award"
+        blocks = f["blocks"] if after else filler.fill(f["blocks"], f["title"])
+        note = "Give this only if you win the work." if after else ""
+        if f["check_original"] and not after:
+            note = "Read from a scan or an unclear page. Compare it with the original before signing."
+        finish(Item(f["id"], "form", f["title"], cover, AFTER_AWARD if after else READY, note, needs=f["needs"], source=f["source"], blocks=blocks,
+                    check_original=f["check_original"], raw_text=blocks_text(f["blocks"]),
+                    on_letterhead=not f["third"] and "stamp_paper" not in f["needs"] and (f["letterhead"] or "all")), f["third"])
+
+    # Standard papers, only for what the tender asks without giving a form
+    prescribed = {t for f in sources["forms"] if f["kind"] != "after_award" for t in f["topics"]}
+    want = dict(sources["asked"]) | {k: None for k in options.get("extra") or [] if k in SPEC and k not in sources["asked"]}
+    if options.get("jv") and "jv" not in prescribed:
+        want["jv"] = None
+    if claim_mse and "mse_claim" not in prescribed:
+        want["mse_claim"] = mse.get("quote")
+    ctx = FormContext(
+        corrigenda=sources["corrigenda"], covers=len(covers), emd_line=_emd_line(inst, i), turnover_years=sources.get("turnover_years", 3), closing_at=i.tender.closing_at,
+        period_years=str(i.tender.contract_period_years) if i.tender.contract_period_years else None, capacity=(sources["rules"] or {}).get("capacity"),
+        asks_net_worth=any(p["id"] == "doc-net_worth" for p in sources["papers"]), asks_solvency=False, requirements=sources.get("requirements") or [],
+        mse_quote=(mse.get("quote") or {}).get("quote", ""))
+    if claim_mse and not ctx.emd_line:
+        ctx.emd_line = "We claim exemption from the Earnest Money Deposit as a Micro / Small Enterprise. Our request and Udyam certificate are enclosed."
+    for spec in SPECS:
+        if spec.id not in want or (spec.id == "compliance_sheet" and not ctx.requirements):
+            continue
+        cite = want[spec.id]
+        formal = [k for k in ("stamp_paper", "notary") if (cite or {}).get(k)]
+        ctx.stamp_paper = bool(formal)
+        note, state = "", READY
+        if spec.ai:
+            ctx.narrative = (sources.get("narratives") or {}).get(spec.id, "")
+            if not ctx.narrative:
+                finish(Item(spec.id, "standard", spec.title, cover_for(covers, spec.kind), NEEDS_YOU,
+                            "The writing service was busy. Press Update bid file to try again, free, or upload your own.", source=cite, ai=True))
+                continue
+            note = "Drafted by AI from the tender. Read it and correct it before you sign."
+        blocks = spec.build(Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None), ctx)
+        finish(Item(spec.id, "standard", spec.title, cover_for(covers, spec.kind), state, note, needs=formal, source=cite, blocks=blocks, ai=spec.ai,
+                    on_letterhead=spec.letterhead and not formal and ("all" if spec.id != "cover_letter" else True)), spec.third)
+
+    # Fee and EMD
+    if i.tender.emd_inr:
+        it = Item("emd", "fee", f"EMD of Rs. {group(i.tender.emd_inr)}", cover_for(covers, "fee"), source=_cite((sources["rules"]["emd"] or {}).get("beneficiary") or (sources["rules"]["emd"] or {}).get("validity")))
+        if claim_mse or (inst is not None and inst.mode == "exempt"):
+            it.note = "You are claiming exemption."
+        elif inst is None:
+            it.state, it.note = NEEDS_YOU, "Record your EMD in the EMD tracker and upload its scan here."
+        elif inst.mode != "online" or not real(inst.reference_no):
+            it.state, it.note = NEEDS_YOU, "Upload the scan of the EMD instrument."
+        finish(it)
+    fee = dec(summary.get("tender_fee_inr"))
+    if fee:
+        finish(Item("tender-fee", "fee", f"Tender fee of Rs. {group(fee)}", cover_for(covers, "fee"), NEEDS_YOU, "Pay it as the tender says and upload the receipt."))
+
+    # Papers the company already has
+    by_type: dict[str, list[Any]] = {}
+    for d in i.company_docs:
+        by_type.setdefault(d.doc_type, []).append(d)
+    specs = {p.id: p for p in PAPERS}
+    papers = list(sources["papers"])
+    if claim_mse and all(p["id"] != "doc-udyam" for p in papers):
+        papers.append({"id": "doc-udyam", "spec": "udyam", "title": specs["udyam"].title, "kind": "fee", "source": mse.get("quote")})
+    for p in papers:
+        spec = specs.get(p.get("spec") or "")
+        docs = sorted((d for t in (spec.doc_types if spec else ()) for d in by_type.get(t, [])), key=lambda d: d.created_at, reverse=True)
+        docs = docs if spec and spec.many else docs[:1]
+        it = Item(p["id"], "paper", p["title"], cover_for(covers, p["kind"]), source=p["source"], attachments=[
+            {"id": str(d.id), "filename": d.filename, "has_file": bool(d.storage_key), "expires_on": d.expiry_date.date().isoformat() if d.expiry_date else None} for d in docs])
+        if not docs:
+            it.state, it.note = NEEDS_YOU, "Upload it here, or once in your company profile to reuse it in every bid."
+        elif not all(d.storage_key for d in docs):
+            it.state, it.note = NEEDS_YOU, "We read this file earlier but did not keep a copy. Upload it once more."
+        finish(it)
+
+    # The price
+    it = Item("price-bid", "price", "Price bid (BOQ)", cover_for(covers, "financial"), READY if price["complete"] else NEEDS_YOU,
+              "Fill the same figures in the department's own BOQ file on the portal." if price["complete"] else "Enter your price in the BOQ tab.")
+    finish(it)
+
+    # Anything else the user added
+    for f in uploads.pop("", []) + [x for rest in uploads.values() for x in rest]:
+        cover = f.cover_no if any(c["no"] == f.cover_no for c in covers) else cover_for(covers, "technical")
+        items.append(Item(f"file-{f.id}", "extra", f.filename, cover, READY, "Added by you.", files=[_file_api(f)]))
+
+    order = {"fee": 0, "form": 2, "standard": 3, "paper": 4, "price": 5, "extra": 6}
+    first = {"cover_letter": -1}
+    items.sort(key=lambda x: (x.cover, x.state == AFTER_AWARD, first.get(x.id, order[x.kind]), x.ai))
+    return items, price
+
+
+def _cite(x: dict | None) -> dict | None:
+    return {k: x[k] for k in ("doc_id", "page", "quote")} if x else None
+
+
+def letterhead_of(facts: list[Any]) -> dict | None:
+    return next((f.json_payload for f in facts if (f.fact_key or "") == "company_letterhead_config" and f.json_payload), None)
+
+
+def paper_of(it: Item, i: Inputs, sources: dict, answers: dict) -> Paper:
+    """The item ready for the Word / PDF writer, on letterhead when the paper and the user's setting call for it."""
+    cfg = letterhead_of(i.facts)
+    use = it.on_letterhead is True or (it.on_letterhead == "all" and (cfg or {}).get("apply_mode") != "rfp_only")
+    ref = str(answers.get("tender_ref") or sources.get("tender_values", {}).get("tender_ref") or "")
+    return Paper(it.title, it.blocks, ref, i.company_name, cfg if use else None)
+
+

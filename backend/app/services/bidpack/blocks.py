@@ -80,14 +80,18 @@ def iter_runs(blocks: list[dict]):
             yield from b.get("runs", [])
 
 
-def blanks_in(blocks: list[dict]) -> list[dict]:
-    """The distinct blanks the user must fill, in reading order."""
+def fields_in(blocks: list[dict]) -> list[dict]:
+    """Every fact this paper prints or still needs, once each, in reading order. `blank` tells which are missing."""
     seen: dict[str, dict] = {}
     for r in iter_runs(blocks):
-        if r.get("k") == "blank" and r["key"] not in seen:
-            seen[r["key"]] = {"key": r["key"], "label": r.get("label") or "Fill this in",
-                              **({"columns": r["columns"]} if r.get("columns") else {})}
+        if r.get("key") and r.get("k") in ("blank", "fill") and r["key"] not in seen:
+            seen[r["key"]] = {"key": r["key"], "label": r.get("label") or "Fill this in", "blank": r["k"] == "blank",
+                              **{k: r[k] for k in ("ctx", "columns") if r.get(k)}}
     return list(seen.values())
+
+
+def blanks_in(blocks: list[dict]) -> list[dict]:
+    return [f for f in fields_in(blocks) if f["blank"]]
 
 
 # ── Markdown → blocks (AI-written sections arrive as markdown) ───────

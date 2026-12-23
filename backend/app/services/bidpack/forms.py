@@ -308,7 +308,6 @@ class FormSpec:
     build: Builder
     asks: str | None            # a tender sentence that asks for it; None = decided by the planner
     kind: str = "technical"     # which cover
-    topic: str = ""             # the annexure topic that replaces it
     third: str | None = None    # who fills it when not the bidder
     letterhead: bool = True
     ai: bool = False
@@ -325,7 +324,7 @@ SPECS: list[FormSpec] = [
     FormSpec("similar_works", "Statement of similar works", similar_works, r"similar\s+(?:nature|works?|completed)|completed\s+(?:\w+\s+){0,2}works?|experience\s+(?:certificate|of\s+\w+\s+works?)|कार्य\s+अनुभव"),
     FormSpec("performance_report", "Client's performance report", performance_report, r"performance\s+report|report\s+from\s+the\s+client", third="client", letterhead=False),
     FormSpec("works_in_hand", "Works in hand", works_in_hand, r"works?\s+in\s+hand|on-?\s?going\s+works?|existing\s+commitment|current\s+commitment"),
-    FormSpec("bid_capacity", "Bid capacity statement", bid_capacity, r"bid(?:ding)?\s+capacity", topic="works_in_hand_capacity"),
+    FormSpec("bid_capacity", "Bid capacity statement", bid_capacity, r"bid(?:ding)?\s+capacity"),
     FormSpec("machinery", "Plant and machinery", machinery,
              r"(?:list|details?|statement|availability|deployment|owned|possess\w*)\b[^.]{0,50}(?:machinery|plant|equipment)|(?:machinery|equipment)[^.]{0,40}\b(?:list|details|proposed|deployed|owned)"),
     FormSpec("compliance_sheet", "Statement of compliance", compliance_sheet, r"technical\s+compliance|compliance\s+(?:sheet|statement|matrix)"),
@@ -364,6 +363,9 @@ PAPERS: list[PaperSpec] = [
     PaperSpec("licence", "Contractor registration or licence", r"(?:registered|enlisted|registration|enlistment|licen[cs]e)[^.;]{0,60}(?:contractor|class|PWD|CPWD|MES|electrical)|(?:contractor|electrical)[^.;]{0,30}(?:licen[cs]e|registration)", ("contractor_license",)),
     PaperSpec("epf", "EPF and ESIC registration", r"\bEPF\b|\bESIC?\b|provident\s+fund", ("epf_esic",)),
     PaperSpec("iso", "ISO certificate", r"\bISO\s*[-:]?\s*(?:9001|14001|45001|18001|27001)", ("iso_cert",)),
+    PaperSpec("integrity_pact", "Integrity Pact, in the department's own form", r"integrity\s+(?:pact|agreement)"),
+    PaperSpec("mii", "Local content (Make in India) declaration", r"local\s+content|make\s+in\s+india"),
+    PaperSpec("land_border", "Land border declaration", r"land\s+border"),
     PaperSpec("signed_tender", "Tender document signed on every page",
               r"(?:tender|bid|NIT)\s+documents?[^.]{0,60}(?:duly\s+)?(?:signed|sealed|stamped)|(?:sign|stamp|seal)\w*[^.]{0,40}(?:each|every|all)\s+pages?"),
 ]

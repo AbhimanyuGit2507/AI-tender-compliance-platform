@@ -77,15 +77,15 @@ class Filler:
     def get(self, key: str, label: str = "", *, multiline: bool = False, ctx: str = "", mark: str = BLANK_TEXT, **style: Any) -> dict:
         """A filled run when the value is known, else a marked blank carrying its key."""
         v = self.value(key)
-        if v:
-            return run(v if multiline else re.sub(r"\s*\n\s*", ", ", v), k="fill", key=key, **style)
         text = label or (FIELDS[key].label if key in FIELDS else "Fill this in")
+        if v:
+            return run(v if multiline else re.sub(r"\s*\n\s*", ", ", v), k="fill", key=key, label=text, ctx=ctx, **style)
         return run(f"{mark} [fill: {text}]", k="blank", key=key, label=text, ctx=ctx, **style)
 
     def amount(self, key: str, known: Any, label: str, header: str = "") -> dict:
         """An amount kept in rupees and printed in the unit the column asks for."""
         v = dec(self.answers.get(key)) if self.answers.get(key) not in (None, "") else dec(known)
-        return run(money_in(v, header), k="fill", key=key) if v is not None else self.get(key, label)
+        return run(money_in(v, header), k="fill", key=key, label=label) if v is not None else self.get(key, label)
 
     def next_key(self) -> str:
         self.n += 1
@@ -270,21 +270,22 @@ class Filler:
         self.n += 1
         key = f"{self.item}.t{self.n}"
         given = self.answers.get(key)
+        label = "List: " + ", ".join(w[:30] for w in want[:4])
+        mark = {"key": key, "label": label, "columns": [w[:60] for w in want]}
         if isinstance(given, list) and given:
             while len(empty) < len(given):
                 rows.append([[] for _ in names])
                 empty.append(len(rows) - 1)
             for n, (i, vals) in enumerate(zip(empty, given), 1):
-                cells = [[run(str(v), k="fill")] if str(v or "").strip() else [] for v in list(vals)[:len(want)]]
+                cells = [[run(str(v), k="fill", **mark)] if str(v or "").strip() else [] for v in list(vals)[:len(want)]]
                 cells += [[] for _ in range(len(want) - len(cells))]
                 rows[i] = ([[run(str(n))]] if numbered else []) + cells
             return
         if isinstance(given, str) and given.strip():
-            rows[empty[0]][1 if numbered else 0] = [run(given.strip(), k="fill")]
+            rows[empty[0]][1 if numbered else 0] = [run(given.strip(), k="fill", **mark)]
             return
-        label = "List: " + ", ".join(w[:30] for w in want[:4])
         rows[empty[0]][1 if numbered else 0] = [
-            run(f"{BLANK_TEXT} [fill: {label}]", k="blank", key=key, label=label, columns=[w[:60] for w in want])]
+            run(f"{BLANK_TEXT} [fill: {label}]", k="blank", **mark)]
 
     def _cells(self, rows: list, header: list[str], cols: int) -> None:
         for i, row in enumerate(rows):
