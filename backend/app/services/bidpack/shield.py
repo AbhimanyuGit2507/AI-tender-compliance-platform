@@ -152,6 +152,9 @@ def _leaks(i: pk.Inputs, live: list[pk.Item], covers: dict, price: dict) -> list
         if found:
             out.append(Check(f"price_leak.{x.id}", BLOCKER, "Your price is visible in the technical part", f"\"{found[0].snippet}\" {found[0].why}", x.title,
                              "Take the amount out. A price seen before the financial cover is opened gets the bid rejected.", item_ids=[x.id]))
+    unread = [f["filename"] for x in live if x.cover in early for f in x.files if not texts.get(f["id"], "").strip()]
+    if unread:
+        out.append(Check("price_unread", WARNING, "Look through these scans yourself", _list(unread), "Technical part", "We cannot read scanned pages here. Make sure none of them shows your price."))
     return out or [Check("price_leak", OK, "No price in the technical part")]
 
 

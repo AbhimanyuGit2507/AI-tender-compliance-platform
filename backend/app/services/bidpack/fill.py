@@ -291,10 +291,12 @@ class Filler:
         for i, row in enumerate(rows):
             texts = [runs_text(c) for c in row]
             for c in range(cols):
+                if any(r.get("k") for r in row[c]):
+                    continue  # already filled or marked
                 if texts[c].strip() and not _EMPTY_CELL.match(texts[c]):
                     row[c] = self.paragraph(row[c], cell=True)
                     continue
-                if any(r.get("k") for r in row[c]) or (header and i == 0) or c == 0:
+                if (header and i == 0) or c == 0:
                     continue
                 left = next((texts[j] for j in range(c - 1, -1, -1)
                              if not _EMPTY_CELL.match(texts[j]) and not _SERIAL.match(texts[j])), "")

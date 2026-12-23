@@ -1,42 +1,75 @@
 """
-BidKaro — Document Compilation & Two-Layer Final Audit Router
-POST /api/generation/{tender_id}/compile          — Compile sections or complete bid package
-GET  /api/generation/{tender_id}/documents        — List generated documents
-POST /api/generation/{tender_id}/audit            — Run Two-Layer Pre-Submission Audit
-GET  /api/generation/{tender_id}/download/{doc_id}— Download compiled .docx document
+BidBharo — Bid file: make the pack, show it, fill it, check it, download it.
+
+POST   /api/generation/{tender_id}/compile              Make or update the bid file (stage "bid_file", charged once per tender)
+GET    /api/generation/{tender_id}/pack                 The pack: papers per cover, their state, blanks, checks
+PUT    /api/generation/{tender_id}/pack                 Save answers, choices, "done" and "not needed" marks
+GET    /api/generation/{tender_id}/pack/items/{id}/file One paper as Word or PDF
+GET    /api/generation/{tender_id}/pack/download        Everything as ZIP, one cover as PDF, or the drafts as Word
+POST   /api/generation/{tender_id}/pack/files           Upload a final (signed) file
+DELETE /api/generation/{tender_id}/pack/files/{file_id}
+POST   /api/generation/{tender_id}/audit                Final check before submission
+GET    /api/generation/{tender_id}/documents            Earlier versions
+GET    /api/generation/{tender_id}/download/{doc_id}    An earlier version in Word
+
 Everything except /compile requires the "bid_file" stage to be paid (402 stage_locked).
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import io
+import re
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
-from app.models import (
-    CompanyFact,
-    CorrigendumChange,
-    GeneratedDocument,
-    Tenant,
-    Tender,
-    TenderRequirement,
-)
-from app.schemas.schemas import DocumentGenerateRequest, GeneratedDocumentRead
+from app.models import BidPack, BidPackFile, CompanyFact, CorrigendumChange, GeneratedDocument, Tenant, Tender, TenderRequirement
+from app.schemas.schemas import DocumentGenerateRequest
 from app.services import credits as credits_svc
 from app.services.bid_compiler import BidCompilerService
-from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
+from app.services.bidpack import pack as bidpack
+from app.services.bidpack import service, shield
+from app.services.bidpack.files import safe_name, split_name
+from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError, get_llm_router
 from app.services.storage import get_storage_backend, make_storage_key
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/generation", tags=["generation"])
+
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+MAX_UPLOAD = 25 * 1024 * 1024
+MAX_FILES = 60
+UPLOAD_TYPES = {"pdf", "jpg", "jpeg", "png", "xls", "xlsx", "xlsm", "doc", "docx", "zip", "rar", "dwg", "dwf"}
+# Request names of single papers -> the paper in the pack
+_ONE_PAPER = {"cover_letter": "cover_letter", "non_blacklisting": "non_blacklisting", "bid_validity": "no_deviation", "experience_table": "similar_works",
+              "tech_methodology": "methodology", "methodology": "methodology", "qc_plan": "quality_safety", "hse_plan": "quality_safety"}
+
+
+async def _tender(db: AsyncSession, tender_id: uuid.UUID, user: CurrentUser) -> Tender:
+    tender = (await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))).scalar_one_or_none()
+    if not tender:
+        raise HTTPException(status_code=404, detail="Tender not found")
+    return tender
+
+
+async def _view(db: AsyncSession, tender_id: uuid.UUID, user: CurrentUser) -> service.View:
+    """The paid, compiled pack. 402 before payment, 409 before it is made."""
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "bid_file")
+    tender = await _tender(db, tender_id, user)
+    row = await service.get_pack(db, user.tenant_id, tender_id)
+    if row is None or not row.sources_jsonb:
+        raise HTTPException(status_code=409, detail={"code": "pack_not_made", "message": "Make the bid file first."})
+    return service.View(await service.load_inputs(db, user.tenant_id, tender), row)
 
 
 @router.post("/{tender_id}/compile")
@@ -47,22 +80,15 @@ async def compile_bid_documents(
     user: CurrentUser = Depends(get_current_user),
 ):
     """
-    Compile a specific bid section or complete bid package:
-    - Cover Letter, Non-Blacklisting, Bid Validity (deterministic)
-    - Technical Methodology, QC Plan, HSE Plan (AI with action placeholders)
+    Make the bid file from the tender and the company's confirmed facts. Once paid, making it again is free and keeps
+    the user's answers and uploads. `doc_type` "all" is the whole pack; a single paper's name returns only that paper.
     """
-    tender_res = await db.execute(
-        select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
-    )
-    tender = tender_res.scalar_one_or_none()
-    if not tender:
-        raise HTTPException(status_code=404, detail="Tender not found")
-
+    tender = await _tender(db, tender_id, user)
     # Server-side metering: the "bid_file" stage is charged once per tender (402 when short).
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "bid_file", tender_id)
     await db.commit()
     try:
-        return await _compile(tender_id, tender, body, db, user)
+        return await _compile(tender, body, db, user)
     except BaseException as exc:
         if not charge.idempotent:
             await db.rollback()
@@ -73,196 +99,275 @@ async def compile_bid_documents(
         raise
 
 
-async def _compile(tender_id: uuid.UUID, tender: Tender, body: DocumentGenerateRequest, db: AsyncSession, user: CurrentUser):
-    tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
-    tenant = tenant_res.scalar_one_or_none()
-    company_name = tenant.name if tenant else "M/s Bidder Organization"
-
-    # Fetch company facts
-    facts_res = await db.execute(
-        select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id)
-    )
-    facts = facts_res.scalars().all()
-
-    # Fetch corrigenda
-    corr_res = await db.execute(
-        select(CorrigendumChange).where(
-            CorrigendumChange.tender_id == tender_id,
-            CorrigendumChange.tenant_id == user.tenant_id,
-        )
-    )
-    corrigenda = corr_res.scalars().all()
-    corrigenda_notes = [f"{c.field_name}: {c.updated_text}" for c in corrigenda if c.updated_text]
-
-    compiler = BidCompilerService(user.tenant_id, tender)
-    sections: dict[str, str] = {}
-
+async def _compile(tender: Tender, body: DocumentGenerateRequest, db: AsyncSession, user: CurrentUser) -> dict:
     doc_type = body.doc_type.lower()
-    custom_fields = body.custom_fields or {}
-
-    signatory = custom_fields.get("authorized_signatory") or custom_fields.get("signatory_name") or ""
-    address = custom_fields.get("address") or custom_fields.get("company_address") or ""
-    designation = custom_fields.get("designation") or ""
-    letterhead_config: dict[str, Any] | None = None
-
-    for f in facts:
-        k = (f.fact_key or "").lower()
-        if k == "company_letterhead_config" and f.json_payload:
-            letterhead_config = f.json_payload
-        elif k == "signatory_name" and not signatory and f.raw_value:
-            signatory = f.raw_value
-        elif k == "signatory_designation" and not designation and f.raw_value:
-            designation = f.raw_value
-        elif k == "location" and not address and f.raw_value:
-            address = f.raw_value
-
-    if designation and "designation" not in custom_fields:
-        custom_fields["designation"] = designation
-    if signatory and "authorized_signatory" not in custom_fields:
-        custom_fields["authorized_signatory"] = signatory
-    if address and "address" not in custom_fields:
-        custom_fields["address"] = address
-
-    if doc_type in ("cover_letter", "all"):
-        sections["cover_letter"] = compiler.generate_cover_letter(
-            company_name=company_name,
-            authorized_signatory=signatory,
-            address=address,
-        )
-
-    if doc_type in ("non_blacklisting", "all"):
-        sections["non_blacklisting"] = compiler.generate_non_blacklisting_undertaking(
-            company_name=company_name,
-            authorized_signatory=signatory,
-        )
-
-    if doc_type in ("bid_validity", "all"):
-        sections["bid_validity"] = compiler.generate_bid_validity_declaration(company_name)
-
-    if doc_type in ("experience_table", "all"):
-        projects = [
-            f.json_payload for f in facts
-            if f.fact_category in ("experience", "project") and f.json_payload
-        ]
-        sections["experience_table"] = compiler.generate_experience_table(company_name, projects)
-
-    if doc_type in ("tech_methodology", "methodology", "all"):
-        verified_equip = [
-            f.raw_value for f in facts if "equipment" in f.fact_category.lower() or "plant" in f.fact_key.lower()
-        ]
-        sections["tech_methodology"] = await compiler.generate_technical_methodology(
-            company_name=company_name,
-            corrigenda_notes=corrigenda_notes,
-            verified_equipment=verified_equip,
-        )
-
-    if doc_type in ("qc_plan", "hse_plan", "all"):
-        sections["qc_and_hse_plan"] = await compiler.generate_qc_and_hse_plan(company_name, [])
-
-    # Post-process sections to replace remaining [[ACTION REQUIRED: ...]] placeholders
-    if custom_fields:
-        import re
-        resolved_sections = {}
-        for sec_name, sec_text in sections.items():
-            text = sec_text
-            if "designation" in custom_fields:
-                text = re.sub(r"\[\[ACTION REQUIRED:\s*Enter Signatory Designation\s*\]\]", custom_fields["designation"], text, flags=re.I)
-            if "place" in custom_fields:
-                text = re.sub(r"\[\[ACTION REQUIRED:\s*Place\s*\]\]", custom_fields["place"], text, flags=re.I)
-            if "age" in custom_fields:
-                text = re.sub(r"\[\[ACTION REQUIRED:\s*Enter Age\s*\]\]", str(custom_fields["age"]), text, flags=re.I)
-            if "residential_address" in custom_fields:
-                text = re.sub(r"\[\[ACTION REQUIRED:\s*Enter Residential Address\s*\]\]", custom_fields["residential_address"], text, flags=re.I)
-            if "authorized_signatory" in custom_fields:
-                text = re.sub(r"\[\[ACTION REQUIRED:\s*Enter (?:Authorized Signatory Name|Deponent Name)\s*\]\]", custom_fields["authorized_signatory"], text, flags=re.I)
-            if "address" in custom_fields:
-                text = re.sub(r"\[\[ACTION REQUIRED:\s*Enter Registered Company Address\s*\]\]", custom_fields["address"], text, flags=re.I)
-            for k, v in custom_fields.items():
-                if v:
-                    text = re.sub(rf"\[\[ACTION REQUIRED:\s*(?:Enter\s*)?{re.escape(k)}.*?\]\]", str(v), text, flags=re.I)
-            resolved_sections[sec_name] = text
-        sections = resolved_sections
-
-    # Run Two-Layer Pre-Submission Audit
-    reqs_res = await db.execute(
-        select(TenderRequirement).where(TenderRequirement.tender_id == tender_id)
-    )
-    reqs = reqs_res.scalars().all()
-    audit_findings = await compiler.run_two_layer_audit(
-        sections=sections,
-        requirements=reqs,
-        company_facts=facts,
-        corrigenda_count=len(corrigenda),
-    )
-    audit_findings_dicts = [f.to_dict() for f in audit_findings]
-
-    # Compile to DOCX binary with Company Letterhead (Top Header & Bottom Footer)
-    docx_bytes = compiler.compile_to_docx(
-        sections,
-        company_name,
-        letterhead_config=letterhead_config,
-        doc_type=doc_type,
-    )
-
-    # Store DOCX
-    storage = get_storage_backend()
-    storage_key = make_storage_key(user.tenant_id, tender.id, f"bid_package_{doc_type}_{int(datetime.now().timestamp())}.docx")
-    await storage.put(storage_key, docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-
-    # Save to generated_documents table
-    gen_doc = GeneratedDocument(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        tender_id=tender.id,
-        doc_type=doc_type,
-        version_num=1,
-        sections_jsonb=sections,
-        docx_storage_key=storage_key,
-        audit_findings_jsonb=audit_findings_dicts,
-        status="completed",
-    )
-    db.add(gen_doc)
-    await db.commit()
-    await db.refresh(gen_doc)
-
+    only = _ONE_PAPER.get(doc_type)
+    if only is None and doc_type != "all":
+        raise HTTPException(status_code=422, detail="Unknown document type.")
+    inputs = await service.load_inputs(db, user.tenant_id, tender)
+    row = await service.get_pack(db, user.tenant_id, tender.id, create=True)
     try:
+        errors = await service.make(db, inputs, row, get_llm_router(), dict(body.custom_fields or {}), only)
+    except bidpack.BadAnswer as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if only in ("methodology", "quality_safety") and errors and only not in row.sources_jsonb["narratives"]:
+        raise errors[0]  # the one paper asked for could not be written: nothing is charged
+    if only is None and not row.sources_jsonb["readable"] and any(d.doc_category not in bidpack.SKIP_CATEGORIES for d in inputs.documents):
+        raise HTTPException(status_code=422, detail={"code": "tender_unreadable", "message": "We could not read any text in this tender's files, so the bid file was not made. No credits were charged. "
+                                                                                              "Upload a clearer copy and try again."})
+    view = service.View(inputs, row)
+    texts = view.texts()
+    if only:
+        texts = {doc_type: texts[only]}
+        checks = [c for c in view.checks if only in c.item_ids]
+    else:
+        checks = view.checks
+    findings = shield.legacy_findings(checks)
+
+    version = ((await db.execute(select(func.max(GeneratedDocument.version_num)).where(
+        GeneratedDocument.tender_id == tender.id, GeneratedDocument.tenant_id == user.tenant_id))).scalar() or 0) + 1
+    content = await view.docx(only=only)
+    storage_key = make_storage_key(user.tenant_id, tender.id, f"bid_package_{doc_type}_v{version}.docx")
+    await get_storage_backend().put(storage_key, content, DOCX)
+    doc = GeneratedDocument(id=uuid.uuid4(), tenant_id=user.tenant_id, tender_id=tender.id, doc_type=doc_type, version_num=version, sections_jsonb=texts,
+                            docx_storage_key=storage_key, audit_findings_jsonb=findings, status="completed")
+    db.add(doc)
+    await db.commit()
+    if version == 1:
+        await _notify_ready(db, user, tender, doc.id)
+    return {
+        "id": str(doc.id), "document_id": str(doc.id), "tender_id": str(tender.id), "doc_type": doc_type, "version": version, "sections": list(texts), "storage_key": storage_key,
+        "audit_findings": findings, "status": "completed", "message": f"Bid file made with {len(texts)} paper{'s' if len(texts) != 1 else ''}.",
+        "drafts_failed": len(errors),
+    }
+
+
+async def _notify_ready(db: AsyncSession, user: CurrentUser, tender: Tender, doc_id: uuid.UUID) -> None:
+    """Email and WhatsApp once, when the first version is made. A failure here never fails the bid file."""
+    try:
+        from app.core.config import get_settings
         from app.models import User
         from app.services.email_service import get_email_service
         from app.services.whatsapp_service import notify_user_whatsapp
-        from app.core.config import get_settings
 
         u = await db.get(User, user.user_id)
         tenant = await db.get(Tenant, user.tenant_id)
         if u and u.email and not u.is_anonymous:
-            await get_email_service().send_bid_package_ready_alert(
-                u.email,
-                tenant.name if tenant else "your company",
-                tender.title,
-                tender.id,
-                tenant_id=user.tenant_id,
-            )
+            await get_email_service().send_bid_package_ready_alert(u.email, tenant.name if tenant else "your company", tender.title, tender.id, tenant_id=user.tenant_id)
             base = get_settings().public_app_url.rstrip("/")
-            await notify_user_whatsapp(
-                u,
-                "bid_package_ready",
-                [tender.title[:80], f"{base}/tenders/{tender.id}/overview"],
-                related_id=f"bid_package:{gen_doc.id}",
-            )
+            await notify_user_whatsapp(u, "bid_package_ready", [tender.title[:80], f"{base}/tenders/{tender.id}/overview"], related_id=f"bid_package:{doc_id}")
     except Exception as exc:
         logger.warning("bid_package_notify_failed", tender_id=str(tender.id), error=str(exc)[:200])
 
-    return {
-        "id": str(gen_doc.id),
-        "document_id": str(gen_doc.id),
-        "tender_id": str(tender_id),
-        "doc_type": doc_type,
-        "sections": list(sections.keys()),
-        "storage_key": storage_key,
-        "audit_findings": audit_findings_dicts,
-        "status": "completed",
-        "message": f"Successfully compiled '{doc_type}' with {len(sections)} section(s).",
-    }
 
+# ── The pack ─────────────────────────────────────────────────────────
+
+@router.get("/{tender_id}/pack")
+async def get_bid_pack(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """The pack with the user's answers applied and every check run. {"compiled": false} before it is made."""
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "bid_file")
+    tender = await _tender(db, tender_id, user)
+    row = await service.get_pack(db, user.tenant_id, tender_id)
+    if row is None or not row.sources_jsonb:
+        return {"compiled": False}
+    return service.View(await service.load_inputs(db, user.tenant_id, tender), row).to_api()
+
+
+class PackUpdate(BaseModel):
+    answers: dict[str, str | list[list[str]] | None] = Field(default_factory=dict)  # blank key -> text or table rows; null clears
+    signed_off: dict[str, bool] = Field(default_factory=dict)                        # paper id -> signed and done
+    left_out: dict[str, str | None] = Field(default_factory=dict)                    # paper id -> reason; null brings it back
+    jv: bool | None = None
+    mse_claim: bool | None = None
+
+
+@router.put("/{tender_id}/pack")
+async def update_bid_pack(tender_id: uuid.UUID, body: PackUpdate, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    view = await _view(db, tender_id, user)
+    # Lock the row: two quick saves must not lose each other's answers.
+    row = (await db.execute(select(BidPack).where(BidPack.id == view.row.id).with_for_update().execution_options(populate_existing=True))).scalar_one()
+    known = {f["key"] for it in view.items for f in it.fields}
+    answers, options = dict(row.answers_jsonb or {}), dict(row.options_jsonb or {})
+    for key, value in body.answers.items():
+        if key not in known and key not in bidpack.FIELDS:
+            raise HTTPException(status_code=422, detail="That blank is no longer in the bid file. Refresh the page.")
+        try:
+            clean = bidpack.clean_answer(key, value)
+        except bidpack.BadAnswer as exc:
+            raise HTTPException(status_code=422, detail={"code": "bad_answer", "key": key, "message": str(exc)}) from exc
+        if clean is None:
+            answers.pop(key, None)
+        else:
+            answers[key] = clean
+    signed, left = dict(options.get("signed_off") or {}), dict(options.get("left_out") or {})
+    for item_id, done in body.signed_off.items():
+        it = view.item(item_id)
+        if it is None:
+            raise HTTPException(status_code=404, detail="Paper not found")
+        if done and it.blanks:
+            raise HTTPException(status_code=422, detail="Fill the blanks in this paper first.")
+        signed.pop(item_id, None)
+        if done:
+            signed[item_id] = {"at": datetime.utcnow().isoformat(), "by": str(user.user_id), "digest": bidpack.content_digest(it)}
+    for item_id, reason in body.left_out.items():
+        if view.item(item_id) is None:
+            raise HTTPException(status_code=404, detail="Paper not found")
+        left.pop(item_id, None)
+        if reason is not None:
+            left[item_id] = reason.strip()[:200]
+    options |= {"signed_off": signed, "left_out": left}
+    options |= {k: v for k in ("jv", "mse_claim") if (v := getattr(body, k)) is not None}
+    row.answers_jsonb, row.options_jsonb = answers, options
+    if body.answers:
+        await _remember(db, user.tenant_id, bidpack.reusable({k: answers.get(k) for k in body.answers}))
+    await db.commit()
+    return service.View(view.i, row).to_api()
+
+
+async def _remember(db: AsyncSession, tenant_id: uuid.UUID, changed: dict[str, Any]) -> None:
+    """Answers about the company are offered in the next bid too."""
+    if not changed:
+        return
+    fact = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant_id, CompanyFact.fact_key == bidpack.ANSWERS_FACT).with_for_update())).scalars().first()
+    saved = {k: v for k, v in {**((fact.json_payload if fact else None) or {}), **changed}.items() if v}
+    if fact:
+        fact.json_payload = saved
+    elif saved:
+        db.add(CompanyFact(id=uuid.uuid4(), tenant_id=tenant_id, fact_category="preferences", fact_key=bidpack.ANSWERS_FACT, json_payload=saved, source_type="manual", verification_status="verified"))
+
+
+def _attachment(content: bytes, media_type: str, filename: str, inline: bool = False) -> Response:
+    return Response(content, media_type=media_type, headers={"Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{filename}"', "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/{tender_id}/pack/items/{item_id}/file")
+async def download_pack_item(tender_id: uuid.UUID, item_id: str, format: Literal["pdf", "docx"] = "pdf", db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    view = await _view(db, tender_id, user)
+    it = view.item(item_id)
+    content = await view.item_file(it, format) if it else None
+    if content is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    return _attachment(content, "application/pdf" if format == "pdf" else DOCX, f"{safe_name(it.title)}.{format}", inline=format == "pdf")
+
+
+@router.get("/{tender_id}/pack/download")
+async def download_pack(tender_id: uuid.UUID, format: Literal["zip", "pdf", "docx"] = "zip", cover: int | None = Query(None, ge=1, le=9),
+                        db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    view = await _view(db, tender_id, user)
+    if cover is not None and all(c["no"] != cover for c in view.covers):
+        raise HTTPException(status_code=404, detail="Cover not found")
+    name = f"Bid_file_{safe_name(view.i.tender.reference_no or view.i.tender.title, 30)}"
+    if format == "pdf":
+        if cover is None:
+            raise HTTPException(status_code=422, detail="Choose a cover.")
+        folder = next(c["folder"] for c in view.covers if c["no"] == cover)
+        return _attachment(await view.pdf(cover), "application/pdf", f"{name}_{folder}.pdf")
+    if format == "docx":
+        return _attachment(await view.docx(cover), DOCX, f"{name}{f'_cover_{cover}' if cover else ''}.docx")
+    return _attachment(await view.zip(), "application/zip", f"{name}.zip")
+
+
+@router.post("/{tender_id}/pack/files", status_code=201)
+async def upload_pack_file(tender_id: uuid.UUID, file: UploadFile = File(...), item_id: str | None = Form(None), cover: int | None = Form(None),
+                           db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """A signed or final file: for one paper of the pack, or an extra one for a cover."""
+    view = await _view(db, tender_id, user)
+    it = view.item(item_id) if item_id else None
+    if item_id and it is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if len(view.i.files) >= MAX_FILES:
+        raise HTTPException(status_code=422, detail=f"A bid file can hold {MAX_FILES} uploads. Delete one first.")
+    content = await file.read(MAX_UPLOAD + 1)
+    if len(content) > MAX_UPLOAD:
+        raise HTTPException(status_code=413, detail="The file is larger than 25 MB.")
+    if not content:
+        raise HTTPException(status_code=422, detail="The file is empty.")
+    filename = re.sub(r"[\x00-\x1f/\\\"]", "_", file.filename or "file")[-200:]
+    if split_name(filename)[1] not in UPLOAD_TYPES:
+        raise HTTPException(status_code=422, detail="Upload a PDF, image, Word, Excel, ZIP, RAR or drawing file.")
+    pages, text = await asyncio.to_thread(service.read_upload, filename, content)
+    key = make_storage_key(user.tenant_id, tender_id, filename)
+    await get_storage_backend().put(key, content, file.content_type or "application/octet-stream")
+    db.add(BidPackFile(id=uuid.uuid4(), tenant_id=user.tenant_id, tender_id=tender_id, item_id=it.id if it else None, cover_no=it.cover if it else cover, filename=filename,
+                       mime_type=(file.content_type or "")[:128] or None, size_bytes=len(content), page_count=pages, storage_key=key, text_content=text or None))
+    await db.commit()
+    return service.View(await service.load_inputs(db, user.tenant_id, view.i.tender), view.row).to_api()
+
+
+@router.delete("/{tender_id}/pack/files/{file_id}")
+async def delete_pack_file(tender_id: uuid.UUID, file_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    view = await _view(db, tender_id, user)
+    row = next((f for f in view.i.files if f.id == file_id), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    key = row.storage_key
+    await db.delete(row)
+    await db.commit()
+    try:
+        await get_storage_backend().delete(key)
+    except Exception as exc:
+        logger.warning("bid_pack_file_delete_failed", file_id=str(file_id), error=str(exc)[:200])
+    return service.View(await service.load_inputs(db, user.tenant_id, view.i.tender), view.row).to_api()
+
+
+# ── Final check ──────────────────────────────────────────────────────
+
+async def _suggestions(view: service.View, user: CurrentUser, db: AsyncSession) -> list[shield.Check]:
+    """The written sections compared with the tender's verified requirements by AI, once per version of the text."""
+    drafts = view.sources.get("narratives") or {}
+    reqs = [r for r in view.i.requirements if r.category in ("technical", "experience", "other") and r.citation_status in ("verified", "relocated")]
+    if not drafts or not reqs:
+        return []
+    digest = hashlib.sha256(repr((sorted(drafts.items()), sorted(str(r.id) for r in reqs))).encode()).hexdigest()[:16]
+    kept = view.sources.get("suggestions") or {}
+    if kept.get("digest") != digest:
+        found = await BidCompilerService(user.tenant_id, view.i.tender).semantic_review(drafts.get("methodology", ""), drafts.get("quality_safety", ""), reqs, cited_only=True)
+        failed = any(f.requirement is None for f in found)
+        checks = [shield.Check(f"suggestion.{n}", shield.WARNING, "Suggestion for your written sections" if f.requirement else "Written sections not compared by AI",
+                               re.sub(r"^Semantic Audit Warning: ", "", f.issue), "Written sections", f.resolution,
+                               {"doc_id": str(f.requirement.source_doc_id) if f.requirement.source_doc_id else None, "page": f.requirement.page_number, "quote": f.requirement.exact_snippet}
+                               if f.requirement is not None and f.requirement.page_number else None).to_dict() for n, f in enumerate(found, 1)]
+        if failed:
+            return [shield.Check(**c) for c in checks]
+        kept = {"digest": digest, "checks": checks}
+        view.row.sources_jsonb = {**view.sources, "suggestions": kept}
+        await db.commit()
+    return [shield.Check(**c) for c in kept["checks"]]
+
+
+@router.post("/{tender_id}/audit")
+async def run_pre_submission_audit(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """
+    Final check before submission, included in the "bid_file" stage. Every mechanical reason for rejection by rule,
+    plus AI suggestions on the written sections. A bid file from before the pack existed gets the text check.
+    """
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "bid_file")
+    tender = await _tender(db, tender_id, user)
+    latest = (await db.execute(select(GeneratedDocument).where(GeneratedDocument.tender_id == tender_id, GeneratedDocument.tenant_id == user.tenant_id)
+                               .order_by(GeneratedDocument.created_at.desc()).limit(1))).scalar_one_or_none()
+    row = await service.get_pack(db, user.tenant_id, tender_id)
+    checks: list[shield.Check] = []
+    if row is not None and row.sources_jsonb:
+        view = service.View(await service.load_inputs(db, user.tenant_id, tender), row)
+        checks = view.checks + await _suggestions(view, user, db)
+        findings = shield.legacy_findings(checks)
+    else:
+        requirements = (await db.execute(select(TenderRequirement).where(TenderRequirement.tender_id == tender_id, TenderRequirement.tenant_id == user.tenant_id,
+                                                                         TenderRequirement.is_superseded.is_(False)))).scalars().all()
+        facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id))).scalars().all()
+        changes = (await db.execute(select(func.count(CorrigendumChange.id)).where(CorrigendumChange.tender_id == tender_id, CorrigendumChange.tenant_id == user.tenant_id))).scalar() or 0
+        found = await BidCompilerService(user.tenant_id, tender).run_two_layer_audit(
+            sections=(latest.sections_jsonb if latest else None) or {}, requirements=list(requirements), company_facts=list(facts), corrigenda_count=changes)
+        findings = [f.to_dict() for f in found]
+    if latest:
+        latest.audit_findings_jsonb = findings
+        await db.commit()
+    critical = sum(f["severity"] == "critical" for f in findings)
+    return {"tender_id": str(tender_id), "total_findings": len(findings), "critical_blockers": critical, "warnings": sum(f["severity"] == "warning" for f in findings),
+            "is_submission_ready": critical == 0, "findings": findings, "checks": [c.to_dict() for c in checks]}
+
+
+# ── Earlier versions ─────────────────────────────────────────────────
 
 @router.get("/{tender_id}/documents")
 async def list_generated_documents(
@@ -293,91 +398,6 @@ async def list_generated_documents(
         }
         for d in docs
     ]
-
-
-@router.post("/{tender_id}/audit")
-async def run_pre_submission_audit(
-    tender_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
-    """
-    Two-Layer Pre-Submission Audit:
-    - Layer A: Programmatic check for mandatory documents, unresolved [[ACTION REQUIRED]] tags,
-               certificate expiries against closing date, and unacknowledged corrigenda.
-    - Layer B: Semantic LLM audit checking consistency against tender specifications.
-    Included in the "bid_file" stage: free once it is paid, 402 stage_locked before.
-    """
-    await credits_svc.require_stage(db, user.tenant_id, tender_id, "bid_file")
-    tender_res = await db.execute(
-        select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
-    )
-    tender = tender_res.scalar_one_or_none()
-    if not tender:
-        raise HTTPException(status_code=404, detail="Tender not found")
-
-    # Fetch latest generated document
-    gen_res = await db.execute(
-        select(GeneratedDocument)
-        .where(
-            GeneratedDocument.tender_id == tender_id,
-            GeneratedDocument.tenant_id == user.tenant_id,
-        )
-        .order_by(GeneratedDocument.created_at.desc())
-        .limit(1)
-    )
-    latest_doc = gen_res.scalar_one_or_none()
-    sections = latest_doc.sections_jsonb if latest_doc and latest_doc.sections_jsonb else {}
-
-    # Fetch requirements
-    req_res = await db.execute(
-        select(TenderRequirement).where(
-            TenderRequirement.tender_id == tender_id,
-            TenderRequirement.tenant_id == user.tenant_id,
-            TenderRequirement.is_superseded == False,  # noqa
-        )
-    )
-    requirements = req_res.scalars().all()
-
-    # Fetch company facts
-    facts_res = await db.execute(
-        select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id)
-    )
-    facts = facts_res.scalars().all()
-
-    # Fetch corrigenda count
-    corr_res = await db.execute(
-        select(CorrigendumChange).where(
-            CorrigendumChange.tender_id == tender_id,
-            CorrigendumChange.tenant_id == user.tenant_id,
-        )
-    )
-    corrigenda_count = len(corr_res.scalars().all())
-
-    compiler = BidCompilerService(user.tenant_id, tender)
-    findings = await compiler.run_two_layer_audit(
-        sections=sections,
-        requirements=requirements,
-        company_facts=facts,
-        corrigenda_count=corrigenda_count,
-    )
-
-    finding_dicts = [f.to_dict() for f in findings]
-    critical_count = sum(1 for f in findings if f.severity == "critical")
-    warning_count = sum(1 for f in findings if f.severity == "warning")
-
-    if latest_doc:
-        latest_doc.audit_findings_jsonb = finding_dicts
-        await db.commit()
-
-    return {
-        "tender_id": str(tender_id),
-        "total_findings": len(finding_dicts),
-        "critical_blockers": critical_count,
-        "warnings": warning_count,
-        "is_submission_ready": critical_count == 0,
-        "findings": finding_dicts,
-    }
 
 
 @router.get("/{tender_id}/download/{doc_id}")

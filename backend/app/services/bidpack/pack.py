@@ -33,6 +33,10 @@ SKIP_CATEGORIES = {"boq", "prebid", "company"}
 ANSWERS_FACT = "bid_pack_answers"
 _MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.value|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
 _REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
+class BadAnswer(ValueError):
+    """An answer we cannot store; the message is for the user."""
+
+
 WHO = {"ca": "your CA", "notary": "a notary", "bank": "your bank", "client": "your client", "oem": "the manufacturer"}
 
 
@@ -87,6 +91,10 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def content_digest(it: Item) -> str:
+    return _digest(blocks_text(it.blocks))
+
+
 def basis(i: Inputs) -> dict[str, str]:
     s = i.tender.summary_jsonb or {}
     return {
@@ -120,7 +128,7 @@ def _supported(corpus: tr.Corpus, name: str) -> tr.Sentence | None:
     return None
 
 
-def build_sources(i: Inputs, docs: list[ax.DocPages], saved_answers: dict | None = None) -> dict:
+def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     """Everything the pack needs from the tender, as JSON. No AI."""
     tender, s = i.tender, i.tender.summary_jsonb or {}
     corpus = tr.Corpus(docs)
@@ -173,7 +181,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages], saved_answers: dict | None
         "requirements": [{"text": (r.exact_snippet or r.title)[:400], "ref": r.clause_ref or (f"Page {r.page_number}" if r.page_number else "")}
                          for r in i.requirements if (r.category or "") == "technical" and r.is_mandatory and not r.is_superseded
                          and getattr(r, "citation_status", None) in ("verified", "relocated")][:60],
-        "basis": basis(i), "readable": bool(corpus.items), "narratives": {}, "narrative_errors": [],
+        "basis": basis(i), "readable": bool(corpus.items), "narratives": {},
     }
 
 
@@ -184,7 +192,7 @@ def price_rules(sources: dict | None) -> dict:
 # ── The user's answers ───────────────────────────────────────────────
 
 def clean_answer(key: str, value: Any) -> Any:
-    """A storable answer. None or '' removes it. Raises ValueError with a plain message."""
+    """A storable answer. None or '' removes it. Raises BadAnswer with a plain message."""
     if value is None or value == "" or value == []:
         return None
     if isinstance(value, list):
@@ -194,7 +202,7 @@ def clean_answer(key: str, value: Any) -> Any:
     if _MONEY_KEY.match(key):
         d = dec(re.sub(r"(?i)^(?:rs\.?|₹|inr)\s*|/-$", "", text))
         if d is None or d < 0:
-            raise ValueError("Enter the amount in rupees, digits only. For example 45000000.")
+            raise BadAnswer("Enter the amount in rupees, digits only. For example 45000000.")
         return str(d) if key != "emd_amount" else group(d)
     return text or None
 
@@ -262,7 +270,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     def finish(it: Item, third: str | None = None) -> None:
         """Decide the state from what is still missing. The order matters: blanks first, then other people's part."""
         it.files = [_file_api(f) for f in uploads.pop(it.id, [])]
-        it.signed_off = it.id in signed
+        # Marked done, and still the same words the user signed.
+        it.signed_off = it.id in signed and signed[it.id].get("digest") == content_digest(it)
         if it.blocks:
             it.fields = [{**f, "long": FIELDS[f["key"]].long if f["key"] in FIELDS else False, "money": bool(_MONEY_KEY.match(f["key"])),
                           "value": answers.get(f["key"], values.get(f["key"], ""))} for f in fields_in(it.blocks)]

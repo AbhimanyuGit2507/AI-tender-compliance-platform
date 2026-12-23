@@ -180,7 +180,7 @@ _CUES: list[tuple[str, str]] = [
     # by hand, at signing
     ("@hand", r"(?:signature|signed|\bsign\b|seal|stamp|witness(?:es)?|thumb|initials|हस्ताक्षर|मुहर|साक्षी)[^.]{0,40}$"),
     ("@third", r"(?:udin|membership|\bfrn\b|firm\s+reg(?:istratio)?n|chartered\s+accountant|notary|oath)[^.]{0,30}$"),
-    ("tender_date", r"(?:nit|tender|bid|rfp|notice|निविदा)[^.]{0,60}(?:dated?|dt\.?|दिनांक)$"),
+    ("tender_date", r"(?:nit|tender|bid|rfp|notice|निविदा)(?:no\.|[^.]){0,60}(?:dated?|dt\.?|दिनांक)$"),
     ("@hand", r"(?:\bdated?|\bdt|दिनांक|\bday\s+of|this|on\s+this\s+the)$"),
     # people
     ("signatory_father", r"(?:\b[sdw]\s*/\s*o\b|son\s+of|daughter\s+of|wife\s+of|father'?s?(?:\s*/\s*husband'?s?)?\s+name)[^.]{0,20}$"),
@@ -198,8 +198,8 @@ _CUES: list[tuple[str, str]] = [
     ("udyam_no", rf"(?:udyam|msme|\bmse\b)(?:\s+(?:regn?|registration|certificate))?\.?{_NO}$"),
     ("bank_ifsc", r"\bIFSC?\b[^.]{0,12}$"),
     ("bank_account", rf"(?:account|a\s*/\s*c){_NO}$"),
-    ("epf_no", rf"\b(?:epf|pf|provident\s+fund)\b[^.]{{0,24}}$"),
-    ("esic_no", rf"\besic?\b[^.]{{0,24}}$"),
+    ("epf_no", r"\b(?:epf|pf|provident\s+fund)\b[^.]{0,24}$"),
+    ("esic_no", r"\besic?\b[^.]{0,24}$"),
     ("email", r"\be-?\s?mail(?:\s*(?:id|address))?$"),
     ("tender_portal", r"web\s?site(?:\(s\)|s)?\s+namely$"),
     ("website", r"\bweb\s?site(?:\s+address)?$"),

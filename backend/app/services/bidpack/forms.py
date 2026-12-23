@@ -15,7 +15,7 @@ from typing import Any, Callable
 from app.services.bidpack.blocks import from_markdown, heading, para, run, signature, table
 from app.services.bidpack.fields import fy_label, ist_today
 from app.services.bidpack.fill import Filler
-from app.services.bidpack.money import dec, group, rupees, rupees_words
+from app.services.bidpack.money import dec, group
 
 LINE = "______________________"
 
