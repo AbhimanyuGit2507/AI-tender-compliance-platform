@@ -18,6 +18,7 @@ class Credential:
     authority: str = ""         # cpwd, pwd, mes ...
     state: str = ""
     trade: str = ""             # civil, electrical ... for a contractor registration that names one
+    or_above: bool = False      # the clause accepts a higher class in words
 
     @property
     def label(self) -> str:
@@ -92,8 +93,10 @@ _CONTRACTOR_RE = re.compile(
     r"government\s+department|govt\.?\s+dep)|"
     r"\b(?:cpwd|pwd|mes|phed|wrd|railway)\s+(?:\w+\s+){0,3}?(?:registration|registered|enlistment|class|licen[cs]e))|पंजीकृत\s+ठेकेदार", re.I)
 _ELEC_RE = re.compile(r"\belectrical\s+(?:contractor['’]?s?\s+)?(?:\w+\s+)?(?:licen[cs]e|contractor)|विद्युत\s+(?:ठेकेदार|लाइसेंस)", re.I)
-_CLASS_RE = re.compile(r"\b(?:class|category|grade)\s*[-–:'\"“(]*\s*(super|special|aa|[a-e]|[ivx]{1,4}|[1-6])\b(?!\w)|"
-                       r"\b([a-e]|[ivx]{1,4}|[1-6](?:st|nd|rd|th)?|super|special)\s*[-'\"”]?\s*class\b", re.I)
+_KLASS = r"(?:super|special|(?:[ivx]{1,4}|\d{1,2})(?:\s*[-–/]?\s*[a-e])?|[a-e]\s*[-–/]?\s*\d|(?:aaa|aa|ss|[a-es])\+?)"
+_CLASS_RE = re.compile(rf"\b(?:class|category|grade)\s*[-–:.]*\s*[(\[]?\s*['\"‘’“”]*\s*({_KLASS})(?![\w+])['\"‘’“”]*[)\]]?|"
+                       rf"(?<![\w'’])['\"‘’“”]*({_KLASS}|[1-6](?:st|nd|rd|th))['\"‘’“”]*\s*[-–]?\s*(?:class|grade|category)\b", re.I)
+_WORD_CLASS_RE = re.compile(r"\b(first|second|third|fourth|fifth)\s*[-–]?\s*class\b", re.I)
 
 STATES = ("andhra pradesh", "arunachal pradesh", "assam", "bihar", "chhattisgarh", "goa", "gujarat", "haryana",
           "himachal pradesh", "jharkhand", "karnataka", "kerala", "madhya pradesh", "maharashtra", "manipur", "meghalaya",
@@ -116,29 +119,61 @@ def trade_in(text: str) -> str:
     return named[0] if len(named) == 1 else ""
 
 
+_STATE_SHORT = {"UP": "uttar pradesh", "MP": "madhya pradesh", "HP": "himachal pradesh", "AP": "andhra pradesh", "TN": "tamil nadu", "WB": "west bengal"}
+_STATE_SHORT_RE = re.compile(r"\b(UP|MP|HP|AP|TN|WB)(?=\s+(?:PWD|PHED|WRD|Public\s+Works|Jal)\b)")
+
+
 def state_in(text: str) -> str:
     t = text.lower()
-    return next((s for s in STATES if re.search(rf"\b{s}\b", t)), "")
+    short = _STATE_SHORT_RE.search(text)
+    return next((s for s in STATES if re.search(rf"\b{s}\b", t)), _STATE_SHORT[short.group(1)] if short else "")
+
+
+def _class_match(text: str) -> re.Match | None:
+    """"Class I" before "a class": in "be a Class I contractor" the "a" is only an article."""
+    found = list(_CLASS_RE.finditer(text))
+    return next((m for m in found if m.group(1)), found[0] if found else None)
 
 
 def class_in(text: str) -> str:
-    m = _CLASS_RE.search(text)
+    m = _class_match(text)
     raw = (m.group(1) or m.group(2)) if m else ""
-    return re.sub(r"(?:st|nd|rd|th)$", "", raw, flags=re.I).upper() if raw else ""
+    if not raw and (w := _WORD_CLASS_RE.search(text)):
+        return str(("first", "second", "third", "fourth", "fifth").index(w.group(1).lower()) + 1)
+    raw = re.sub(r"(?<=\d)(?:st|nd|rd|th)$", "", raw, flags=re.I)
+    return re.sub(r"[\s–/-]+", "-", raw.strip()).upper()
 
 
-def class_rank(klass: str) -> tuple[str, int] | None:
-    """(system, rank): lower rank = higher class. Letters and numbers are different systems and never compared."""
-    k = klass.lower()
-    if not k:
-        return None
+def _class_parts(klass: str) -> tuple[str, int, str] | None:
+    """(system, rank, sub-class): "I-A" is ("number", 1, "a"). None for a class whose place in the order is not known (SS, S, A+)."""
+    k = klass.lower().replace("-", "")
     if k in ("super", "special"):
-        return "top", 0
-    if k in _ROMAN:
-        return "number", _ROMAN[k]
-    if k.isdigit():
-        return "number", int(k)
-    return ("letter", 0) if k == "aa" else ("letter", ord(k[0]) - ord("a") + 1)
+        return "top", 0, ""
+    if k == "aa" or re.fullmatch(r"[a-e]", k):
+        return "letter", 0 if k == "aa" else ord(k) - ord("a") + 1, ""
+    m = re.fullmatch(r"([ivx]{1,4}|\d{1,2})([a-e]?)", k)
+    if m and (m.group(1).isdigit() or m.group(1) in _ROMAN):
+        return "number", int(m.group(1)) if m.group(1).isdigit() else _ROMAN[m.group(1)], m.group(2)
+    return None
+
+
+def compare_class(need: str, have: str) -> str:
+    """same | higher | lower | unknown. Letters and numbers are different systems, and so are sub-classes (I-A, I-C)."""
+    if not have:
+        return "unknown"
+    n, h = _class_parts(need), _class_parts(have)
+    if need.upper().replace("-", "") == have.upper().replace("-", "") or n and n == h:
+        return "same"
+    if n is None or h is None:
+        return "unknown"
+    if h[0] == "top":
+        return "higher"
+    if n[0] != h[0] or n[1] == h[1]:
+        return "unknown"
+    return "higher" if h[1] < n[1] else "lower"
+
+
+_OR_ABOVE_RE = re.compile(r"\b(?:or|and|&)\s+(?:above|higher|upper)|\babove\b|\bhigher\b|\bminimum\b|\bat\s*least\b|\bnot\s+(?:below|lower)", re.I)
 
 
 def parse(text: str | None) -> list[list[Credential]]:
@@ -170,7 +205,7 @@ def parse(text: str | None) -> list[list[Credential]]:
         hits.append((m.start(), m.end(), Credential("cmmi", str(_ROMAN.get(lvl, lvl)))))
     elec = _ELEC_RE.search(t)
     if elec:
-        hits.append((elec.start(), elec.end(), Credential("electrical", klass=class_in(t), state=state_in(t))))
+        hits.append((elec.start(), elec.end(), Credential("electrical", klass=class_in(t), state=state_in(t), or_above=bool(_OR_ABOVE_RE.search(t)))))
     con = _CONTRACTOR_RE.search(t)
     # "Class A electrical contractor licence" is the licence, unless a works department is named too.
     if con and elec and not any(rx.search(t) for _, rx in _AUTH_RX):
@@ -178,12 +213,12 @@ def parse(text: str | None) -> list[list[Credential]]:
     if con and not (elec and elec.start() <= con.start() <= elec.end()):
         auths = [(k, rx.search(t)) for k, rx in _AUTH_RX]
         named = [(k, a.start(), a.end()) for k, a in auths if a]
-        klass, state, trade = class_in(t), state_in(t), trade_in(t)
+        klass, state, trade, up = class_in(t), state_in(t), trade_in(t), bool(_OR_ABOVE_RE.search(t))
         if named:
             hits += [(s, e, Credential("contractor", klass=klass, authority=k,
-                                       state=state if k not in ("cpwd", "mes", "railway") else "", trade=trade)) for k, s, e in named]
+                                       state=state if k not in ("cpwd", "mes", "railway") else "", trade=trade, or_above=up)) for k, s, e in named]
         else:
-            hits.append((con.start(), con.end(), Credential("contractor", klass=klass, state=state, trade=trade)))
+            hits.append((con.start(), con.end(), Credential("contractor", klass=klass, state=state, trade=trade, or_above=up)))
     for kind, rx in _SIMPLE_RX:
         if m := rx.search(t):
             hits.append((m.start(), m.end(), Credential(kind, state=state_in(t) if kind == "gst" else "")))
@@ -193,11 +228,13 @@ def parse(text: str | None) -> list[list[Credential]]:
     prev_end = None
     contractors = [c for *_, c in hits if c.kind == "contractor"]
     for start, end, cred in hits:
-        if cred.kind == "contractor" and cred is not contractors[0]:
+        between = t[prev_end:start] if prev_end is not None else ""
+        both = re.search(r"\band\b(?!\s*/\s*or)|\balso\b|\bas\s+well\s+as\b", between, re.I) and not re.search(r"\bor\b|/|\bany\b", between, re.I)
+        if cred.kind == "contractor" and cred is not contractors[0] and not (both and groups[-1][0].kind == "contractor"):
             # "registered with CPWD / MES / any State PWD": one registration with any of them is enough.
             next(g for g in groups if g[0].kind == "contractor").append(cred)
+            prev_end = end
             continue
-        between = t[prev_end:start] if prev_end is not None else ""
         if groups and groups[-1][0].kind == cred.kind and re.fullmatch(
                 r"[^.;]{0,12}?(?:\bor\b|/)[^.;]{0,12}?", between, re.I):
             groups[-1].append(cred)
@@ -205,6 +242,33 @@ def parse(text: str | None) -> list[list[Credential]]:
             groups.append([cred])
         prev_end = end
     return groups
+
+
+def understood(text: str | None) -> list[str]:
+    """The words of `text` that `parse` turned into credentials. Anything else in the clause was not checked."""
+    t = re.sub(r"\s+", " ", text or "")
+    creds = flat(t)
+    kinds = {c.kind for c in creds}
+    out = [m.group(0) for k, rx in _SIMPLE_RX if k in kinds for m in rx.finditer(t)]
+    out += [c.state for c in creds if c.state] + ([m.group(1)] if any(c.state for c in creds) and (m := _STATE_SHORT_RE.search(t)) else [])
+    if "iso" in kinds:
+        for m in _ISO_RE.finditer(t):
+            pos = m.end()
+            while (n := _ISO_TAIL_RE.match(t, pos)) and n.group(1) in _ISO_NUMS:
+                pos = n.end()
+            out.append(t[m.start():pos])
+    if "bis" in kinds:
+        out += [m.group(0) for rx in (_BIS_RE, _IS_RE) for m in rx.finditer(t)]
+    if "cmmi" in kinds:
+        out += [m.group(0) for m in _CMMI_RE.finditer(t)]
+    if kinds & {"contractor", "electrical"}:
+        out += [m.group(0) for m in (_class_match(t), _WORD_CLASS_RE.search(t)) if m][:1]
+        # Enlistment with any of the named departments is enough, so naming one is understood once it was matched.
+        out += [m.group(0) for c in creds if c.authority for k, rx in _AUTH_RX if k == c.authority for m in rx.finditer(t)]
+        out += [m.group(0) for c in creds if c.trade for k, p in _TRADES if k == c.trade for m in re.finditer(p, t, re.I)]
+        if "electrical" in kinds:
+            out += [m.group(0) for m in re.finditer(r"\belectrical\b|विद्युत", t, re.I)]
+    return sorted({x for x in out if x.strip()}, key=len, reverse=True)
 
 
 def flat(text: str | None) -> list[Credential]:
@@ -255,13 +319,15 @@ def _match_one(need: Credential, h: HeldCredential, on: date | None) -> Match:
         if need.trade and c.trade != need.trade:
             return Match("unsure", h, f"the tender asks for {need.trade} registration; yours shows {c.trade or 'no trade'}")
         if need.klass:
-            want, got = class_rank(need.klass), class_rank(c.klass)
-            if got is None:
+            if not c.klass:
                 return Match("unsure", h, f"“{h.name}” does not show the class; the tender asks for Class {need.klass}")
-            if got[0] != want[0] and got[0] != "top":
+            order = compare_class(need.klass, c.klass)
+            if order == "lower" and need.kind == "electrical":     # each State orders its licence grades its own way
                 return Match("unsure", h, f"yours is Class {c.klass}; the tender asks for Class {need.klass}")
-            if got[1] > want[1]:
+            if order == "lower":
                 return Match("lower_class", h, f"yours is Class {c.klass}; the tender asks for Class {need.klass}")
+            if order == "unknown" or order == "higher" and not need.or_above:
+                return Match("unsure", h, f"yours is Class {c.klass}; the tender asks for Class {need.klass}")
     if need.kind == "gst" and need.state and c.state != need.state:
         return Match("unsure", h, f"the tender mentions {need.state.title()}; your GSTIN is for "
                                   f"{c.state.title() if c.state else 'another state'}")

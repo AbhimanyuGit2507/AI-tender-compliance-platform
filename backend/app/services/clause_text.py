@@ -161,8 +161,8 @@ def money_threshold(text: str, *, extracted: int | None, estimated_inr: float | 
 # ── Years ────────────────────────────────────────────────────────────
 
 _WINDOW_RE = re.compile(
-    rf"(?:last|previous|preceding|past|immediate(?:ly)?|पिछले|विगत|गत)\s+(?:[a-z]+\s+){{0,2}}?"
-    rf"(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:[a-z]+\s+){{0,3}}?(?:years?|yrs?|वर्ष|वर्षों|साल)", re.I)
+    rf"(?:last|previous|preceding|past|immediate(?:ly)?|पिछले|विगत|गत)\s+(?:[a-zऀ-ॿ]+\s+){{0,2}}?"
+    rf"(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:[a-zऀ-ॿ]+\s+){{0,3}}?(?:years?|yrs?|वर्ष|वर्षों|साल)", re.I)
 _FY_RE = re.compile(r"(?<!\d)(20\d\d)\s*[-–/]\s*(20\d\d|\d\d)(?!\d)")
 _YEAR_END_RE = re.compile(r"(?:31(?:st)?\s*(?:of\s+)?march,?\s*|31[./-]0?3[./-])(20\d\d)", re.I)
 
@@ -201,6 +201,11 @@ def named_financial_years(text: str) -> list[int]:
     return sorted(years, reverse=True)
 
 
+# "during the last financial year" is one year; "ending 31st March of the previous financial year" only says where a period ends.
+_LAST_YEAR_RE = re.compile(r"\b(?:last|previous|preceding)\s+(?:completed\s+|audited\s+)?(?:financial\s+)?year\b", re.I)
+_YEAR_END_PHRASE_RE = re.compile(r"\b(?:ending|ended|as\s+on|as\s+at|upto|up\s+to|march)\b[^.;]{0,40}?\byear\b", re.I)
+
+
 @dataclass
 class YearSpan:
     years: list[int]
@@ -214,6 +219,8 @@ def turnover_years(text: str, bid_date: date | None, default_n: int = 3) -> Year
     if named:
         return YearSpan(named, True)
     n = window_years(text)
+    if n is None and _LAST_YEAR_RE.search(_YEAR_END_PHRASE_RE.sub(" ", text or "")):
+        n = 1
     end = _YEAR_END_RE.search(text or "")
     if end:
         last = int(end.group(1))

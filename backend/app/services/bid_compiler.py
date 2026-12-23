@@ -164,7 +164,7 @@ class BidCompilerService:
                 why = {
                     "not_stated": "this is a Works tender and the NIT does not grant MSE EMD exemption",
                     "not_exempt": "your company is not a micro / small enterprise in your profile (or the NIT denies it)",
-                    "unknown": "your Udyam category (micro / small / medium) is not known",
+                    "unknown": "your Udyam category (micro / small / medium) is not known, or the NIT gives only partial or limited relief",
                 }[outcome]
                 findings.append(AuditFindingItem(
                     clause_ref="EMD MSME Compliance",

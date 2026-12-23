@@ -202,3 +202,12 @@ def test_final_check_and_matrix_agree_on_mse():
     matrix = evaluate_one(r, facts, t=t, reqs=[r])
     final = emd_exemption_outcome(t, facts, [r])
     assert final == "exempt" and matrix.status == "EXEMPTION_AVAILABLE"
+
+
+def test_whole_document_sentences_can_be_passed_for_the_emd_rule():
+    t = SimpleNamespace(summary_jsonb={"procurement_kind": "goods"})
+    facts = [SimpleNamespace(fact_key="udyam", fact_category="registration", raw_value="UDYAM-MH-12-0000001 (Micro)", verification_status="verified", json_payload={})]
+    assert emd_exemption_outcome(t, facts, []) == "exempt"
+    for line in ("MSE Exemption for EMD: No", "The exemption stands withdrawn.", "EMD must be paid by all."):
+        assert emd_exemption_outcome(t, facts, [], extra_texts=[line]) == "not_exempt"
+    assert emd_exemption_outcome(t, facts, [], extra_texts=["MSEs get 50% relaxation in EMD."]) == "unknown"

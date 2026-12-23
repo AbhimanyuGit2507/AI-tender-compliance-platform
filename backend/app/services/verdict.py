@@ -16,16 +16,16 @@ from typing import Any
 
 from app.services.clause_text import req_text, sentences
 from app.services.company_profile import CompanyProfile, CompanyWork, build_profile
-from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage, TenderView, emd_position, evaluate, experience_relief
+from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage, TenderView, emd_position, evaluate, experience_relief, reserved_for_mse
 
-ENGINE_VERSION = 1      # raise when a rule changes, so that stored verdicts are worked out again
+ENGINE_VERSION = 2      # raise when a rule changes, so that stored verdicts are worked out again
 
 ELIGIBLE, NOT_ELIGIBLE, OPEN, NO_PAPERS = "ELIGIBLE", "NOT_ELIGIBLE", "CONDITIONALLY_ELIGIBLE", "PROFILE_INCOMPLETE"
 
 # Tender lines worth reading for terms that apply across rows (used to pick chunks from the database).
-PASSAGE_TERMS = ("joint venture", "consorti", "jv ", "mse", "msme", "micro", "udyam", "startup", "start-up", "similar work",
-                 "similar nature", "sub-contract", "subcontract", "sub contract", "bid capacity", "bidding capacity",
-                 "manufacturer's authori", "manufacturer authori", "maf", "earnest money", "exempt", "relax")
+PASSAGE_TERMS = ("joint venture", "consorti", "jv ", "mse", "msme", "micro", "udyam", "startup", "start-up", "similar", "sub-contract", "subcontract", "sub contract", "bid capacity", "bidding capacity",
+                 "manufacturer's authori", "manufacturer authori", "maf", "earnest money", "emd", "bid security", "tender fee",
+                 "exempt", "relax", "waive", "concession", "reserved")
 
 
 @dataclass
@@ -146,6 +146,10 @@ def assess(ctx: Context, all_facts: CompanyProfile | None = None, *, answers: di
                      "conditions there are not in this check.")
     if pending_changes:
         holds.append(f"A corrigendum has {pending_changes} change{'s' if pending_changes > 1 else ''} you have not accepted yet.")
+    c = ctx.company
+    kept = next((s for p in ctx.passages if (s := reserved_for_mse(p.text))), None)
+    if kept and not (c.udyam and c.msme_category in ("micro", "small") and c.msme_activity != "trading") and not any(reserved_for_mse(req_text(r)) for r in ctx.requirements):
+        holds.append(f"The tender may be open only to micro and small enterprises: “{kept[:160]}”. Read this line before you decide.")
     if ctx.tender.bid_date is None:
         holds.append("The closing date was not found, so dates on your papers could not be checked against it.")
 
