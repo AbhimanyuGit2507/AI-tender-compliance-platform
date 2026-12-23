@@ -749,3 +749,8 @@ def test_the_electrical_licence_is_named_when_a_list_names_it():
 def test_one_shared_word_does_not_make_two_papers_one():
     assert not lists.alike("Sign the Agreement; and/or", "(Form of Tender, Agreement Form)")
     assert lists.alike("Declaration about Site Inspection", "Site inspection declaration as per 5.6")
+
+
+def test_signing_the_agreement_is_no_paper():
+    got = papers_for("The Envelope 2 shall contain the following documents:\n1. Priced offer letter\n2. Sign the Agreement; and/or\n3. Furnish the required Security Deposits.\n")
+    assert not [t for t in got if "Agreement" in t]
