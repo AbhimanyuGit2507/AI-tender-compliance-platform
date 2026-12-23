@@ -109,7 +109,7 @@ CASES = [
     # similar work
     Case("one work at exactly 80 percent", "E", [R_WORK], [work(8 * CR)]),
     Case("one work clearly under 80 percent", "N", [R_WORK], [work(7.5 * CR, date="2026-10-31")]),
-    Case("one work a rupee under, tender silent on price rise", "O", [R_WORK], [work(8 * CR - 1, date="2026-10-31")]),
+    Case("one work a rupee under, tender silent on price rise", "N", [R_WORK], [work(8 * CR - 1, date="2026-10-31")]),
     Case("two works at 50 percent", "E", [R_WORK], [work(5 * CR), work(5 * CR, name="CC road at Satara")]),
     Case("two works at 45 percent", "N", [R_WORK], [work(4.5 * CR, date="2026-08-31"), work(4.5 * CR, date="2026-09-30", name="CC road at Satara")]),
     Case("three works at 40 percent", "E", [R_WORK], [work(4 * CR, name=f"CC road part {i}") for i in "ABC"]),
@@ -132,7 +132,7 @@ CASES = [
     Case("old value raised at 7 percent when the tender says so", "E", [req("Similar work", "experience", "One similar completed work of value not less "
          "than 80% of the estimated cost in the last 7 years. The value of works shall be brought to current costing level by enhancing at simple rate "
          "of 7% per annum.")], [work(7 * CR, date="2023-12-31")]),
-    Case("old value short, tender silent on price rise", "O", [R_WORK], [work(7 * CR, date="2023-12-31")]),
+    Case("old value short, tender silent on price rise", "N", [R_WORK], [work(7 * CR, date="2023-12-31")]),
     Case("rupee figures beat percentages of cost", "N", [req("Similar work", "experience", "One work >= Rs 38.88 Cr (80%) / two >= Rs 24.30 Cr (50%) / "
          "three >= Rs 19.44 Cr (40%) of similar nature in the last 7 years.")], [work(18 * CR, date="2026-06-30")], tender(est=48.6 * CR)),
     Case("rupee figures met", "E", [req("Similar work", "experience", "One work >= Rs 38.88 Cr (80%) / two >= Rs 24.30 Cr (50%) / three >= Rs 19.44 Cr "
@@ -210,7 +210,7 @@ CASES = [
     Case("PAN held, tax returns also asked", "O", [req("PAN and ITR", "legal", "Copy of PAN and Income Tax Returns of last three years.")], [GST, PAN]),
     Case("company must be five years old", "O", [req("Registered company", "legal", "Bidder should be a registered company for at least 5 years with GST "
          "registration.")], [GST, PAN]),
-    Case("similar work means bridges, road held", "O", [R_WORK], [work(9 * CR)], passages=("Similar work means construction of RCC bridges.",)),
+    Case("similar work means bridges, road held", "N", [R_WORK], [work(9 * CR)], passages=("Similar work means construction of RCC bridges.",)),
     Case("special technique not shown", "O", [req("Similar work", "experience", "One completed work of Pavement Quality Concrete (PQC) of Rs. 8 Crore in "
          "last 7 years.")], [work(9 * CR)]),
     Case("government works only, private client", "O", [req("Similar work", "experience", "One similar work costing Rs. 8 Crore in last 7 years in Central "

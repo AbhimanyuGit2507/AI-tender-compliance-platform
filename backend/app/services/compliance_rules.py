@@ -108,8 +108,8 @@ def default_similar_work_spec(authority: str | None, base_inr: int) -> SimilarWo
 
 _COUNT_WORDS = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4,
                 "एक": 1, "दो": 2, "तीन": 3}
-_COUNT = r"(?<![\w.])0?(one|single|two|three|four|[1-4]|एक|दो|तीन)(?!\w)(?:\s*\(\s*\w+\s*\))?"
-_COUNT_RE = re.compile(_COUNT + r"\s+(?:nos?\.?\s+)?(?:of\s+)?(?:[a-z]+\s+){0,4}?(?:works?|jobs?|contracts?|projects?|orders?)\b"
+_COUNT = r"(?<!\w)(?<!\d\.)0?(one|single|two|three|four|[1-4]|एक|दो|तीन)(?!\w)(?:\s*\(\s*\w+\s*\))?"
+_COUNT_RE = re.compile(_COUNT + r"\s+(?:nos?\.?\s+)?(?:of\s+)?(?:[a-z&,/-]+\s+){0,5}?(?:works?|jobs?|contracts?|projects?|orders?|services?)\b"
                        r"|(?<!\w)(एक|दो|तीन)\s+(?:\S+\s+){0,3}?(?:कार्य|काम)", re.I)
 # "one work of 80% / two of 60% / three >= 40%": later options drop the word "work".
 _COUNT_ELIDED_RE = re.compile(_COUNT + r"\s*(?:nos?\.?\s*)?(?=>=|≥|>|\(|@|each\b|costing\b|valu|not\s+less|of\s+(?:rs|₹|inr|\d|at\s+least|"
@@ -158,7 +158,7 @@ def _parse_options(text: str, estimated_inr: int = 0) -> list[SimilarWorkOption]
 
 def count_phrases(text: str) -> tuple[list[str], list[str]]:
     """(counts that carry a figure, phrases with a count and no figure) in a similar-work clause."""
-    text = re.sub(r"\b(?:any\s+)?one\s+of\s+the\b", lambda m: " " * len(m.group(0)), text, flags=re.I)
+    text = re.sub(r"\b(?:any\s+)?one\s+of\s+the\b|\b(?:in|under|through|against|by)\s+(?:a\s+|one\s+)?single\s+(?:contract|work\s*order|order|agreement)\b", lambda m: " " * len(m.group(0)), text, flags=re.I)
     main = [m for rx in (_RULE_RE, _COUNT_RE) for m in rx.finditer(text)]
     if not main:
         return [], []

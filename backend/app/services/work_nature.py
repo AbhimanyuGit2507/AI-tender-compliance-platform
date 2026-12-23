@@ -17,7 +17,8 @@ _T: dict[str, tuple[str, ...]] = {
                r"पुल", r"पुलिया", r"सेतु"),
     "building": (r"buildings?", r"hostels?", r"quarters?", r"housing", r"residential", r"auditoriums?", r"bhaw?v?ans?",
                  r"godowns?", r"warehouses?", r"class\s*rooms?", r"anganwadi", r"toilet\s+blocks?", r"school", r"college",
-                 r"hospital", r"office\s+complex", r"rcc\s+framed", r"भवन", r"आवास", r"विद्यालय", r"अस्पताल", r"staff\s+quarters?"),
+                 r"hospital", r"office\s+complex", r"rcc\s+framed", r"भवन", r"आवास", r"विद्यालय", r"अस्पताल", r"staff\s+quarters?", r"laborator(?:y|ies)", r"librar(?:y|ies)", r"academic\s+block", r"lecture\s+halls?",
+                 r"toilets?", r"chowk(?:y|ies|i)", r"community\s+(?:hall|centre|center)", r"panchayat\s+ghar", r"guest\s+house", r"dormitor(?:y|ies)", r"multi\s*-?\s*stor\w+"),
     "water_supply": (r"water\s+supply", r"pipe\s*lines?", r"rising\s+mains?", r"water\s+treatment", r"\bwtp\b", r"\besr\b",
                      r"\bgsr\b", r"over\s*head\s+(?:water\s+)?tanks?", r"jal\s+jeevan", r"nal\s+jal", r"tube\s*wells?",
                      r"bore\s*wells?", r"drinking\s+water", r"peyjal", r"जल\s*आपूर्ति", r"पेयजल", r"नल\s*जल", r"जलापूर्ति"),
@@ -26,7 +27,7 @@ _T: dict[str, tuple[str, ...]] = {
     "irrigation": (r"irrigation", r"canals?", r"dams?", r"barrages?", r"weirs?", r"embankments?", r"distributar\w+",
                    r"nahar", r"bandh", r"सिंचाई", r"नहर", r"बांध", r"बाँध", r"anicuts?"),
     "electrical": (r"electri\w*", r"sub\s*-?\s*stations?", r"transformers?", r"transmission\s+lines?", r"street\s*lights?",
-                   r"\b(?:lt|ht|ehv)\s+lines?", r"wiring", r"feeders?", r"switch\s*gears?", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
+                   r"\b(?:lt|ht|ehv)\s+lines?", r"wiring", r"feeders?", r"switch\s*gears?", r"d\.?\s*g\.?\s+sets?", r"diesel\s+generat\w+", r"generating\s+sets?", r"\\brmu\\b", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
     "solar": (r"solar", r"photo\s*voltaic", r"सोलर", r"सौर"),
     "railway": (r"permanent\s+way", r"track\s+(?:linking|laying|renewal)", r"gauge\s+conversion", r"\bohe\b",
                 r"railway\s+(?:track|siding|line)s?"),
@@ -79,7 +80,12 @@ class Nature:
         return (" and " if self.every else " or ").join(LABEL[k] for k in sorted(self.kinds)) or "not stated"
 
 
+# "Road over bridge", "road viaduct", "railway or roadway bridges" are bridges, not roads.
+_ROAD_BRIDGE_RE = re.compile(r"\b(?:road|rail|railway|foot)\s*-?\s*(?:over|under)\s*-?\s*bridges?\b|\b(?:railway|rail|road|roadway|highway)(?:\s+(?:or|and|/)\s+(?:railway|rail|road|roadway|highway))?\s+(?:bridges?|viaducts?|culverts?)\b", re.I)
+
+
 def _kinds(text: str) -> set[str]:
+    text = _ROAD_BRIDGE_RE.sub("bridge", text)
     found = {k for k, rx in _RX.items() if rx.search(text)}
     specific = found - {"civil"}
     if "water_supply" in specific and re.search(r"supply\s+of\s+(?:drinking\s+)?water", text, re.I):
@@ -107,6 +113,28 @@ def nature_of(text: str | None) -> Nature:
 def similar_work_definition(text: str | None) -> str | None:
     m = _DEF_RE.search(re.sub(r"\s+", " ", text or ""))
     return m.group("d").strip() if m else None
+
+
+_OPEN_LIST_RE = re.compile(r"\b(?:others?|etc|infrastructure|engineering|allied|such\s+as|like|similar|equivalent|any\s+(?:type|kind|nature)|all\s+(?:types?|kinds?)\s+of\s+(?:works?|construction))\b", re.I)
+
+
+def outside(name: str, category: str | None, definitions: list[str]) -> bool:
+    """
+    Whether a work is plainly of another kind than the tender's own definition of similar work. Only when every item of
+    the definition was recognised, and nothing in the work's name points to one of them.
+    """
+    if not definitions:
+        return False
+    have = _kinds(name) | set(_CATEGORY.get((category or "").strip().lower(), ()))
+    if not have - {"civil"}:
+        return False
+    for d in definitions:
+        core = _EXTRA_RE.split(re.split(r"(?<=[a-z)])[.;](?:\s|$)", _ROAD_BRIDGE_RE.sub("bridge", d))[0], maxsplit=1)[0]
+        items = [i for i in re.split(r",|/|\bor\b|\band\b|&", core, flags=re.I) if re.search(r"[a-z\u0900-\u0963]{3}", i, re.I)]
+        kinds = [_kinds(i) for i in items]
+        if _OPEN_LIST_RE.search(core) or not all(kinds) or any("civil" in k or k & have for k in kinds):
+            return False
+    return True
 
 
 def required_nature(clause: str | None, definitions: list[str], tender_title: str | None, scope: str | None) -> Nature:

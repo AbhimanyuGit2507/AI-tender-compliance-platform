@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -53,8 +54,8 @@ _SIMPLE: tuple[tuple[str, str], ...] = (
     ("pan", r"\bpan\b(?!\s*-?\s*india)|permanent\s+account\s+number|पैन"),
     ("tan", r"\btan\b(?!\s*k)"),
     ("udyam", r"\budyam\b|\bmsme\b|\bmses?\b|उद्यम"),
-    ("epf", r"\bepfo?\b|provident\s+fund|\bpf\b(?!\s*c)"),
-    ("esic", r"\besic?\b|employees?['’]?\s+state\s+insurance"),
+    ("epf", r"\bepfo?\b|(?:employees?['’]?s?\s+)?provident\s+fund(?:\s+organi[sz]ation)?|\bpf\b(?!\s*c)"),
+    ("esic", r"\besic?\b|employees?['’]?\s+state\s+insurance(?:\s+corporation)?"),
     ("labour", r"\blabou?r\s+(?:licen[cs]e|registration)|contract\s+labou?r|श्रम\s+(?:लाइसेंस|पंजीयन)"),
     ("bocw", r"\bbocw\b|building\s+(?:and|&)\s+other\s+construction\s+workers?"),
     ("nabl", r"\bnabl\b"), ("nabh", r"\bnabh\b"), ("fssai", r"\bfssai\b"), ("psara", r"\bpsara\b"),
@@ -176,12 +177,37 @@ def compare_class(need: str, have: str) -> str:
 _OR_ABOVE_RE = re.compile(r"\b(?:or|and|&)\s+(?:above|higher|upper)|\babove\b|\bhigher\b|\bminimum\b|\bat\s*least\b|\bnot\s+(?:below|lower)", re.I)
 
 
+# The words of a Hindi registration clause, as their English names.
+_HI_CLASS = {"ए": "A", "अ": "A", "बी": "B", "ब": "B", "सी": "C", "स": "C", "डी": "D", "द": "D", "प्रथम": "1", "द्वितीय": "2", "तृतीय": "3", "चतुर्थ": "4"}
+_HI_LETTER = "|".join(sorted(_HI_CLASS, key=len, reverse=True))
+_HI_STATES = {"उत्तर प्रदेश": "uttar pradesh", "मध्य प्रदेश": "madhya pradesh", "राजस्थान": "rajasthan", "बिहार": "bihar", "उत्तराखंड": "uttarakhand", "उत्तराखण्ड": "uttarakhand", "छत्तीसगढ़": "chhattisgarh",
+              "झारखंड": "jharkhand", "झारखण्ड": "jharkhand", "हरियाणा": "haryana", "दिल्ली": "delhi", "हिमाचल प्रदेश": "himachal pradesh", "महाराष्ट्र": "maharashtra", "गुजरात": "gujarat"}
+_HINDI: tuple[tuple[re.Pattern, Any], ...] = (
+    (re.compile(rf"['\"‘’“”(]*(?<![ऀ-ॿ])({_HI_LETTER})(?![ऀ-ॿ])['\"‘’“”)]*\s*श्रेणी|श्रेणी\s*[-–:]?\s*['\"‘’“”(]*({_HI_LETTER})(?![ऀ-ॿ])['\"‘’“”)]*"), lambda m: f"Class {_HI_CLASS[m.group(1) or m.group(2)]}"),
+    (re.compile("केन्?द्रीय\\s+लोक\\s+निर्माण\\s+विभाग"), lambda m: "CPWD"), (re.compile("लोक\\s+निर्माण\\s+विभाग"), lambda m: "PWD"),
+    (re.compile("जल\\s+संसाधन\\s+विभाग|सिंचाई\\s+(?:एवं\\s+जल\\s+संसाधन\\s+)?विभाग"), lambda m: "WRD"),
+    (re.compile("|".join(_HI_STATES)), lambda m: _HI_STATES[m.group(0)]),
+    (re.compile("(?:या|अथवा)\\s+(?:उससे|इससे)?\\s*(?:उच्चतर|उच्च|ऊपर|उपर)(?:\\s+(?:की\\s+)?श्रेणी)?"), lambda m: "or above"),
+    (re.compile("पंजीकृत"), lambda m: "registered"), (re.compile("पंजीयन|पंजीकरण"), lambda m: "registration"), (re.compile("ठेकेदार|संविदाकार"), lambda m: "contractor"),
+)
+
+
+def _english(text: str) -> str:
+    """A Hindi contractor-registration clause in the words the rules below read. Other text comes back unchanged."""
+    if not re.search("पंजी", text) or not re.search("विभाग|श्रेणी", text):
+        return text
+    for rx, name in _HINDI:
+        text = rx.sub(name, text)
+    found = next((k for k, rx in _AUTH_RX if rx.search(text)), None)
+    return f"{text} ({found.upper()} registration)" if found else text
+
+
 def parse(text: str | None) -> list[list[Credential]]:
     """
     Credentials a text names, as groups: every group is needed, any member of a group will do
     ("ISO 9001 and ISO 14001" -> two groups; "CPWD or MES registration" -> one group of two).
     """
-    t = re.sub(r"\s+", " ", text or "")
+    t = _english(re.sub(r"\s+", " ", text or ""))
     hits: list[tuple[int, int, Credential]] = []
     pos = -1
     for m in _ISO_RE.finditer(t):
@@ -249,6 +275,9 @@ def understood(text: str | None) -> list[str]:
     t = re.sub(r"\s+", " ", text or "")
     creds = flat(t)
     kinds = {c.kind for c in creds}
+    if _english(t) != t:
+        out = [m.group(0) for rx, _ in _HINDI for m in rx.finditer(t)]
+        return sorted({x for x in out if x.strip()}, key=len, reverse=True)
     out = [m.group(0) for k, rx in _SIMPLE_RX if k in kinds for m in rx.finditer(t)]
     out += [c.state for c in creds if c.state] + ([m.group(1)] if any(c.state for c in creds) and (m := _STATE_SHORT_RE.search(t)) else [])
     if "iso" in kinds:
