@@ -48,7 +48,7 @@
 .shield-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); padding: var(--s-3) var(--s-5); border-top: 1px solid var(--rule); }
 
 /* Price */
-.price-form { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-4); align-items: end; }
+.price-form { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-4); align-items: start; }
 .price-form .field { flex: 0 1 190px; min-width: 0; }
 .price-form .field.grow { flex: 0 1 340px; }
 .price-total { display: grid; gap: var(--s-1); }

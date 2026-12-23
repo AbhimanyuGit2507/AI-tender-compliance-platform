@@ -33,9 +33,10 @@ const FACT_LABEL = {
   valid_until: 'expiry date',
 };
 
+const ACRONYM = /\b(pan|gst|gstin|msme|epf|esic|iso|itr|ca|dsc|poa|bis|jv|cpwd|pwd|udin|esi|pf|bocw|nsic|dpiit)\b/gi;
 const sentence = (s) => {
   const t = String(s || '').replace(/_/g, ' ').trim();
-  return t ? t.charAt(0).toUpperCase() + t.slice(1).toLowerCase() : t;
+  return t ? (t.charAt(0).toUpperCase() + t.slice(1).toLowerCase()).replace(ACRONYM, (w) => w.toUpperCase()) : t;
 };
 
 function expiryState(doc, now = Date.now()) {

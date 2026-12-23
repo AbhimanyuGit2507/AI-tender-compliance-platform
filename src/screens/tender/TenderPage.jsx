@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, MoreHorizontal, Trash2, ExternalLink } from 'lucide-react';
-import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, useToast } from '../../ui';
+import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, useOpenTabInView, useToast } from '../../ui';
 import { useDeleteTender, useTender } from '../../data/hooks';
 import { formatDateTime, formatINRShort } from '../../lib/format';
 import { useTitle } from '../../lib/useTitle';
@@ -94,6 +94,7 @@ function Header({ t, tab, showTabs }) {
   const navigate = useNavigate();
   const { toast } = useToast();
   const [confirm, setConfirm] = useState(false);
+  const strip = useOpenTabInView(`${tab}${showTabs}`);
   const sub = [t.authority, t.refNo && `Ref. ${t.refNo}`, t.portal].filter(Boolean).join(' · ');
   const emdNote = s.emd_exemption_note || (t.emd && s.msme_emd_exempt ? 'MSE may be exempt' : null);
 
@@ -126,7 +127,7 @@ function Header({ t, tab, showTabs }) {
         <StageRail t={t} />
 
         <dl className="facts">
-          <div className="fact">
+          <div className="fact fact-closes">
             <dt>Closes</dt>
             <dd><Countdown at={t.closingAt} /> {t.closingAt && <span className="faint small">{formatDateTime(t.closingAt)}</span>}</dd>
           </div>
@@ -141,7 +142,7 @@ function Header({ t, tab, showTabs }) {
           </div>
         </dl>
 
-        {showTabs && <nav className="tabs" aria-label="Tender sections">
+        {showTabs && <nav ref={strip} className="tabs" aria-label="Tender sections">
           {TABS.map((x) => (
             <Link key={x.id} to={`/tenders/${t.id}/${x.id}`} className="tab" aria-current={x.id === tab ? 'page' : undefined} aria-selected={x.id === tab}>
               {x.label}

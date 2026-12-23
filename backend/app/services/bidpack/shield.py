@@ -71,6 +71,7 @@ def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, a
     covers = {c["no"]: c for c in sources["covers"]["covers"]}
     out: list[Check] = []
     out += _deadline(i, now)
+    out += _eligibility(i)
     out += _papers(live, items)
     out += _leaks(i, live, covers, price)
     out += _emd(i, sources, live, now)
@@ -102,6 +103,13 @@ def _deadline(i: pk.Inputs, now: datetime) -> list[Check]:
     if left < timedelta(days=3):
         return [Check("deadline", WARNING, f"Closes on {_day(closing)}", f"{left.days} day{'s' if left.days > 1 else ''} left.", "Portal", "Finish the uploads a day early.")]
     return [Check("deadline", OK, f"Closes on {_day(closing)}", f"{left.days} days left.")]
+
+
+def _eligibility(i: pk.Inputs) -> list[Check]:
+    if i.verdict != "NOT_ELIGIBLE":
+        return []
+    return [Check("not_eligible", WARNING, "Our check says you are not eligible", "A bid that misses a must-have condition is rejected in the technical round.",
+                  "Eligibility", "Open Eligibility to see what falls short, or use a joint venture if this tender allows one.")]
 
 
 def _papers(live: list[pk.Item], items: list[pk.Item]) -> list[Check]:
@@ -280,6 +288,10 @@ def _identity(i: pk.Inputs, sources: dict, answers: dict, live: list[pk.Item]) -
 def _corrigenda(i: pk.Inputs, sources: dict, live: list[pk.Item], stale: list[str]) -> list[Check]:
     out: list[Check] = []
     names = [d.filename for d in i.documents if d.is_corrigendum]
+    waiting = sum(getattr(c, "status", None) == "pending" for c in i.changes)
+    if waiting:
+        out.append(Check("corrigendum_pending", BLOCKER, f"{waiting} corrigendum change{'s' if waiting > 1 else ''} not accepted yet",
+                         "Until you accept, the bid file uses the old dates, amounts and conditions.", "Changes", "Open Changes and accept or dismiss each one. Then press Update bid file."))
     if stale:
         out.append(Check("stale", BLOCKER, "The bid file is out of date", ". ".join(stale) + ".", "Bid file", "Press Update bid file. It is free and keeps your answers."))
     if names:

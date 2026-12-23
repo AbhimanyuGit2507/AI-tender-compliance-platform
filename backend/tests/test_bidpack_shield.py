@@ -141,3 +141,12 @@ def test_a_done_mark_is_lost_when_the_words_change(sources):
 def test_answers_to_numbered_blanks_do_not_move_to_another_blank(sources):
     items, _ = pack.assemble(inputs(), sources, {}, {}, {})
     assert pack.keep_matching_answers({"annexure-i.b1": "x", "place": "Nagpur"}, {"annexure-i.b1": "Old label"}, items) == {"place": "Nagpur"}
+
+
+def test_waiting_corrigendum_blocks_and_our_verdict_is_repeated(sources):
+    change = lambda status: N(id=uuid4(), status=status, new_value_jsonb=None, field_name="x", updated_text="y")  # noqa: E731
+    c, _ = run(inputs(changes=[change("pending"), change("applied")], verdict="NOT_ELIGIBLE"), sources)
+    assert c["corrigendum_pending"].severity == "blocker" and c["corrigendum_pending"].title.startswith("1 corrigendum change ")
+    assert c["not_eligible"].severity == "warning"
+    clear, _ = run(inputs(changes=[change("applied")], verdict="ELIGIBLE"), sources)
+    assert "corrigendum_pending" not in clear and "not_eligible" not in clear

@@ -6,7 +6,7 @@ const STAGES = [
   { key: 'estimate', label: 'Estimate' },
   { key: 'read', label: 'Read' },
   { key: 'eligibility', label: 'Eligibility' },
-  { key: 'bid_file', label: 'Bid file & final check' },
+  { key: 'bid_file', label: 'Bid file & final check', short: 'Bid file' },
 ];
 
 /** Estimate → Read → Eligibility → Bid file & final check, with what each stage costs. */
@@ -21,7 +21,7 @@ export function StageRail({ t }) {
         <li key={s.key} className={`sr-step ${s.done ? 'is-done' : i === next ? 'is-next' : 'is-locked'}`} aria-current={i === next ? 'step' : undefined}>
           <span className="sr-dot" aria-hidden="true">{s.done ? <Check /> : i === next ? i + 1 : <Lock />}</span>
           <span className="sr-text">
-            <span className="sr-label">{s.label}</span>
+            <span className="sr-label">{s.short ? <><span className="sr-long">{s.label}</span><span className="sr-short">{s.short}</span></> : s.label}</span>
             <span className="sr-state">{s.text}</span>
           </span>
         </li>

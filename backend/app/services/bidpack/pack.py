@@ -48,6 +48,7 @@ class Inputs:
     facts: list[Any] = field(default_factory=list)
     requirements: list[Any] = field(default_factory=list)
     changes: list[Any] = field(default_factory=list)       # corrigendum changes
+    verdict: str | None = None                             # our eligibility verdict, when that check is paid
     documents: list[Any] = field(default_factory=list)     # tender documents (rows)
     company_docs: list[Any] = field(default_factory=list)
     instruments: list[Any] = field(default_factory=list)

@@ -45,6 +45,7 @@
 .fact dt { font-size: var(--t-xs); color: var(--ink-3); font-weight: 500; }
 .fact dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .fact dd .faint { font-weight: 400; }
+.fact-closes dd { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s-2); }
 
 .tp-head .tabs { border-bottom: 0; margin-bottom: -1px; }
 .tp-body { padding-top: var(--s-6); }
@@ -191,9 +192,19 @@
 .is-next .sr-state { color: var(--navy); font-weight: 600; }
 
 @media (max-width: 767px) {
-  .stage-rail { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: var(--s-2); }
-  .sr-step { flex: 0 0 auto; min-width: 150px; scroll-snap-align: start; }
+  /* All four stages fit side by side; only the next one keeps its price, which the paid button repeats. */
+  .stage-rail { gap: 0; }
+  .sr-step { flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+  .sr-step:not(:last-child)::after { left: calc(50% + 15px); right: calc(-50% + 15px); }
+  .sr-text { align-items: center; padding: 0 2px; }
+  .sr-label { font-size: var(--t-xs); }
+  .sr-step:not(.is-next) .sr-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .sr-long { display: none; }
+  .tp-head .facts { display: grid; grid-template-columns: auto auto 1fr; margin: var(--s-3) 0 var(--s-2); }
+  .fact-closes { grid-column: 1 / -1; display: flex; gap: var(--s-2); align-items: baseline; }
+  .fact-closes dt { display: none; }
 }
+@media (min-width: 768px) { .sr-short { display: none; } }
 
 /* ── Citation chip: verified page + clause, expands the verbatim NIT quote ── */
 .cite { display: inline; }

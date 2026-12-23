@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (BidPack, BidPackFile, BOQItem, CompanyDocument, CompanyFact, CorrigendumChange, Instrument, ParsedArtifact, Tenant, Tender, TenderDocument,
                         TenderRequirement)
+from app.services import credits
 from app.services.bidpack import boq_export, files, narratives, pack, render_docx, render_pdf, rules, shield
 from app.services.bidpack.annexures import DocPages, read_docx_lines
 from app.services.bidpack.blocks import blocks_text
@@ -32,7 +33,9 @@ async def load_inputs(db: AsyncSession, tenant_id: uuid.UUID, tender: Tender) ->
 
     tenant = await db.get(Tenant, tenant_id)
     boq = await rows(BOQItem, BOQItem.tender_id == tender.id)
+    paid = (await credits.unlocked_stages(db, tenant_id, [tender.id])).get(tender.id, [])
     return pack.Inputs(
+        verdict=(tender.summary_jsonb or {}).get("eligibility_verdict") if "eligibility" in paid else None,
         tender=tender, company_name=tenant.name if tenant else "", facts=await rows(CompanyFact),
         requirements=await rows(TenderRequirement, TenderRequirement.tender_id == tender.id, TenderRequirement.is_superseded.is_(False)),
         changes=await rows(CorrigendumChange, CorrigendumChange.tender_id == tender.id, CorrigendumChange.status != "dismissed"),

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, useCallback, createContext, useContext } from 'react';
+import { useLocation } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -408,7 +409,20 @@ export function ToastProvider({ children }) {
 export const useToast = () => useContext(ToastCtx);
 
 /* ── Tabs (URL-driven: pass hrefs via Link) ───────────── */
+
+/** On a phone the tab strip scrolls sideways: keep the open tab in sight. Moves the strip only, never the page. */
+export function useOpenTabInView(open) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const strip = ref.current;
+    const tab = strip?.querySelector('[aria-selected="true"]');
+    if (tab) strip.scrollLeft = tab.offsetLeft - strip.offsetLeft - (strip.clientWidth - tab.offsetWidth) / 2;
+  }, [open]);
+  return ref;
+}
+
 export function TabList({ label, children }) {
+  const ref = useOpenTabInView(useLocation().pathname);
   const onKeyDown = (e) => {
     if (!['ArrowRight', 'ArrowLeft'].includes(e.key)) return;
     const tabs = [...e.currentTarget.querySelectorAll('[role="tab"]')];
@@ -417,7 +431,7 @@ export function TabList({ label, children }) {
     tabs[next]?.focus();
   };
   return (
-    <div className="tabs" role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+    <div ref={ref} className="tabs" role="tablist" aria-label={label} onKeyDown={onKeyDown}>
       {children}
     </div>
   );
