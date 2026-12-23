@@ -531,7 +531,7 @@ class IngestionEngine:
             if left_out:
                 coverage["pages_not_analysed"] = left_out
                 coverage["pages_read"] -= len(left_out)
-            self.reconcile_facts(tender_facts, page_texts)
+            self.reconcile_facts(tender_facts, page_texts, [[t.get("rows") or [] for t in p.tables] for p in page_irs])
         elif not cached:
             _, page_scores = sieve_pages(page_texts)
 
@@ -993,13 +993,14 @@ class IngestionEngine:
         gone = set(left_out)
         return [p for p in pages if p[0] not in gone], sorted(left_out)
 
-    def reconcile_facts(self, facts: TenderFacts, page_texts: list[str]) -> None:
+    def reconcile_facts(self, facts: TenderFacts, page_texts: list[str], page_tables: list | None = None) -> None:
         """
         Check the AI's header facts against the pages, in place. An amount or date stands only when the notice states it
         AND calls it by the right name; otherwise the value the rules found (with its quote) takes its place. Where the
-        notice gives rival values the fact is left blank and `fact_notes` says what to check.
+        notice gives rival values the fact is left blank and `fact_notes` says what to check; where only one of them can be
+        this tender's own, that one is taken and the note says why.
         """
-        found = find_facts(page_texts)
+        found = find_facts(page_texts, page_tables)
         index = PageIndex(page_texts)
         cites = facts.citations if isinstance(facts.citations, dict) else {}
         facts.citations = cites
@@ -1022,6 +1023,9 @@ class IngestionEngine:
                 made_of = rule.note  # "₹2,360 (₹2,000 + 18% GST)", or without a stated total just how it is made up
                 facts.tender_fee_display = made_of if made_of.startswith(f"{format_inr(kept)} ") else f"{format_inr(kept)} ({made_of})"
             setattr(facts, name, kept)
+            if kept is not None and rule and kept == rule.value and label in found.chosen:
+                facts.fact_notes.setdefault(key, found.chosen[label])
+            IngestionEngine._say_unreadable(facts, key, title, kept, found)
 
         closing = None
         if facts.closing_at:
@@ -1031,11 +1035,22 @@ class IngestionEngine:
                 pass
         kept_at = IngestionEngine._settle_closing(facts, found, closing, quote_of("closing_at"), page_texts)
         facts.closing_at = kept_at.isoformat() if kept_at else None
+        if kept_at and found.closing_at and kept_at.date() == found.closing_at.value.date() and "closing" in found.chosen:
+            facts.fact_notes.setdefault("closing_at", found.chosen["closing"])
+        IngestionEngine._say_unreadable(facts, "closing_at", "last date to submit the bid", kept_at, found)
         if not facts.pre_bid_meeting_date and found.pre_bid_at:
             facts.pre_bid_meeting_date = found.pre_bid_at.value.strftime("%d %b %Y, %H:%M" if found.pre_bid_at.value.hour else "%d %b %Y")
             cites["pre_bid_meeting"] = found.pre_bid_at.citation()
         if found.opening_at:
             cites.setdefault("bid_opening", found.opening_at.citation())
+
+    @staticmethod
+    def _say_unreadable(facts: TenderFacts, key: str, title: str, value: Any, found: NitFacts) -> None:
+        """A blank fact in a file with damaged Hindi letters: "not found" would sound as if the notice did not state it."""
+        if value is None and found.unreadable and key not in facts.fact_notes:
+            shown = ", ".join(map(str, found.unreadable[:6])) + (" and more" if len(found.unreadable) > 6 else "")
+            facts.fact_notes[key] = (f"The Hindi text on page{'s' if len(found.unreadable) > 1 else ''} {shown} cannot be read correctly from this file. "
+                                     f"Look up the {title} in the document yourself.")
 
     @staticmethod
     def _settle_amount(facts: TenderFacts, name: str, key: str, label: str, title: str, rule: Fact | None, found: NitFacts,
@@ -1050,6 +1065,8 @@ class IngestionEngine:
         def several(values: list) -> None:
             blank(f"The notice gives several amounts for {title}: {', '.join(format_inr(v) for v in values[:6])}. Check which one applies to you.")
 
+        if label in found.several and len(found.several[label]) == 1:
+            return blank(f"We read {format_inr(found.several[label][0])} as the {title}, which cannot be right next to the EMD. Check it in the notice.")
         if label in found.several:
             return several(found.several[label])
         if value is None or not amount_on_pages(value, pages):

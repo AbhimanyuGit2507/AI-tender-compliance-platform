@@ -499,13 +499,18 @@ def _kind_of(page: str, when: When, floor: int) -> str | None:
     return None
 
 
+def _legible(page: str) -> str:
+    """The page with damaged Hindi blanked out, letter for letter: only its other words can say what a date is for."""
+    return _HINDI_WORD.sub(lambda m: " " * len(m.group()), page) if damaged_hindi(page) else page
+
+
 def date_uses(pages: list[str]) -> list[tuple[When, int, str | None]]:
     """(date, page number, what it is for) for every date written in the document."""
     out = []
     for n, page in enumerate(pages, start=1):
-        floor = 0
+        floor, said = 0, _legible(page)
         for d in find_dates(page):
-            out.append((d, n, _kind_of(page, d, floor)))
+            out.append((d, n, _kind_of(said, d, floor)))
             floor = d.end
     return out
 
@@ -586,8 +591,9 @@ def _find_closing(pages: list[str], found: NitFacts, tables: list[list[Rows]] | 
     cands = [(rank, f) for rank, f in _date_candidates(pages, "closing")
              if rank == 0 or not said.get((f.page_number, f.value), {None}) <= {"other", "opening"}]
     for n, page in enumerate(pages, start=1):
+        damaged = damaged_hindi(page)
         for cell in cells_of_page(tables, n):
-            if _phrase_kind(cell.label) in ("strong", "weak") and (dates := find_dates(cell.value)) and len({d.value.date() for d in dates}) == 1:
+            if _phrase_kind(_HINDI_WORD.sub(" ", cell.label) if damaged else cell.label) in ("strong", "weak") and (dates := find_dates(cell.value)) and len({d.value.date() for d in dates}) == 1:
                 cands.append((1, Fact(max(dates, key=lambda d: d.has_time).value, n, _quote(page, cell))))
     for d, n, kind in uses:
         if kind in ("strong", "weak"):
