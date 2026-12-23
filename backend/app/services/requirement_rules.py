@@ -2811,6 +2811,24 @@ def _only_scored(req: Any, row: Evaluation, ctx: Context) -> Evaluation:
                    rationale=f"{row.rationale} But this clause gives marks, so falling short may cost marks and not the bid.")
 
 
+_WINNER_RE = re.compile(r"\b(?:successful|selected|winning|awarded)\s+(?:bidder|tenderer|contractor|agency|firm|vendor|supplier)s?\b[^.;]{0,40}\b(?:shall|will|must|should|has\s+to|is\s+required\s+to)\b", re.I)
+
+
+def _only_after_award(req: Any, row: Evaluation, ctx: Context) -> Evaluation:
+    """A duty of the bidder who wins is no condition to bid. What the other sentences ask still counts."""
+    parts = sentences(squash(getattr(req, "exact_snippet", "") or "") or req_text(req))
+    kept = [s for s in parts if not _WINNER_RE.search(s)]
+    if row.status != "NON_COMPLIANT" or len(kept) == len(parts):
+        return row
+    if kept:
+        own = _stand_in(req, ". ".join(s.rstrip(" .;") for s in kept) + ".")
+        own.numeric_value = None
+        if evaluate_with(own, replace(ctx, requirements=[own if r is req else r for r in ctx.requirements])).status == "NON_COMPLIANT":
+            return row
+    return replace(row, status="NEEDS_REVIEW", disqualifier=None, confirmable=True, clause_unclear=True, how_to_fix="Check that you can do this if you win.",
+                   rationale=f"{row.rationale} But this is asked of the bidder who wins, not to take part.")
+
+
 def evaluate(req: Any, ctx: Context, all_facts: CompanyProfile | None = None) -> Evaluation:
     """
     One requirement's verdict on confirmed facts. `all_facts` is the same company with its unconfirmed values included:
@@ -2829,7 +2847,7 @@ def evaluate(req: Any, ctx: Context, all_facts: CompanyProfile | None = None) ->
         row = alone if alone.status in ("COMPLIANT", "NON_COMPLIANT") else row
     if row.status in ("NEEDS_REVIEW", "MISSING") and (sure := _met_without_help(req, ctx)):
         row = sure
-    row = _only_scored(req, row, ctx)
+    row = _only_after_award(req, _only_scored(req, row, ctx), ctx)
     if row.status in ("NON_COMPLIANT", "MISSING") and all_facts is not None:
         alt = evaluate_with(req, replace(ctx, company=all_facts))
         if _SEVERITY[alt.status] < _SEVERITY[row.status] or (alt.have and not row.have):

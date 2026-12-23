@@ -52,5 +52,5 @@
 
 ### 6. Integration
 - [x] CI running the four checks. Locked Python packages.
-- [ ] Independent review of the whole branch, fixes, browser walkthrough at desktop and phone width.
-- [ ] `docs/ROADMAP_STATUS.md` updated; audit scores re-measured honestly.
+- [x] Independent review of the whole branch, fixes, browser walkthrough at desktop and phone width.
+- [x] `docs/ROADMAP_STATUS.md` updated; audit scores re-measured honestly.

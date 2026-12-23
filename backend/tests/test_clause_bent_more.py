@@ -132,3 +132,16 @@ def test_a_city_with_its_state_is_one_place_and_and_asks_for_all():
     assert one.places == (("nagpur", "maharashtra"),)
     assert (both.how, len(both.places)) == ("all", 2)
     assert (either.how, len(either.places)) == ("any", 2)
+
+
+@pytest.mark.parametrize("text,want", [
+    ("The successful bidder shall maintain annual turnover of Rs. 5 crore during the contract.", "NEEDS_REVIEW"),
+    ("The selected agency must have an average annual turnover of Rs. 5 crore in each year of the contract.", "NEEDS_REVIEW"),
+    ("Average annual turnover of last three financial years shall be Rs. 5 crore. The successful bidder shall maintain it.", "NON_COMPLIANT"),
+    ("Average annual turnover of last three financial years shall be Rs. 5 crore.", "NON_COMPLIANT"),
+])
+def test_a_duty_of_the_winner_is_no_condition_to_bid(text, want):
+    from tests.golden_verdict.cases import tender, turnover
+    facts = turnover(y2026=1e7, y2025=1e7, y2024=1e7)
+    row = assess(*make_context(tender(), [req("Average annual turnover", "financial", text)], facts, [], [])).rows[0].ev
+    assert row.status == want, row.rationale
