@@ -4,6 +4,7 @@ import { Badge, Button, CostNote, ErrorState, Notice, SkeletonList, useToast } f
 import { useCompileBid, useFinalCheck, useGeneratedDocs } from '../../data/hooks';
 import { formatDateTime, titleCaseSlug } from '../../lib/format';
 import { costState } from '../../lib/costState';
+import { bidFileStale } from '../../lib/verdict';
 import api from '../../services/api';
 import { Paywall } from './Paywall';
 
@@ -75,6 +76,7 @@ export function BidFileTab({ t }) {
 
   return (
     <div className="stack">
+      {bidFileStale(t.summary.bid_file_stale, list) && <Notice tone="warn">{t.summary.bid_file_stale.reason} Make it again before you submit.</Notice>}
       <div className="row-between">
         <p className="muted">Word files you can edit. Sign and stamp them before you upload to the portal.</p>
         <span className="cta-stack">

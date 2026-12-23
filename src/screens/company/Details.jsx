@@ -13,9 +13,8 @@ const BUSINESS_TYPES = [
   'Other',
 ];
 
-// The API fills these in when a yes/no is saved without a number; never show them as real numbers.
-const PLACEHOLDER_REG = ['UDYAM-VERIFIED', 'DPIIT-VERIFIED'];
-const realReg = (v) => (v && !PLACEHOLDER_REG.includes(v) ? v : '');
+const MSME_CATEGORY = ['Micro', 'Small', 'Medium'];
+const MSME_ACTIVITY = [['manufacturing', 'Manufacturing'], ['services', 'Services'], ['trading', 'Trading']];
 
 function toForm(v) {
   return {
@@ -24,9 +23,11 @@ function toForm(v) {
     gstin: v.gstin || '',
     pan: v.pan || '',
     is_msme: v.is_msme ? 'yes' : 'no',
-    msme_reg_no: realReg(v.msme_reg_no),
+    msme_reg_no: v.msme_reg_no || '',
+    msme_category: v.msme_category || '',
+    msme_activity: v.msme_activity || '',
     is_startup: v.is_startup ? 'yes' : 'no',
-    startup_reg_no: realReg(v.startup_reg_no),
+    startup_reg_no: v.startup_reg_no || '',
     location: v.location || '',
     signatory_name: v.signatory_name || '',
     signatory_designation: v.signatory_designation || '',
@@ -63,6 +64,8 @@ function toPayload(f) {
     pan: f.pan,
     is_msme: msme,
     msme_reg_no: msme ? f.msme_reg_no : null,
+    msme_category: msme ? f.msme_category || null : null,
+    msme_activity: msme ? f.msme_activity || null : null,
     is_startup: startup,
     startup_reg_no: startup ? f.startup_reg_no.trim() : null,
     location: f.location.trim(),
@@ -175,6 +178,26 @@ export default function Details({ vault }) {
             {form.is_msme === 'yes'
               ? text('msme_reg_no', 'Udyam number', { upper: true, maxLength: 19, placeholder: 'UDYAM-MH-12-0012345' })
               : <span aria-hidden="true" />}
+            {form.is_msme === 'yes' && (
+              <>
+                <Field label="Category on the certificate" hint="Medium enterprises usually do not get the EMD exemption.">
+                  {(p) => (
+                    <select className="select" value={form.msme_category} onChange={set('msme_category')} {...p}>
+                      <option value="">Choose</option>
+                      {MSME_CATEGORY.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  )}
+                </Field>
+                <Field label="Main activity on the certificate" hint="Traders usually do not get the exemption.">
+                  {(p) => (
+                    <select className="select" value={form.msme_activity} onChange={set('msme_activity')} {...p}>
+                      <option value="">Choose</option>
+                      {MSME_ACTIVITY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    </select>
+                  )}
+                </Field>
+              </>
+            )}
             <YesNo legend="Recognised startup (DPIIT)?" name="is_startup" value={form.is_startup} onChange={(v) => setForm((f) => ({ ...f, is_startup: v }))} />
             {form.is_startup === 'yes'
               ? text('startup_reg_no', 'DPIIT certificate number', { upper: true, placeholder: 'DIPP12345' })

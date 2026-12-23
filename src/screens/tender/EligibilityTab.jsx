@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, ShieldCheck, Check, X, CircleHelp, Minus, Upload, RefreshCw, BadgeCheck } from 'lucide-react';
-import { Badge, Button, CostNote, EmptyState, ErrorState, Notice, SkeletonList, VerdictStamp, useToast } from '../../ui';
+import { ChevronDown, FileDown, ShieldCheck, Check, X, CircleHelp, Minus, Upload, RefreshCw } from 'lucide-react';
+import { Badge, Button, CostNote, EmptyState, ErrorState, Notice, SkeletonList, useToast } from '../../ui';
 import { useCompliance, useRunEligibility } from '../../data/hooks';
 import { formatINRShort } from '../../lib/format';
 import { costState } from '../../lib/costState';
 import { BUCKETS, groupItems, isDisqualifier, shortfallInr } from '../../lib/eligibility';
+import { withoutPath } from '../../lib/verdict';
+import { AnswerButtons, Decision, PathToEligible, WhatIf } from './Decision';
 import { Paywall } from './Paywall';
 import { CitationChip } from './CitationChip';
 import api from '../../services/api';
@@ -23,14 +25,18 @@ const RESULT = {
   SUPERSEDED: { tone: null, icon: Minus, label: 'Changed by corrigendum' },
 };
 
-function companySection(category = '') {
-  const c = category.toLowerCase();
-  if (/financ|turnover|net.?worth|solvency|capacity/.test(c)) return ['/company/finances', 'Add finances'];
-  if (/experience|similar|work|technical|project/.test(c)) return ['/company/works', 'Add completed works'];
-  return ['/company/documents', 'Upload document'];
-}
+const FINANCES = ['/company/finances', 'Update finances'];
+const WORKS = ['/company/works', 'Add completed works'];
+const DOCUMENTS = ['/company/documents', 'Add the paper'];
+const SECTION = {
+  turnover: FINANCES, net_worth: FINANCES, solvency: FINANCES, bid_capacity: FINANCES, working_capital: FINANCES, profit: FINANCES,
+  similar_work: WORKS, experience_years: WORKS, mse_relief: ['/company/details', 'Update details'], registration: ['/company/details', 'Update details'],
+};
+const sectionFor = (kind) => SECTION[kind] || DOCUMENTS;
 
-function required(req) {
+function required(item) {
+  const req = item.requirement;
+  if (item.details?.need) return item.details.need;
   if (!req) return '—';
   if (req.numeric_value != null) {
     const v = /inr|rs|₹|rupee/i.test(req.unit || '') || req.numeric_value >= 100000
@@ -46,12 +52,22 @@ export function EligibilityTab({ t }) {
   const run = useRunEligibility(t.id);
   const matrix = useCompliance(t.id, unlocked);
   const { toast } = useToast();
-  const groups = useMemo(() => groupItems(matrix.data?.items || []), [matrix.data]);
+  const groups = useMemo(() => withoutPath(groupItems(matrix.data?.items || []), matrix.data?.path), [matrix.data]);
   const rerun = costState('eligibility', { unlocked: t.unlocked });
   const recheck = () => run.mutate(undefined, {
     onSuccess: () => toast('Checked again'),
     onError: (e) => e.status !== 402 && toast(e.message, 'error'),
   });
+
+  // What is on screen is always worked out from today's papers. This also saves it, once, for the tender list. Free.
+  const saved = useRef(false);
+  const stale = unlocked && Boolean(matrix.data?.needs_recheck);
+  const { mutate, isPending } = run;
+  useEffect(() => {
+    if (!stale || saved.current || isPending) return;
+    saved.current = true;
+    mutate();
+  }, [stale, isPending, mutate]);
 
   if (!unlocked) {
     return (
@@ -89,35 +105,22 @@ export function EligibilityTab({ t }) {
 
   return (
     <div className="stack">
-      <section className="panel panel-pad elig-summary">
-        <VerdictStamp verdict={m.eligibility_verdict} land />
-        <div className="stack-sm">
-          <span className="verified-tag"><BadgeCheck aria-hidden="true" />Verified · full NIT + your papers</span>
-          <div className="counts" aria-label="Summary">
-            <span><b>{groups.gap.length}</b> real gaps</span>
-            <span><b>{groups.missing.length}</b> papers missing</span>
-            <span><b>{groups.check.length}</b> to check yourself</span>
-            <span><b>{groups.met.length}</b> met</span>
-          </div>
-          {m.disqualification_reasons?.length > 0 && (
-            <ul className="small">
-              {m.disqualification_reasons.map((r) => <li key={r}>{r}</li>)}
-            </ul>
+      {m.decision && (
+        <Decision
+          verdict={m.eligibility_verdict}
+          decision={m.decision}
+          actions={(
+            <div className="row">
+              {recheckBtn('sm')}
+              <Button size="sm" icon={FileDown} onClick={() => api.downloadPreBidDocx(t.id).catch((e) => toast(e.message, 'error'))}>
+                Pre-bid questions (Word)
+              </Button>
+            </div>
           )}
-          <div className="row">
-            {recheckBtn('sm')}
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={Upload}
-              onClick={() => api.downloadPreBidDocx(t.id).catch((e) => toast(e.message, 'error'))}
-            >
-              Download Pre-Bid Letter (.docx)
-            </Button>
-            <span className="xsmall faint">Use it after you update your company details.</span>
-          </div>
-        </div>
-      </section>
+        />
+      )}
+      {m.path?.length > 0 && <PathToEligible tenderId={t.id} path={m.path} routes={m.routes || []} sectionFor={sectionFor} />}
+      <WhatIf tenderId={t.id} />
 
       {BUCKETS.map((b) => {
         const list = groups[b.id];
@@ -132,7 +135,7 @@ export function EligibilityTab({ t }) {
             <div className="req-head" aria-hidden="true">
               <span>Requirement</span><span>Required</span><span>{b.id === 'gap' ? 'You have / short by' : 'You have'}</span><span>Result</span><span />
             </div>
-            <div>{list.map((item) => <ReqRow key={item.id} item={item} bucket={b.id} />)}</div>
+            <div>{list.map((item) => <ReqRow key={item.id} item={item} bucket={b.id} tenderId={t.id} />)}</div>
           </>
         );
         if (b.id === 'na') {
@@ -170,13 +173,14 @@ export function EligibilityTab({ t }) {
   );
 }
 
-function ReqRow({ item, bucket }) {
+function ReqRow({ item, bucket, tenderId }) {
   const [open, setOpen] = useState(false);
   const req = item.requirement || {};
   const r = RESULT[item.status] || RESULT.UNVERIFIED;
-  const [to, cta] = companySection(req.category);
+  const d = item.details || {};
+  const [to, cta] = sectionFor(d.kind);
   const q = item.pre_bid_query_draft;
-  const gap = shortfallInr(item);
+  const short = d.shortfall?.text || (shortfallInr(item) != null ? `Short by ${formatINRShort(shortfallInr(item))}` : null);
   const dq = isDisqualifier(item);
   const evidence = Array.isArray(item.evidence) ? item.evidence : [];
   const cite = { page: req.page_number, clause: req.clause_ref, snippet: req.exact_snippet, status: req.citation_status };
@@ -192,10 +196,10 @@ function ReqRow({ item, bucket }) {
           <span className="req-title">{req.title || 'Requirement'}</span>
           {!req.is_mandatory && <span className="xsmall faint"> · optional</span>}
         </span>
-        <span className="req-col">{required(req)}</span>
+        <span className="req-col">{required(item)}</span>
         <span className="req-col">
           {have}
-          {gap != null && <span className="shortfall">Short by {formatINRShort(gap)}</span>}
+          {short && <span className="shortfall">{short}</span>}
         </span>
         <span><Badge tone={r.tone} icon={r.icon}>{dq ? 'Disqualifier' : r.label}</Badge></span>
         <ChevronDown aria-hidden="true" />
@@ -211,7 +215,7 @@ function ReqRow({ item, bucket }) {
       {open && (
         <div className="req-detail">
           <div className="row-between">
-            <span className="xsmall faint">{req.category}</span>
+            <span className="xsmall faint">{d.kind_label || req.category}</span>
             {bucket !== 'missing' && <CitationChip {...cite} />}
           </div>
           {bucket === 'met' && evidence.length > 0 && (
@@ -221,17 +225,17 @@ function ReqRow({ item, bucket }) {
             </div>
           )}
           {item.rationale && <p><span className="strong">Why: </span>{item.rationale}</p>}
+          {bucket === 'met' && item.user_answer?.answer && <AnswerButtons tenderId={tenderId} requirementId={item.requirement_id} answer={item.user_answer.answer} />}
           {(bucket === 'gap' || bucket === 'missing' || bucket === 'check') && (
             <div className="fix stack-sm">
               <p className="strong">{bucket === 'check' ? 'What to do' : 'How to fix'}</p>
-              {bucket === 'missing' && <p>Add the matching detail or document to your company papers, then re-check. Re-checking is free.</p>}
-              {bucket === 'gap' && <p>If you have a document that meets this, add it and re-check. If not, consider a joint venture partner who meets it, or ask the department to relax it in the pre-bid meeting.</p>}
-              {bucket === 'check' && <p>Open the clause and decide yourself. If your papers cover it, add them so the next check can confirm it.</p>}
+              {d.how_to_fix && <p>{d.how_to_fix}</p>}
               {bucket !== 'missing' && (
                 <div className="row">
                   <Button as={Link} to={to} size="sm">{cta}</Button>
                 </div>
               )}
+              {d.confirmable && <AnswerButtons tenderId={tenderId} requirementId={item.requirement_id} answer={item.user_answer?.answer} />}
               {q && (
                 <details>
                   <summary className="small strong">Draft pre-bid question</summary>

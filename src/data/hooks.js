@@ -181,7 +181,10 @@ export function useUpdateVault() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data) => api.updateCompanyVault(data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.vault }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.vault });
+      qc.invalidateQueries({ queryKey: ['compliance'] });
+    },
   });
 }
 
