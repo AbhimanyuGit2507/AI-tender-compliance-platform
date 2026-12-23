@@ -1043,12 +1043,14 @@ def _definition_left(text: str, words: set[str]) -> list[str]:
     # The object of the definition only: what follows the first full stop is another sentence.
     text = re.sub(r"\s+(?:shall|will)\s+(?:only\s+)?be\s+(?:treated|considered|taken|deemed)\s+as\s+similar\s+works?\b", "", text, flags=re.I)
     first = re.sub(r"\b(?:any|all)\s+(?:(?:type|kind)s?\s+of\s+)?(?=\w+\s+works?\b)", "", (sentences(text) or [text])[0], flags=re.I)
+    # “Security audit of websites / mobile applications” in coastal areas: what follows the quoted kind goes with all of it.
+    first, _, after = first.partition("”") if "”" in first else (first, "", "")
     parts = re.split(r"\b(?:including|along\s+with|together\s+with|with|having)\b", first, maxsplit=1, flags=re.I)
     head = parts[0]
     left = lambda s: residue.leftover(s, ["similar_work"], words=words | _SIMILAR_WORDS)  # noqa: E731
     items = [i for i in re.split(r",|/|\bor\b|\band/or\b", head, flags=re.I) if i.strip()]
     # "roads / drains / culverts works in this district": what trails the list goes with every item of it.
-    trail = re.search(r"\bworks?\s+((?:in|for|from|under|using|through|against|on|to|exclusively|at|by|after|with|as|of\s+(?:an?\s+)?\w+\s+nature)\b.*)$", items[-1], re.I) if len(items) > 1 else None
+    trail = re.search(r"\bworks?\s+((?:in|for|from|under|using|through|against|on|to|exclusively|at|by|after|with|as|of\s+(?:an?\s+)?\w+\s+nature)\b.*)$", items[-1], re.I) or re.search(r"\w[”\"’']?\s+((?:in|at|under|using|through|exclusively|from|done|executed)\b.*)$", items[-1], re.I) if len(items) > 1 else None
     if trail:
         items[-1] = items[-1][:trail.start(1)]
     if len(items) > 1:
@@ -1057,6 +1059,8 @@ def _definition_left(text: str, words: set[str]) -> list[str]:
     out = [] if any(not left(i) and any(residue.singular(x) in shown for x in re.findall(r"[a-zऀ-ॣ]{2,}", i.lower())) for i in items) else (left(head) or [squash(head)[:120]])
     if trail:
         out += left(trail.group(1))
+    if after.strip(" .,;:)"):
+        out += left(after)
     if len(parts) > 1:
         out += residue.leftover(first[len(head):], ["similar_work"], words=words | _SIMILAR_WORDS)
     return out

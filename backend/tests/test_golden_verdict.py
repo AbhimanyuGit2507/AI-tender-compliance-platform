@@ -162,3 +162,13 @@ def test_a_condition_added_to_a_clause_that_passes_is_noticed():
     assert tried > 1500
     assert missed_sentence == []
     assert len(missed_words) / tried <= 0.012, missed_words       # words hung on the end of a definition or a formula
+
+
+@pytest.mark.parametrize("extra", ["in coastal areas", ", done in coastal areas", "at airports"])
+def test_words_after_a_quoted_definition_go_with_all_of_it(extra):
+    by_name = {c.name: c for c in ORDINARY_2}
+    for name in ("nhpc audit ok", "nccs two works ok", "isro building ok"):
+        c = by_name[name]
+        r = copy(c.reqs[0])
+        r.exact_snippet = f"{r.exact_snippet.rstrip(' .')} {extra}."
+        assert run(c).verdict == "ELIGIBLE" and run(replace(c, reqs=[r])).verdict != "ELIGIBLE", name
