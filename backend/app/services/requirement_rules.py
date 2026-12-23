@@ -1473,6 +1473,10 @@ def _similar_work(req: Any, text: str, ctx: Context, primary: bool) -> Evaluatio
                        rationale=f"The tender asks for {rule_text}, {period}. {txt[0].upper() + txt[1:]}.",
                        how_to_fix="If you have finished a work of this size that is not listed, or its name leaves the size out, add it. Otherwise a joint venture partner is the usual route.")
     under = max((v for _, v in (sure or maybe) if v < bar), default=0)
+    if spec.base_inr == 1:      # only a number of works is asked
+        txt = f"{short} more work{'s' if short > 1 else ''} needed"
+        return replace(row, status="NON_COMPLIANT", have=f"{o.count - short} works in the period", confirmable=False, disqualifier=f"Similar work: {txt}", shortfall={"text": txt[0].upper() + txt[1:], "works_needed": short},
+                       rationale=f"The tender asks for {rule_text}, {period}. {txt[0].upper() + txt[1:]}.", how_to_fix="If you have finished more works of this kind in the period, add them in Company › Completed works.")
     more = f"{short} more work{'s' if short > 1 else ''}" if short < o.count else f"{short} work{'s' if short > 1 else ''}"
     txt = f"{more} of {fmt_inr(bar)} or above needed" + (f"; your best below that is {fmt_inr(under)}" if under and short < o.count else
                                                           f"; your best is {fmt_inr(under)}" if under else "")
@@ -1848,11 +1852,11 @@ def _about_company(kind: str, text: str, ctx: Context) -> Evaluation | None:
 
 def _age(text: str, n: int, ctx: Context) -> Evaluation | None:
     """Years of experience or of business: the registration year sets the most it can be, the oldest work of the kind shows what it is."""
-    since, bid = ctx.company.registration_year, ctx.tender.bid_date
+    since, bid, stated = ctx.company.registration_year, ctx.tender.bid_date, ""
     if (on := re.search(r"\b(?:before|as\s+on|prior\s+to|till|upto)\b[^.;]{0,20}?(?=\d)(.{8,14})", text, re.I)) and (day := find_dates(on.group(1))) and bid and day[0].date() <= bid:
-        bid = day[0].date()
+        bid, stated = day[0].date(), on.group(0)
     row = Evaluation("NEEDS_REVIEW", "experience_years", need=f"{n} years of experience", confirmable=True, how_to_fix="Check that your oldest work order or completion certificate covers this period.",
-                     read=[*clause_company._AGE_RES])
+                     read=[*clause_company._AGE_RES, clause_company._ONLY_AGE_RE, stated])
     if not bid:
         return None
     if since and bid.year - since < n:
@@ -1971,7 +1975,7 @@ def _whole_clause(row: Evaluation, text: str, rows: list[Evaluation], kinds: lis
     """
     if row.status not in (*RESOLVED, "NON_COMPLIANT"):
         return row
-    left = _leftover(text, rows, kinds, _used_dates(text, kinds, ctx))
+    left = _leftover(said or text, rows, kinds, _used_dates(text, kinds, ctx))
     if said and said != text:
         title = text[:len(text) - len(said)].lower()
         left = [p for p in left if p.lower() in said.lower() or p.lower() not in title]
@@ -2141,7 +2145,8 @@ def _by_group(req: Any, ctx: Context) -> Evaluation | None:
         lower += text[last:]
     else:
         words = " ".join(lines)
-        usual, lower = " ".join(f"{s.rstrip(' .;')}." for s in parts if s not in lines), " ".join(f"{_GROUP_LINE_RE.sub('', s).strip(' .;')}." for s in lines)
+        usual, lower = " ".join(f"{s.rstrip(' .;')}." for s in parts if s not in lines), " ".join(
+            f"{_GROUP_LINE_RE.sub('', s).strip(' .;')}." for s in parts if s in lines or not rules.find_amounts(s) and not re.search(r"\d\s*%", s))
     c = ctx.company
     names_mse, names_new = bool(relief_sentences._MSE_RE.search(words)), bool(relief_sentences._STARTUP_RE.search(words))
     member = True if names_mse and c.is_mse or names_new and c.is_startup else None if names_mse and c.msme_category is None or names_new and not c.is_startup and c.registration_year is None else False
@@ -2184,6 +2189,11 @@ def _spared(req: Any, ctx: Context) -> Evaluation | None:
                      else (f"Udyam {ctx.company.udyam or 'registration'}", "Attach your Udyam certificate to claim it."))
     free = replace(row, status="EXEMPTION_AVAILABLE", disqualifier=None, shortfall=None, confirmable=False, clause_unclear=False, unread=[], evidence=_ev("registration", proof), how_to_fix=attach)
     if best.effect == "full":
+        # The relief covers this condition only. Any other sentence of the clause still binds.
+        others = [s for s in parts if s not in settled and not re.search(_KIND_WORDS[kind], s, re.I)]
+        if rest := [p for s in others for p in residue.leftover(s, [kind]) if clause_weight.carries(p)]:
+            return replace(free, status="NEEDS_REVIEW", confirmable=True, unread=rest, evidence=[], how_to_fix="Read the clause. If the rest of it is also true for you, confirm it.",
+                           rationale=f"The tender spares {best.who} this condition: {quote}. The clause also says {'; '.join(f'“{p[:120]}”' for p in rest[:3])}, which we did not check.")
         return replace(free, have=f"Relaxed for {best.who}", rationale=f"The tender spares {best.who} this condition: {quote}. {row.rationale}")
     if best.effect == "share" and kind in ("turnover", "net_worth", "solvency", "working_capital"):
         c, k = ctx.company, 1 / best.share

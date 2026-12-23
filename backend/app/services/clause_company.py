@@ -92,7 +92,13 @@ def _places(text: str) -> list[str]:
     return list(_NCR) if any(p in ("ncr", "delhi ncr") for p in out) else out
 
 
+# The clause asks the bidder to have the office; "bills shall be sent to the head office" does not.
+_HAS_OFFICE_RE = re.compile(r"\b(?:have|having|has|possess\w*|maintain\w*|with)\b[^.;]{0,60}?\b(?:offices?|cent(?:re|er)s?|establishments?)\b|\b(?:offices?|cent(?:re|er)s?|establishments?)\b[^.;]{0,60}?\b(?:shall|should|must)\s+be\b", re.I)
+
+
 def office(text: str, company: Any) -> Answer | None:
+    if not any(_HAS_OFFICE_RE.search(s) for s in text.split(";")[1:] or [text]):
+        return None
     m = _OFFICE_RE.search(text) or _LIMITS_RE.search(text)
     if not m:
         return None
@@ -155,7 +161,13 @@ _AGE_RES = (re.compile(rf"\b{_STANDING}\b[^.;]{{0,200}}?\b{_AGE}{_N}\s*{_YEARS}"
 _ONLY_AGE_RE = re.compile(rf"\b(?:in\s+existence|in\s+operation|incorporated|established|registered)\b\s*(?:in\s+india\s+)?(?:as\s+(?:such|an?|the)\s+(?:\w+\s+){{0,2}})?{_AGE}{_N}\s*{_YEARS}|\b{_N}\s*{_YEARS}\s*(?:old|of\s+existence|in\s+existence)\b", re.I)
 
 
+# The age of a person, a product or another firm is not the age of the bidder.
+_NOT_THE_BIDDER_RE = re.compile(r"\b(?:offered|models?|products?|equipments?|machine\w*|brands?|makes?|oem|engineers?|managers?|personnel|staff|employees?|supervisors?|experts?|consultants?|team|operators?|technicians?|key|warrant\w*|guarantee\w*|liability|maintenance\s+period|promoters?|directors?)\b", re.I)
+
+
 def years_asked(text: str) -> int | None:
+    if _NOT_THE_BIDDER_RE.search(text):
+        return None
     for rx in (*_AGE_RES, _ONLY_AGE_RE):
         for m in rx.finditer(text):
             # "works completed during the last 7 years" is a period to look in, not an age.

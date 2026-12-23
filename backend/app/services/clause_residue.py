@@ -104,7 +104,7 @@ _VOCAB: dict[str, frozenset[str]] = {
         work revenue operations contractor's bidder's estimated cost value put receipts business turnovers
         औसत वार्षिक टर्नओवर टर्न ओवर सकल बिडर न्यूनतम प्राक्कलित अनुमानित पूर्ववर्ती यानि समाप्त कारोबार वित्तीय"""),
     "location": _words("""office offices registered branch local regional head corporate principal service project centre center establishment establishments located situated based presence geographic geographical limits limit
-        boundary where need be the jurisdiction state city district least one within services service provided set up working functional"""),
+        boundary where need be the jurisdiction least one within services service provided set up working functional"""),
     "net_worth": _CERTIFIED | _words("net worth networth financially capability capacity standing"),
     "solvency": _words("""solvency solvent certificate certificates bank banks banker bankers bankers' issued certified amounting worth financially capability capacity standing
         letter current valid commercial schedule estimated cost put
@@ -192,7 +192,7 @@ _JV_RULE_RE = re.compile(rf"(?:\b(?:the\s+)?(?:formation\s+of\s+|participation\s
                          r"(?::|-|–|(?:is|are|shall|will|may|can)\s+)?\s*(?:not\s+|also\s+|be\s+)*(?:allowed|permitted|accepted|acceptable|considered|entertained|eligible|applicable|permissible)"
                          rf"|\bno\s+{_JV}\b(?:\s*(?:/|or)\s*{_JV})*(?:\s+(?:is|are|shall\s+be|will\s+be)\s+(?:allowed|permitted|accepted|considered|entertained))?)", re.I)
 # From here on the sentence speaks to a joint venture only.
-_JV_SCOPE_RE = re.compile(rf"\b(?:in\s+(?:the\s+)?case\s+of|in\s+case|if|for|where)\b[^.;]{{0,40}}?\b{_JV}\b|\b(?:the\s+)?(?:lead|each|every|all|other)\s+(?:the\s+)?(?:partner|member)s?\b|\b(?:partner|member)s?\s+of\s+(?:the\s+)?{_JV}\b|"
+_JV_SCOPE_RE = re.compile(rf"\b(?:in\s+(?:the\s+)?case\s+of|in\s+case|if|for|where)\b[^.;]{{0,40}}?(?<!\bas\sa\s)\b{_JV}\b|\b(?:the\s+)?(?:lead|each|every|all|other)\s+(?:the\s+)?(?:partner|member)s?\b|\b(?:partner|member)s?\s+of\s+(?:the\s+)?{_JV}\b|"
                           rf"\b(?:the\s+)?{_JV}\s+(?:shall|must|should|may|can|agreement|partners?|members?|mou|has|have|to)\b|\ba\s+{_JV}\s+(?:shall|must|should)\b", re.I)
 _SOLO_AGAIN_RE = re.compile(r"[,;:]?\s*\b(?:and|but|while|whereas|however|further|also)\b,?\s+(?:that\s+)?(?:the\s+|a\s+|every\s+|any\s+)?(?:sole\s+|single\s+|individual\s+)?(?:bidder|tenderer|contractor|applicant|firm|company|work)s?\s+"
                             r"(?:must|shall|should|has|have|is|are|will|also)\b", re.I)
@@ -201,6 +201,9 @@ _TOKEN_RE = re.compile(r"[a-z]+(?:['’][a-z]+)?|\d+(?:[.,]\d+)*\s*%?|[ऀ-ॣ]+
 
 # Plain words that still make a condition when they stand together: what the bidder must be, or whose figure is meant.
 _HIDDEN_RE = re.compile(r"\b(?:be|is|are|being)\s+(?:an?\s+)?(?:\w+\s+){0,3}?(?:company|firm|agency)\b|\bholding\s+(?:company|firm)\b|\b(?:its|their|his)\s+(?:contractors?|clients?|company|firm)\b", re.I)
+
+
+_LOSS_RE = re.compile(r"\b(?:no|without|nil|not\s+(?:show|have|suffer|incur)\w*)\s+(?:any\s+|a\s+)?(?:\w+\s+)?loss(?:es)?\b", re.I)
 
 
 def singular(word: str) -> str:
@@ -236,13 +239,16 @@ def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pat
     The pieces of `text` no rule understood, as they stand in the clause. `kinds` are the rules that read it, `read` the
     exact phrases those rules used, `words` further words that are answered (the name of the matching work).
     """
-    t, now, known = _uncut(text, list(kinds), read, words)
-    return _pieces(t, now, known, set(used)) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)]
+    kinds = list(kinds)
+    t, now, known = _uncut(text, kinds, read, words)
+    # "balance sheets showing no loss" stands in a line on papers and still asks for a result.
+    losses = [] if "profit" in kinds else [m.group(0) for m in _LOSS_RE.finditer(t)]
+    return _pieces(t, now, known, set(used)) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)] + losses
 
 
 # Words that let a bidder in by another door, whatever stands around them. A failure is not final while one of them is unread.
 _LETS_IN_RE = re.compile(
-    r"\bneed(?:s|ed)?\s+not\b|\bnot\s+(?:be\s+)?(?:necessary|required|needed|essential|mandatory|compulsory|insisted|applicable|apply)\b|\bnot\s+(?:a\s+)?bar\b|"
+    r"\bnot\s+(?:\w+\s+){0,4}?(?:reject\w*|disqualif\w*|ineligible|debarred|grounds?)\b|\bneed(?:s|ed)?\s+not\b|\bnot\s+(?:be\s+)?(?:necessary|required|needed|essential|mandatory|compulsory|insisted|applicable|apply)\b|\bnot\s+(?:a\s+)?bar\b|"
     r"\b(?:also|even|equally|still)\s+(?:be\s+)?(?:accept\w*|consider\w*|count\w*|eligible|qualif\w*|admissible|allowed|taken|treated|recogni[sz]\w*|reckon\w*|suffic\w*|do\b)|"
     r"\b(?:may|can|could)\s+(?:also\s+|however\s+)?(?:be\s+)?(?:accept\w*|consider\w*|count\w*|taken|relax\w*|reckon\w*|club\w*|add\w*|met|satisf\w*|qualif\w*|rely|use)|"
     r"\b(?:may|can|could|might|reserves?\s+the\s+right\s+to|at\s+(?:its|his|their)\s+discretion)\s+(?:also\s+|however\s+)?(?:be\s+)?(?:overlook\w*|ignor\w*|permit\w*|allow\w*|condon\w*|disregard\w*|admit\w*|agree\w*|treat\w*|recogni[sz]\w*|extend\w*)|\bshortfalls?\b|\btoleran\w*|\bmarginal\w*|\bdiscretion\w*|"

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 _PRIVATE_RE = re.compile(r"\b(?:pvt|private|llp|builders?|developers?|promoters|housing\s+society|associates|& ?sons|traders|individual|shri|smt)\b", re.I)
-_TRADE_NAME_RE = re.compile(r"\b(?:enterprises|industries|limited|ltd|infra\w*|constructions?|engineers)\b", re.I)
+_TRADE_NAME_RE = re.compile(r"\b(?:enterprises|industries)\b", re.I)
 _PUBLIC_RE = re.compile(
     r"\b(?:pwd|cpwd|nhai|mes|railways?|municipal\w*|corporation|nigam|board|department|dept|govt|government|authority|"
     r"parishad|panchayat|palika|ministry|zila|zilla|council|mandal|vibhag|psu|ntpc|ongc|bhel|iocl|sail|water\s+resources|"

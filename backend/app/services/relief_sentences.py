@@ -59,8 +59,14 @@ _SHUTS_RE = re.compile(r"\b(?:shall|will|are|is|must|should|would)\s+not\s+(?:be
 _FEES_ONLY_RE = re.compile(r"\bexempt\w*\s+from\s+(?:(?:payment|submission)\s+of\s+)?(?:the\s+)?(?:(?:tender|bid|document|processing|emd|earnest|money|deposit|security|fees?|cost|and|or|of|/|&|,|\(|\))[\s,/&]*)+only\b", re.I)
 
 
+# "Any shortfall will not be considered a ground for rejection": two negatives, and the bidder is let in.
+_NOT_SHUT_RE = re.compile(r"\breject\w*|\bdisqualif\w*|\bineligib\w*|\bdebar\w*|\bshort\s*fall\w*|\bfall\w*\s+short\b|\bdeficien\w*|\bdeviat\w*|\bnon\s*-?\s*(?:responsive|complian\w+)|\bgrounds?\b", re.I)
+
+
 def refuses(sentence: str) -> bool:
     """"No relaxation to MSEs", "the usual concession will not be given": nobody is spared anything."""
+    if _NOT_SHUT_RE.search(sentence):
+        return bool(_REFUSES_RE.search(sentence)) and not re.search(r"\bnot\b", _REFUSES_RE.sub(" ", sentence), re.I) and not re.search(r"\b(?:but|except|unless|otherwise|provided)\b", sentence, re.I)
     rest = _SHUTS_RE.sub(" ", _FEES_ONLY_RE.sub(" ", sentence))
     if rest != sentence and not re.search(r"\b(?:but|except\w*|unless|otherwise|provided|however|relax\w*|waive\w*|also\s+be|need\s+not)\b", rest, re.I) and (_FEES_ONLY_RE.search(sentence) or not re.search(r"\bexempted\b", rest, re.I)):
         return True
@@ -131,6 +137,8 @@ def settle(sentence: str, company: Any) -> Relief | None:
             return Relief("none", who)
         if not mine:
             member, missing = None, "the State of your Udyam registration"
+    elif member and re.search(r"\b(?:of|in|from|within)\s+(?:this|that|the|our)\s+(?:state|district)\b(?!\s+(?:govt|government))", sentence, re.I):
+        member, missing = None, "the State of your Udyam registration"
     elif member and _STATE_RE.search(sentence) and re.search(r"\bstate\s+of\b", sentence, re.I):
         member, missing = None, "the State of your Udyam registration"
     if member and _OWNED_RE.search(sentence):

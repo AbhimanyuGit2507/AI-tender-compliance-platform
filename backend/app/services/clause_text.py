@@ -21,7 +21,7 @@ WORD_NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "sev
 _NUM_WORDS = "|".join(sorted(WORD_NUM, key=len, reverse=True))
 
 _ABBREV = re.compile(r"(?:\b(?:rs|no|nos|cl|sr|sl|viz|ltd|pvt|dr|mr|st|govt|dept|approx|min|max|i\.e|e\.g|m/s|para|"
-                     r"art|sec|cr|lac|dt|dtd)|\b[a-z]|(?<!\w)(?:रु|रू|सं|क्र|नं))$", re.I)
+                     r"art|sec|cr|lac|dt|dtd)|(?<!&)(?<!& )\b[a-z]|(?<!\w)(?:रु|रू|सं|क्र|नं))$", re.I)
 
 
 def fmt_inr(v: float | int | None) -> str:
