@@ -51,7 +51,7 @@ PERPETUAL = {"gst", "pan", "tan", "udyam", "epf", "esic", "startup", "incorporat
 
 _SIMPLE: tuple[tuple[str, str], ...] = (
     ("gst", r"\bgst(?:in|n)?\b|goods\s+(?:and|&)\s+services?\s+tax|जीएसटी"),
-    ("pan", r"\bpan\b(?!\s*-?\s*india)|permanent\s+account\s+number|पैन"),
+    ("pan", r"\bpan\b(?!\s*-?\s*india)|permanent\s+account\s+number|पैन|स्थायी\s+(?:खाता|लेखा)\s+(?:संख्या|क्रमांक|नंबर)"),
     ("tan", r"\btan\b(?!\s*k)"),
     ("udyam", r"\budyam\b|\bmsme\b|\bmses?\b|उद्यम"),
     ("epf", r"\bepfo?\b|(?:employees?['’]?s?\s+)?provident\s+fund(?:\s+organi[sz]ation)?|\bpf\b(?!\s*c)"),
