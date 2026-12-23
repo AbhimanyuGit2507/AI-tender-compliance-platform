@@ -25,6 +25,7 @@ KIND_DAILY_REMINDERS = "daily_reminders"
 KIND_LEDGER_RECONCILE = "ledger_reconcile"
 KIND_DAILY_LIFECYCLE = "daily_lifecycle"
 KIND_GUEST_CLEANUP = "guest_cleanup"
+KIND_VERDICT_REFRESH = "verdict_refresh"
 KIND_WEEKLY_SUMMARY = "weekly_summary"
 
 
@@ -71,6 +72,7 @@ async def tick(now: datetime | None = None) -> list[str]:
         (KIND_LEDGER_RECONCILE, "ledger-reconcile", settings.reconcile_hour_ist),
         (KIND_DAILY_LIFECYCLE, "lifecycle", settings.lifecycle_hour_ist),
         (KIND_GUEST_CLEANUP, "guest-cleanup", settings.reconcile_hour_ist),
+        (KIND_VERDICT_REFRESH, "verdict-refresh", settings.reconcile_hour_ist),
     )
     if local.weekday() == 0:  # Mondays
         schedule += ((KIND_WEEKLY_SUMMARY, "weekly", settings.weekly_summary_hour_ist),)

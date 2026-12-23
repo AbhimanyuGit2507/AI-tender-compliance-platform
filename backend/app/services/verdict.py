@@ -12,13 +12,25 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 from app.services.clause_text import req_text, sentences
 from app.services.company_profile import CompanyProfile, CompanyWork, build_profile
 from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage, TenderView, emd_position, evaluate, experience_relief, reserved_for_mse
 
-ENGINE_VERSION = 3      # raise when a rule changes, so that stored verdicts are worked out again
+_RULE_FILES = ("verdict.py", "requirement_rules.py", "compliance_rules.py", "company_profile.py", "credentials.py", "money_parse.py",
+               "dates_parse.py", "clause_*.py", "relief_*.py", "work_*.py")
+
+
+def _engine_version() -> str:
+    """The rules' own source, so that a changed rule always works stored verdicts out again. Nobody has to remember a number."""
+    here = Path(__file__).parent
+    files = sorted({f for pattern in _RULE_FILES for f in here.glob(pattern)})
+    return hashlib.sha256(b"".join(f.name.encode() + f.read_bytes() for f in files)).hexdigest()[:16]
+
+
+ENGINE_VERSION = _engine_version()
 
 ELIGIBLE, NOT_ELIGIBLE, OPEN, NO_PAPERS = "ELIGIBLE", "NOT_ELIGIBLE", "CONDITIONALLY_ELIGIBLE", "PROFILE_INCOMPLETE"
 

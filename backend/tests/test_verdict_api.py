@@ -170,3 +170,90 @@ async def test_unread_pages_hold_back_eligible():
         m = (await c.get(f"/api/compliance/{tid}", headers=h)).json()
     assert m["eligibility_verdict"] == "CONDITIONALLY_ELIGIBLE"
     assert m["decision"]["confidence"]["level"] == "low" and "3 pages" in m["decision"]["reasons"][0]["text"]
+
+
+async def _saved(tid):
+    async with db_session() as db:
+        return (await db.get(Tender, tid)).summary_jsonb
+
+
+async def _raise_turnover(tenant):
+    async with db_session() as db:
+        for f in (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant))).scalars():
+            f.numeric_value = 6 * CR
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_opening_the_tender_saves_a_verdict_that_went_stale():
+    tenant, tid, h = await setup(facts=turnover(3 * CR))
+    async with client() as c:
+        await c.post(f"/api/compliance/{tid}/check", headers=h)
+        await _raise_turnover(tenant)
+        t = (await c.get(f"/api/tenders/{tid}", headers=h)).json()
+        assert "CONDITIONALLY_ELIGIBLE" in json.dumps(t)  # what the header stamp shows
+        assert (await _saved(tid))["eligibility_verdict"] == "CONDITIONALLY_ELIGIBLE"
+        assert (await c.get(f"/api/compliance/{tid}", headers=h)).json()["needs_recheck"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_is_not_rewritten_after_the_bid_was_sent():
+    """"Was our verdict right?" is asked about what we said then."""
+    tenant, tid, h = await setup(facts=turnover(3 * CR))
+    async with client() as c:
+        await c.post(f"/api/compliance/{tid}/check", headers=h)
+        async with db_session() as db:
+            (await db.get(Tender, tid)).bid_stage = "submitted"
+            await db.commit()
+        await _raise_turnover(tenant)
+        assert (await c.get(f"/api/tenders/{tid}", headers=h)).status_code == 200
+    assert (await _saved(tid))["eligibility_verdict"] == "NOT_ELIGIBLE"
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_worked_out_for_a_check_that_was_not_paid():
+    _, tid, h = await setup(pay=False, facts=turnover(6 * CR))
+    async with client() as c:
+        assert (await c.get(f"/api/tenders/{tid}", headers=h)).status_code == 200
+    assert "eligibility_verdict" not in await _saved(tid)
+
+
+@pytest.mark.asyncio
+async def test_nightly_refresh_saves_open_tenders(monkeypatch):
+    from app.services import eligibility
+    tenant, tid, h = await setup(facts=turnover(3 * CR))
+    async with client() as c:
+        await c.post(f"/api/compliance/{tid}/check", headers=h)
+    await _raise_turnover(tenant)
+    assert await eligibility.refresh_open_verdicts() >= 1
+    assert (await _saved(tid))["eligibility_verdict"] == "CONDITIONALLY_ELIGIBLE"
+
+
+def test_a_changed_rule_changes_the_engine_version(monkeypatch, tmp_path):
+    """Every module that decides a verdict is part of the version, so a rule change is never missed."""
+    import re
+    import shutil
+    from pathlib import Path
+
+    from app.services import verdict
+    for f in Path(verdict.__file__).parent.glob("*.py"):
+        shutil.copy(f, tmp_path / f.name)
+    monkeypatch.setattr(verdict, "__file__", str(tmp_path / "verdict.py"))
+    assert verdict._engine_version() == verdict.ENGINE_VERSION
+    used, todo = set(), ["verdict"]
+    while todo:  # what the rules import from each other, at the top of each file
+        path = tmp_path / f"{todo.pop()}.py"
+        if path.stem in used or not path.exists():
+            continue
+        used.add(path.stem)
+        source = path.read_text()
+        todo += re.findall(r"^from app\.services\.(\w+) import", source, re.M)
+        for names in re.findall(r"^from app\.services import (.+)$", source, re.M):
+            todo += [n.split(" as ")[0].strip() for n in names.split(",")]
+    assert {"requirement_rules", "clause_residue", "work_size"} <= used
+    for name in used:
+        path = tmp_path / f"{name}.py"
+        before = path.read_bytes()
+        path.write_bytes(before + b"\n# changed\n")
+        assert verdict._engine_version() != verdict.ENGINE_VERSION, name
+        path.write_bytes(before)
