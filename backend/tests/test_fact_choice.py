@@ -94,3 +94,19 @@ def test_rival_amounts_are_blank_with_a_note_whatever_the_ai_chose():
 def test_an_amount_must_be_called_emd(page, quote, emd, noted):
     f = settle(page, quote, emd_inr=emd if emd == 400000 else 400000 if "4,00,000" in page else 500000)
     assert f.emd_inr == emd and ("emd" in f.fact_notes) is noted
+
+
+@pytest.mark.parametrize("line,fee,shown", [
+    ("Tender Fee: Rs. 2,000 + 18% GST = Rs. 2,360/-", 2360, "₹2,360 (₹2,000 + 18% GST)"),
+    ("Cost of tender document: Rs. 2,000/- plus GST @ 18% (Total Rs. 2,360)", 2360, "₹2,360 (₹2,000 + 18% GST)"),
+    ("Tender fee Rs. 2,000/- + 18% GST", 2000, "₹2,000 + 18% GST"),
+    ("Tender Fee: Rs. 2,000 + 18% GST = Rs. 9,360/-", None, None),  # a sum that does not come out is not a total
+])
+@pytest.mark.parametrize("ai", [None, 2000, 2360])
+def test_the_tender_fee_with_gst(line, fee, shown, ai):
+    f = TenderFacts(title="T", tender_fee_inr=ai, citations={"tender_fee": {"page_number": 1, "source_snippet": line}} if ai else {})
+    IngestionEngine.reconcile_facts(None, f, [line])
+    if fee:
+        assert (f.tender_fee_inr, f.tender_fee_display) == (fee, shown) or (ai == 2360 and "2,360" not in line)
+    else:
+        assert f.tender_fee_inr in (None, 2000) and "GST" not in (f.tender_fee_display or "")

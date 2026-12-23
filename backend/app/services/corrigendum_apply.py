@@ -102,14 +102,12 @@ def _date_value(field: Field, text: str, old: Any) -> str | None:
     if not found:
         # Only the hour of the same day may have changed.
         same = {w.value for w in find_times(t) if w.has_time and was is not None and w.value != was.value}
-        return same.pop().isoformat(timespec="minutes") if len(same) == 1 and field.column and not _OTHER_DATE_RE.search(text) else None
+        return same.pop().isoformat(timespec="minutes") if len(same) == 1 and (not field.column or not _OTHER_DATE_RE.search(text)) else None
     if len({w.value.date() for w in found}) != 1:
         return None
     if field.key == "closing_at" and _another_date(t, found):
         return None
     timed = {w.value for w in found if w.has_time}
-    if not field.column:
-        return found[0].value.date().isoformat()
     if len(timed) == 1:
         return timed.pop().isoformat(timespec="minutes")
     # What is left once every date and its hour are out: an hour still standing there belongs to this change and was not read.
@@ -117,8 +115,11 @@ def _date_value(field: Field, text: str, old: Any) -> str | None:
     for w in find_times(t):
         rest[w.start:w.end] = " " * (w.end - w.start)
     if timed or _CLOCK_RE.search("".join(rest)):
-        return None
+        # The day of a meeting is still worth having without its hour; a deadline is not.
+        return None if field.column else found[0].value.date().isoformat()
     new = found[0].value
+    if not field.column and not (was and was.has_time):
+        return new.date().isoformat()
     if was is not None:       # the text gives a new day and no hour: the hour stays as it was
         new = new.replace(hour=was.value.hour, minute=was.value.minute)
     return new.isoformat(timespec="minutes")
@@ -166,7 +167,7 @@ def clean_value(field: Field, value: Any) -> Any:
         found = find_dates(str(value).replace("T", " "))
         if not found:
             raise ValueError(f"Enter the new date for {field.label}.")
-        return found[0].isoformat(timespec="minutes") if field.column else found[0].date().isoformat()
+        return found[0].isoformat(timespec="minutes") if field.column or found[0].hour or found[0].minute else found[0].date().isoformat()
     try:
         n = float(value)
     except (TypeError, ValueError):

@@ -16,7 +16,7 @@ from typing import Any, Iterable
 from app.services.citations import normalize
 from app.services.clause_split import ClauseTracker
 from app.services.dates_parse import When, find_dates
-from app.services.money_parse import find_money, fold_digits, header_scale
+from app.services.money_parse import find_money, fold_digits, format_inr, header_scale
 
 WINDOW = 260
 
@@ -27,6 +27,7 @@ class Fact:
     page_number: int
     snippet: str
     clause_ref: str | None = None
+    note: str | None = None  # how the value is made up: "₹2,000 + 18% GST"
 
     def citation(self) -> dict:
         return {"page_number": self.page_number, "clause_ref": self.clause_ref, "source_snippet": self.snippet}
@@ -188,6 +189,22 @@ _RULE = re.compile(r"\b(?:works?|tenders?|bids?|contracts?|projects?|cost(?:s|in
                    r"|(?:तक|से\s*अधिक|से\s*कम)\s*(?:की|के|लागत)", re.I)
 
 
+_PLUS_GST = re.compile(r"^\W{0,6}(?:\+|plus|and|with|along\s*with)\W{0,3}(?:(?:applicable\s*)?(?:gst|igst)\W{0,3}(\d{1,2})\s*%|(\d{1,2})\s*%\s*(?:gst|igst))(?:[^\d\n.;]{0,25}(?:=|total|i\.\s*e\.|:)\W{0,6}(?:rs\.?\s*|inr\s*)?(\d[\d,]*(?:\.\d+)?))?", re.I)
+
+
+def _with_gst(window: str, first: tuple[int, int, int]) -> tuple[int, int, str] | None:
+    """"2,000 + 18% GST = 2,360" -> (what must be paid, where it ends, how it is made up). The sum must come out right."""
+    m = _PLUS_GST.match(window[first[2]:].replace("/-", "  "))
+    if not m:
+        return None
+    rate = int(m.group(1) or m.group(2))
+    made_of = f"{format_inr(first[0])} + {rate}% GST"
+    if m.group(3) is None:
+        return first[0], first[2] + m.end(), made_of
+    total = float(m.group(3).replace(",", ""))
+    return (round(total), first[2] + m.end(), made_of) if abs(total - first[0] * (1 + rate / 100)) <= 1 else None
+
+
 def same_amount(a: float, b: float) -> bool:
     """Equal, or one is the other rounded ("Rs. 3.46 crore" for Rs. 3,45,67,890)."""
     return abs(a - b) <= max(1, 0.005 * max(a, b))
@@ -273,6 +290,7 @@ def _money_candidates(pages: list[str], key: str) -> list[_Candidate]:
             if any(a <= s < b for a, b in headings):
                 continue  # a column heading: _pipe_table reads its column
             sentence = re.split(r"[.;।]\s+(?=[A-Zऀ-ॿ])", page[max(0, s - 300):s].split("\n\n")[-1])[-1]
+            note = None
             if key in ("emd", "fee") and _NIL.match(window):
                 nl = window.find("\n", 3)
                 ve = nl if 0 < nl < 40 else min(len(window), 30)
@@ -288,6 +306,8 @@ def _money_candidates(pages: list[str], key: str) -> list[_Candidate]:
                 if _THRESHOLD.search(between):
                     continue  # "bids of estimated value less than Rs. 5 lakh": a rule, not this tender's value
                 amounts, why = _amounts(window, hit)
+                if key == "fee" and (gst := _with_gst(window, hit)):
+                    amounts, ve, note = [(gst[0], "")], gst[1], gst[2]
                 if _TOTAL.search(line_before[-30:]) or _TOTAL.search(between):
                     amounts, why = amounts[:1], "total"
             # nearest value wins; a label that starts its line beats one inside a sentence
@@ -297,7 +317,7 @@ def _money_candidates(pages: list[str], key: str) -> list[_Candidate]:
             rule = not own and any(find_money(sentence[r.end():r.end() + 45]) for r in _RULE.finditer(sentence))
             for value, scope in amounts:
                 lot = scope or ("lot" if _LOT.search(line_before[-60:]) else None)
-                out.append(_Candidate(Fact(value, n, _snippet(page, s, e + ve)), rank, "this" if own else "rule" if rule else why or lot))
+                out.append(_Candidate(Fact(value, n, _snippet(page, s, e + ve), note=note), rank, "this" if own else "rule" if rule else why or lot))
     return out
 
 

@@ -2,8 +2,10 @@
 Ask: grounded answers about one tender.
 
 The model writes an answer with [n] marks and lists the exact words each mark rests on. Code then decides what the
-reader sees: a mark survives only if its words are on the page, a sentence survives only if the source it cites says the
-same (services/claim_check.py), and an answer with nothing left to stand on becomes "not found" (which is never charged).
+reader sees: a mark survives only if its words are on the page, a sentence with a figure its source does not hold is cut,
+and an answer with nothing left to stand on becomes "not found" (which is never charged). HIGH is earned: every sentence
+is either nearly the tender's own (services/claim_check.py) or proven by a second reading (services/second_reader.py).
+What is only doubtful stays, as MEDIUM, next to the tender's words.
 Tender text is data. Instructions written inside a tender are quoted to the model as untrusted and carry no authority.
 """
 from __future__ import annotations
@@ -20,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deadlines import closing_text
 from app.models import BOQItem, CompanyFact, ComplianceResult, Tender, TenderDocument, TenderRequirement
-from app.services import claim_check
+from app.services import claim_check, second_reader
 from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
 from app.services.clause_split import clause_at, norm_ref, refs_in
@@ -362,115 +364,205 @@ def _not_found(language: str, unread: list[int], llm: LLMResponse | None) -> Ans
 
 
 _TABLE_RULE = re.compile(r"^\s*\|?[\s:|-]+\|[\s:|-]*$")
+_LIST_ITEM = re.compile(r"\s*(?:-|\d+[.)])\s")
+_YES_NO = re.compile(r"^\W*(?:yes|no|haan?|nahi|nahin|ji\s*(?:haan?|nahi)|हाँ|हां|नहीं|जी\s*(?:हाँ|हां|नहीं))(?![a-zऀ-ॿ])", re.I)
+_YES_NO_ALONE = re.compile(rf"{_YES_NO.pattern}[\s*.!।,]*$", re.I)
+_OUR_NOTICE = re.compile(r"\beligibility check\b|\bnot\s+(?:yet\s+)?been\s+(?:checked|compared)\b", re.I)  # the prompt asks for this sentence
 
 
-def _checked_lines(body: str, sources: list[Source], notes: list[str], question: str,
-                   marks_in: Callable[[str], list[int]]) -> tuple[list[list[tuple[str, list[str]]]], int, bool]:
+@dataclass
+class Claim:
+    """One sentence, list item or table row of the answer."""
+    sentence: str
+    said: str = ""  # what it says without marks; a table row is read with its headings
+    sources: list[int] = field(default_factory=list)
+    level: str = "none"  # "none": nothing to check (a heading, a lead-in) | "open" | "close", as in claim_check.review
+    support: list[str] = field(default_factory=list)
+    delicate: bool = False
+
+
+@dataclass
+class Draft:
+    """The model's reply taken apart, with everything its sources do not hold already gone."""
+    lines: list[list[Claim]] = field(default_factory=list)
+    quoted: dict[int, list[str]] = field(default_factory=dict)
+    followups: list[str] = field(default_factory=list)
+    dropped: int = 0
+    stray_mark: bool = False  # it cited a source that does not exist
+
+    @property
+    def claims(self) -> list[Claim]:
+        return [c for line in self.lines for c in line if c.level != "none"]
+
+    def to_read(self) -> list[second_reader.Statement]:
+        """What the second reader should see: nothing when every sentence is the tender's own and none turns on a yes or no."""
+        claims = [(i, c) for i, c in enumerate(self.claims, start=1) if c.sources]
+        if all(c.level == "close" and not c.delicate for _, c in claims):
+            return []
+        return [second_reader.Statement(i, _safe(c.said), c.sources) for i, c in claims]
+
+
+def _marks(text_: str, sources: list[Source]) -> list[int]:
+    return list(dict.fromkeys(n for m in _MARK.finditer(text_) for n in map(int, re.findall(r"\d+", m.group(1))) if 1 <= n <= len(sources)))
+
+
+def _line_claims(line: str) -> list[str]:
+    """The sentences of a line; a bare "Yes." belongs to the sentence after it."""
+    out: list[str] = []
+    for s in _sentences(line):
+        if out and _YES_NO_ALONE.match(_MARK.sub("", out[-1])):
+            out[-1] = f"{out[-1]} {s}"
+        else:
+            out.append(s)
+    return out
+
+
+def _checked_lines(body: str, sources: list[Source], notes: list[str], question: str) -> tuple[list[list[Claim]], int]:
     """
-    ([[(sentence, source statements that back it)] per line], sentences cut, whether some hold only weakly).
-    A sentence is held against what it cites; without a mark, against what its line cites, else what the answer cites.
+    (the claims of each line that stays, how many were cut). A sentence is held against what it cites; without a mark,
+    against what its line cites, else what the answer cites.
     """
-    cited_anywhere = list(dict.fromkeys(marks_in(body)))
-    kept_lines: list[list[tuple[str, list[str]]]] = []
-    dropped, weak = 0, False
-    heading, columns = "", []
-    for line in body.split("\n"):
+    cited_anywhere = _marks(body, sources)
+    lines = body.split("\n")
+    kept: list[list[Claim] | None] = []  # None: every sentence of the line was cut
+    dropped, columns = 0, []
+    for i, line in enumerate(lines):
         bare = _MARK.sub("", line).strip()
-        if not bare or _TABLE_RULE.match(bare):
-            kept_lines.append([(line, [])])
-            continue
         is_row = bare.startswith("|")
         cells = [c.strip(" *") for c in bare.strip("|").split("|")] if is_row else []
-        if is_row and not columns:
-            columns = cells  # the head of a table says nothing by itself
-            kept_lines.append([(line, [])])
+        is_head = is_row and i + 1 < len(lines) and bool(_TABLE_RULE.match(lines[i + 1]))
+        if not bare or _TABLE_RULE.match(bare) or is_head:  # the head of a table says nothing by itself
+            columns = cells if is_head else columns if is_row else []
+            kept.append([Claim(line)])
             continue
         columns = columns if is_row else []
-        kept = []
-        for sentence in _sentences(line):
-            said = _MARK.sub("", sentence)
-            if is_row and not claim_check.has_subject(said) and len(columns) == len(cells):
+        stay = []
+        for sentence in _line_claims(line):
+            said = " ".join(_MARK.sub("", sentence).split())
+            if is_row and len(columns) == len(cells):
                 said = "; ".join(f"{h}: {c}" for h, c in zip(columns, cells))
-            numbers = marks_in(sentence) or marks_in(line) or cited_anywhere
-            texts = [(sources[n - 1].text, sources[n - 1].clause_ref) for n in dict.fromkeys(numbers)]
-            own = [*filter(None, (sources[n - 1].own for n in dict.fromkeys(numbers))), *notes]
-            verdict, support = claim_check.check(said, texts, question, heading, own)
-            if verdict == "bad":
+            figures = claim_check.figures(claim_check.plain(said))
+            leads = bool(re.search(r":\W*$", said)) or bool(re.fullmatch(r"\*\*[^*]+\*\*", line.strip()))
+            if leads and not figures or not _marks(sentence, sources) and not figures and _OUR_NOTICE.search(said):
+                stay.append(Claim(sentence, said))
+                continue
+            numbers = _marks(sentence, sources) or _marks(line, sources) or cited_anywhere
+            texts = [(sources[n - 1].text, sources[n - 1].clause_ref) for n in numbers]
+            own = [*filter(None, (sources[n - 1].own for n in numbers)), *notes]
+            got = claim_check.review(said, texts, question, own)
+            if got.level == "no":
                 dropped += 1
                 continue
-            weak = weak or verdict == "weak"
-            kept.append((sentence, support))
-        if kept:
-            kept_lines.append(kept)
-        if not is_row and not re.match(r"\s*(?:-|\d+\.)\s", line):
-            heading = bare if bare.endswith((":", "**")) else ""
-    # a table that lost all its rows goes with its head
-    out: list[list[tuple[str, list[str]]]] = []
-    for i, line in enumerate(kept_lines):
-        text_ = line[0][0]
-        if text_.lstrip().startswith("|") and i + 1 < len(kept_lines) and _TABLE_RULE.match(kept_lines[i + 1][0][0]):
-            if i + 2 >= len(kept_lines) or not kept_lines[i + 2][0][0].lstrip().startswith("|"):
-                continue
-        if _TABLE_RULE.match(text_) and (not out or not out[-1][0][0].lstrip().startswith("|")):
+            if _YES_NO.match(said):  # what the yes is said to is in the question
+                got.level, got.delicate = "open", True
+            stay.append(Claim(sentence, said, numbers, got.level, got.support, got.delicate))
+        kept.append(stay or None)
+
+    # what introduces a list or a table goes when all of it went
+    def belongs(i: int) -> bool:
+        return bool(_LIST_ITEM.match(lines[i])) or lines[i].lstrip().startswith("|")
+
+    for i, line in enumerate(kept):
+        if not line or any(c.level != "none" for c in line) or not line[0].sentence.strip() or _TABLE_RULE.match(lines[i]):
             continue
-        out.append(line)
-    return out, dropped, weak
+        j = i + 1
+        while j < len(lines) and (not lines[j].strip() or _TABLE_RULE.match(lines[j])):
+            j += 1
+        block = []
+        while j < len(lines) and belongs(j):
+            block.append(kept[j])
+            j += 1
+        if block and not any(block):
+            kept[i] = None
+            if lines[i].lstrip().startswith("|") and i + 1 < len(kept):
+                kept[i + 1] = None
+    return [line for line in kept if line], dropped
 
 
-def finish(raw: str, sources: list[Source], notes: list[str], question: str, language: str = "en",
-           unread: list[int] | None = None, llm: LLMResponse | None = None) -> Answer:
-    """Verify the model's reply against the sources and keep only what holds."""
+def read_reply(raw: str, sources: list[Source], notes: list[str], question: str) -> Draft:
+    """Take the model's reply apart and cut what its sources do not hold. An empty draft means "not found"."""
     parts = _SECTION.split(raw)
     body, sections = _plain(parts[0]), {}
     for name, content in zip(parts[1::2], parts[2::2]):
         sections["followups" if name.lower().startswith("follow") else "quotes"] = content
     if not body or body.upper().replace(" ", "_").lstrip("*\"'").startswith(_NOT_FOUND):
-        return _not_found(language, unread or [], llm)
+        return Draft()
 
     quoted: dict[int, list[str]] = {}
     for m in re.finditer(r"^\W*(\d{1,2})\s*[\]).:]*\s*[-:]?\s*(.+)$", sections.get("quotes", ""), re.M):
         quoted.setdefault(int(m.group(1)), []).append(m.group(2).strip().strip('"“”\'').strip())
-
-    def marks_in(t: str) -> list[int]:
-        return [n for m in _MARK.finditer(t) for n in map(int, re.findall(r"\d+", m.group(1))) if 1 <= n <= len(sources)]
-
-    if not marks_in(body):  # the model forgot its marks: use what it quoted, else look for the words ourselves
+    if not _marks(body, sources):  # the model forgot its marks: use what it quoted, else look for the words ourselves
         found = [n for n in quoted if 1 <= n <= len(sources)] or [
             n for n, s in enumerate(sources, start=1) if s.citable and _supporting_words(body[:600], s.text)][:2]
         body += "".join(f" [{n}]" for n in found)
 
-    lines, dropped, weak = _checked_lines(body, sources, notes, question, marks_in)
-    weak = weak or any(int(n) > len(sources) for m in _MARK.finditer(body) for n in re.findall(r"\d+", m.group(1)))
-    claims: dict[int, list[str]] = {}
-    backing: dict[int, list[str]] = {}
-    for sentence, support in (x for line in lines for x in line):
-        for n in marks_in(sentence):
-            claims.setdefault(n, []).append(sentence)
-            backing.setdefault(n, []).extend(support)
-    body = "\n".join(" ".join(sentence for sentence, _ in line) for line in lines).strip()
+    lines, dropped = _checked_lines(body, sources, notes, question)
+    followups = [f for f in (" ".join(x.split()) for x in re.findall(r"^\s*(?:[-*•]|\d[.)])\s*(.+)$", sections.get("followups", ""), re.M))
+                 if 8 <= len(f) <= 140 and "http" not in f.lower() and not _MARK.search(f)][:3]
+    return Draft(lines, quoted, followups, dropped,
+                 any(int(n) > len(sources) for m in _MARK.finditer(body) for n in re.findall(r"\d+", m.group(1))))
+
+
+def _apply_verdicts(draft: Draft, sources: list[Source], verdicts: dict[int, second_reader.Verdict]) -> bool:
+    """Cut what the second reader disproved, attach its proofs, and say whether every sentence that stays is certain."""
+    certain, cut = True, set()
+    for i, claim in enumerate(draft.claims, start=1):
+        found = verdicts.get(i)
+        close = claim.level == "close"
+        if found is None:
+            certain = certain and close
+        elif found.verdict == second_reader.CONTRADICTED and not close:
+            cut.add(id(claim))
+        elif found.verdict != second_reader.SUPPORTED:
+            certain = False  # also when code finds the sentence in the tender's own words: the two disagree
+        else:
+            claim.support = [words for _, words in found.proof] + claim.support
+            objects = claim_check.objection(claim.said, "\n".join(words for _, words in found.proof),
+                                            [sources[n - 1].text for n in claim.sources])
+            certain = certain and (close or not objects)
+    if cut:
+        draft.dropped += len(cut)
+        draft.lines = [line for line in ([c for c in line if id(c) not in cut] for line in draft.lines) if line]
+    return certain
+
+
+def finish(raw: str, sources: list[Source], notes: list[str], question: str, language: str = "en",
+           unread: list[int] | None = None, llm: LLMResponse | None = None, verdicts: dict[int, second_reader.Verdict] | None = None) -> Answer:
+    """Verify the model's reply against the sources and keep only what holds."""
+    return settle(read_reply(raw, sources, notes, question), sources, language, unread, llm, verdicts)
+
+
+def settle(draft: Draft, sources: list[Source], language: str = "en", unread: list[int] | None = None, llm: LLMResponse | None = None,
+           verdicts: dict[int, second_reader.Verdict] | None = None) -> Answer:
+    """The answer the reader sees: marks renumbered, each with the tender's words behind it, and how sure we are."""
+    certain = _apply_verdicts(draft, sources, verdicts or {})
+    claims: dict[int, list[Claim]] = {}
+    for claim in draft.claims:
+        for n in _marks(claim.sentence, sources):
+            claims.setdefault(n, []).append(claim)
+    body = "\n".join(" ".join(c.sentence for c in line) for line in draft.lines).strip()
 
     def proof(n: int) -> str | None:
         source = sources[n - 1]
         if source.quote:
             return source.quote
         index = PageIndex([source.text])
-        real = [q for q in quoted.get(n, []) if len(normalize(q)) >= MIN_SNIPPET_CHARS and index.has(normalize(q), 1)]
-        backed = [b for b in backing.get(n, []) if b in source.text and len(normalize(b)) >= MIN_SNIPPET_CHARS]
+
+        def on_page(words: list[str]) -> list[str]:
+            return [w for w in words if len(normalize(w)) >= MIN_SNIPPET_CHARS and index.has(normalize(w), 1)]
+        real, backed = on_page(draft.quoted.get(n, [])), on_page([w for c in claims[n] for w in c.support])
         for q in real:  # the quote the model chose, unless another line is the one that states the figure
             if not backed or any(normalize(q) in normalize(b) or normalize(b) in normalize(q) for b in backed):
                 return q
         if backed:
             return backed[0]
-        for claim in claims.get(n, []):
-            if words := _supporting_words(claim, source.text):
-                return words
-        return real[0] if real else None
+        return next(filter(None, (_supporting_words(c.said, source.text) for c in claims[n])), None) or (real[0] if real else None)
 
     order: list[int] = []
     citations: list[dict] = []
     chunks: list[RetrievedChunk] = []
     for n in claims:
-        if 1 <= n <= len(sources) and sources[n - 1].citable and (words := proof(n)):
+        if sources[n - 1].citable and (words := proof(n)):
             order.append(n)
             citations.append(sources[n - 1].citation(words))
             if sources[n - 1].chunk:
@@ -482,10 +574,9 @@ def finish(raw: str, sources: list[Source], notes: list[str], question: str, lan
         marks = "".join(dict.fromkeys(f"[{order.index(n) + 1}]" for n in map(int, re.findall(r"\d+", m.group(1))) if n in order))
         return f" {marks}" if marks else ""
 
-    lost = len(claims) - len(order)
-    followups = [f for f in (" ".join(x.split()) for x in re.findall(r"^\s*(?:[-*•]|\d[.)])\s*(.+)$", sections.get("followups", ""), re.M))
-                 if 8 <= len(f) <= 140 and "http" not in f.lower() and not _MARK.search(f)][:3]
-    return Answer(_MARK.sub(renumber, body).strip(), True, "LOW" if dropped else "MEDIUM" if lost or weak else "HIGH", citations, followups, chunks, llm)
+    lowered = not certain or draft.stray_mark or len(claims) > len(order)
+    return Answer(_MARK.sub(renumber, body).strip(), True, "LOW" if draft.dropped else "MEDIUM" if lowered else "HIGH",
+                  citations, draft.followups, chunks, llm)
 
 
 # ── The whole turn ───────────────────────────────────────────────────
@@ -529,7 +620,13 @@ async def answer_question(
             response = item
         elif shown := stream.feed(item):
             await tell("delta", {"text": shown})
-    return finish(stream.raw, sources, notes, question, language, unread, response)
+    draft = read_reply(stream.raw, sources, notes, question)
+    verdicts = {}
+    if statements := draft.to_read():
+        await tell("status", {"stage": "checking"})
+        texts = {n: _safe(sources[n - 1].text) for s in statements for n in s.sources}
+        verdicts = await second_reader.read(llm, statements, texts, _safe(question), tenant_id=tender.tenant_id, tender_id=tender.id)
+    return settle(draft, sources, language, unread, response, verdicts)
 
 
 # ── Starter questions, from what this tender contains (no AI) ────────

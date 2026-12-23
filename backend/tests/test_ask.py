@@ -52,10 +52,17 @@ async def balance(tenant):
 class AI:
     """Streams `reply` a few characters at a time; `reply` may be a function of the prompt."""
 
-    def __init__(self, monkeypatch, reply, rewrite="", error=None, gate=None):
-        self.prompts, self.rewrites = [], []
+    def __init__(self, monkeypatch, reply, rewrite="", error=None, gate=None, reader=None):
+        self.prompts, self.rewrites, self.reads = [], [], []
 
         async def complete(router, tier, messages, **kw):
+            if kw["operation_type"] == "ask_second_read":  # `reader`: its reply, or a function of the prompt; None: no provider
+                self.reads.append((messages[-1]["content"], tier, kw))
+                if reader is None:
+                    raise LLMUnavailableError(tier, "down")
+                said = reader(messages[-1]["content"]) if callable(reader) else reader
+                body = await said if asyncio.iscoroutine(said) else said
+                return LLMResponse(body, "fake", tier, 1, 1, latency_ms=1, cost_inr=0.0)
             self.rewrites.append(messages[-1]["content"])
             return LLMResponse(rewrite, "fake", tier, 1, 1, latency_ms=1, cost_inr=0.0)
 
@@ -79,6 +86,11 @@ def source_no(prompt: str, words: str) -> int:
         if words in block.split("</source>")[0]:
             return int(block.split('"')[0])
     raise AssertionError(f"no source holds {words!r}")
+
+
+def supports(*proof, verdict="supported"):
+    """A second reader that gives every statement of the prompt the same verdict."""
+    return lambda prompt: json.dumps({"claims": [{"id": i + 1, "verdict": verdict, "proof": list(proof)} for i in range(prompt.count("<statement "))]})
 
 
 def client():
@@ -147,12 +159,13 @@ async def test_search_stays_inside_the_tenant_and_skips_replaced_text():
 
 @pytest.mark.asyncio
 async def test_answer_is_streamed_cited_saved_and_charged(monkeypatch):
-    AI(monkeypatch, emd_reply)
+    AI(monkeypatch, emd_reply, reader=supports("EMD of Rs. 1,66,400 by online transfer"))
     tenant, tid, headers = await make()
     res, events = await post(tid, headers, "How much is the EMD?")
     assert res.headers["content-type"].startswith("text/event-stream") and res.headers["x-accel-buffering"] == "no"
     kinds = [k for k, _ in events]
     assert events[0] == ("status", {"stage": "searching"}) and events[1] == ("status", {"stage": "writing"})
+    assert ("status", {"stage": "checking"}) in events
     assert kinds.count("delta") > 3 and kinds[-1] == "done"
     shown = "".join(d["text"] for k, d in events if k == "delta")
     done = events[-1][1]
@@ -167,6 +180,7 @@ async def test_answer_is_streamed_cited_saved_and_charged(monkeypatch):
         items = (await c.get(f"/api/rag/{tid}/messages", headers=headers)).json()["items"]
         assert [(m["role"], m["text"]) for m in items] == [("user", "How much is the EMD?"), ("assistant", done["answer"])]
         assert items[1]["id"] == done["message_id"] and items[1]["citations"] == done["citations"] and items[1]["answered"] is True
+        assert items[1]["confidence"] == "HIGH" and items[0]["confidence"] is None
         assert (await c.delete(f"/api/rag/{tid}/messages", headers=headers)).json() == {"deleted": 2}
         assert (await c.get(f"/api/rag/{tid}/messages", headers=headers)).json() == {"items": []}
 
@@ -281,6 +295,48 @@ async def test_query_gives_the_same_answer_and_charges_nothing_when_not_found(mo
         AI(monkeypatch, "NOT_FOUND")
         body = (await c.post(f"/api/rag/{tid}/query", headers=headers, json={"question": "Any helipad?"})).json()
     assert body["answered"] is False and body["credits_deducted"] == 0 and await balance(tenant) == 9
+
+
+# ── The second reader ────────────────────────────────────────────────
+
+async def slow(_):
+    await asyncio.sleep(5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader,answered,confidence", [
+    (supports("Micro and Small Enterprises with Udyam registration are exempted"), True, "HIGH"),
+    (supports("Micro and Small Enterprises with Udyam registration are exempted", verdict="contradicted"), False, "LOW"),
+    (supports(verdict="not_stated"), True, "MEDIUM"),
+    (supports("Micro enterprises never pay anything at all", verdict="contradicted"), True, "MEDIUM"),  # words that are not there
+    (supports(verdict="contradicted"), True, "MEDIUM"),                                                  # no proof at all
+    (supports("one road work of Rs. 66.56 Lakh"), True, "MEDIUM"),                                       # proof of something else
+    ("Sure! Everything looks fine.", True, "MEDIUM"), ('{"claims": "yes"}', True, "MEDIUM"), ('{"claims": [1, {"id": "x"}]}', True, "MEDIUM"),
+    (None, True, "MEDIUM"), (slow, True, "MEDIUM"),
+])
+async def test_the_second_reader_can_only_point_at_words(monkeypatch, reader, answered, confidence):
+    monkeypatch.setattr(get_settings(), "ask_second_reader_timeout_seconds", 0.05)
+    ai = AI(monkeypatch, lambda p: f"Small firms with Udyam do not need past work [{source_no(p, 'Udyam')}].", reader=reader)
+    tenant, tid, headers = await make()
+    _, events = await post(tid, headers, "Do MSEs need experience?")
+    done = events[-1][1]
+    assert (done["answered"], done["confidence"]) == (answered, confidence)
+    assert done["credits_deducted"] == int(answered) and await balance(tenant) == 10 - int(answered)
+    prompt, tier, kw = ai.reads[0]
+    assert tier is LLMTier.FAST_TEXT and kw["temperature"] == 0.0 and kw["max_tokens"] <= 2000 and kw["tender_id"] == tid
+    assert "Udyam" in prompt and "Liquidated" not in prompt  # only what the answer cites
+
+
+@pytest.mark.asyncio
+async def test_the_second_reader_is_skipped_when_the_answer_is_the_tenders_own_words_or_when_switched_off(monkeypatch):
+    ai = AI(monkeypatch, lambda p: f"The bidder shall deposit EMD of Rs. 1,66,400 by online transfer [{source_no(p, '1,66,400')}].")
+    _, tid, headers = await make()
+    _, events = await post(tid, headers, "How much is the EMD?")
+    assert events[-1][1]["confidence"] == "HIGH" and ai.reads == []
+    monkeypatch.setattr(get_settings(), "ask_second_reader", False)
+    ai = AI(monkeypatch, emd_reply, reader=supports("EMD of Rs. 1,66,400 by online transfer"))
+    _, events = await post(tid, headers, "How much is the EMD?")
+    assert events[-1][1]["confidence"] == "MEDIUM" and ai.reads == []
 
 
 # ── Follow-ups, other languages, trust ───────────────────────────────

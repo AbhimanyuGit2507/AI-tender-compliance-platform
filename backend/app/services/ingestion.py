@@ -1018,6 +1018,9 @@ class IngestionEngine:
             kept = IngestionEngine._settle_amount(facts, name, key, label, title, rule, found, value, quote_of(key), page_texts)
             if name == "tender_fee_inr" and kept != value:
                 facts.tender_fee_display = None  # it described the dropped value
+            if name == "tender_fee_inr" and kept is not None and rule and rule.note and rule.value == kept:
+                made_of = rule.note  # "₹2,360 (₹2,000 + 18% GST)", or without a stated total just how it is made up
+                facts.tender_fee_display = made_of if made_of.startswith(f"{format_inr(kept)} ") else f"{format_inr(kept)} ({made_of})"
             setattr(facts, name, kept)
 
         closing = None
@@ -1059,6 +1062,9 @@ class IngestionEngine:
             return rule.value
         names = labels_of_amount(value, pages) if value else {label}
         if rule is not None:
+            if rule.note and rule.note.startswith(f"{format_inr(value)} + "):
+                cites[key] = rule.citation()
+                return rule.value  # the fee before GST; the notice also gives what must be paid
             if same_amount(rule.value, value):
                 if not (quote and amount_on_pages(value, [quote])):
                     cites[key] = rule.citation()

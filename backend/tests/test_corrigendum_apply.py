@@ -183,6 +183,9 @@ def test_deletion_needs_nothing_in_its_place(text, gone):
 
 @pytest.mark.parametrize("name,text,old,key,new", [
     ("Pre-bid meeting date", "Pre-bid meeting will be held on 05/12/2030", None, "pre_bid_meeting_date", "2030-12-05"),
+    ("Pre-bid meeting", "Pre-bid meeting is shifted to 05/12/2030 at 11:30 hrs", "01 Dec 2030, 15:00", "pre_bid_meeting_date", "2030-12-05T11:30"),
+    ("Pre-bid meeting", "Pre-bid meeting is shifted to 05/12/2030", "01 Dec 2030, 15:00", "pre_bid_meeting_date", "2030-12-05T15:00"),
+    ("Pre-bid meeting", "Pre-bid meeting on 01/12/2030 will be at 4 PM instead of 3 PM", "01 Dec 2030, 15:00", "pre_bid_meeting_date", "2030-12-01T16:00"),
     ("Closing date", "Date of submission 10/12/2030 instead of 30/11/2030", "2030-11-30T15:00", "closing_at", "2030-12-10T15:00"),
     ("EMD", "EMD Rs. 9,00,000 is revised to Rs. 4,50,000", 900000, "emd_inr", 450000), ("EMD", "EMD Rs. 1 lakh or Rs. 2 lakh", None, "emd_inr", None),
     ("Completion period", "Time of completion is 18 months", 1.0, "contract_period_years", 1.5), ("Opening date", "Technical bid opening on 10/12/2030", None, None, None),
@@ -234,3 +237,9 @@ def test_restart_patches_do_not_touch_company_facts():
     """The dev patch list runs on every start, so a one-time data fix there would undo the user's confirmations."""
     from app.core.schema_patches import DEV_SCHEMA_PATCHES, SCHEMA_PATCHES
     assert not [s for s in SCHEMA_PATCHES + DEV_SCHEMA_PATCHES if "UPDATE company_facts" in s]
+
+
+def test_the_hour_of_a_moved_meeting_is_shown():
+    f = ca.BY_KEY["pre_bid_meeting_date"]
+    assert ca.show(f, "2030-12-05T11:30") == "05 Dec 2030, 11:30" and ca.show(f, "2030-12-05") == "05 Dec 2030"
+    assert ca.clean_value(f, "2030-12-05") == "2030-12-05" and ca.clean_value(f, "2030-12-05T11:30") == "2030-12-05T11:30"
