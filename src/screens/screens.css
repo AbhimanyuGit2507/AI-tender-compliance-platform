@@ -148,3 +148,16 @@ a.t-row:hover .t-title { color: var(--navy); }
 .listing-details dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .inline-icon { width: 16px; height: 16px; flex: none; vertical-align: -3px; }
 .downloaded summary { cursor: pointer; font-weight: 500; }
+
+/* On a phone each tender in the list is a block, not a row wider than the screen. */
+@media (max-width: 767px) {
+  .tender-table, .tender-table tbody { display: block; }
+  .tender-table thead { display: none; }
+  .tender-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s-3); padding: var(--s-4); }
+  .tender-table tr + tr { border-top: 1px solid var(--rule); }
+  .tender-table td { display: block; padding: 0; border: 0; text-align: left; min-width: 0; }
+  .tender-table td:first-child, .tender-table td:last-child { grid-column: 1 / -1; }
+  .tender-table td:last-child:empty { display: none; }
+  .tender-table td[data-label]::before { content: attr(data-label); display: block; font-size: var(--t-xs); color: var(--ink-3); margin-bottom: 2px; }
+  .tender-table .stage-select { width: 100%; }
+}

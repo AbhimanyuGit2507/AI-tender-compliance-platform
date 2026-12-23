@@ -41,10 +41,10 @@ export default function Today() {
   const steps = setupSteps(vault.data, list);
   const doneCount = steps.filter((s) => s.done).length;
 
-  const closingSoon = list
+  const open = list
     .filter((t) => ACTIVE.includes(t.stage) && !t.failed && closingInfo(t.closingAt).tone !== 'closed')
-    .sort((a, b) => (a.closingAt ? new Date(a.closingAt) : Infinity) - (b.closingAt ? new Date(b.closingAt) : Infinity))
-    .slice(0, 6);
+    .sort((a, b) => (a.closingAt ? new Date(a.closingAt) : Infinity) - (b.closingAt ? new Date(b.closingAt) : Infinity));
+  const closingSoon = open.slice(0, 6);
 
   const attention = [
     ...list.filter((t) => t.failed).map((t) => ({
@@ -86,34 +86,55 @@ export default function Today() {
   const balance = credits.data?.balance;
   const readCost = credits.data?.costs.read || 15;
 
+  // What to act on comes first. Setup leads only until the first tender is added.
+  const setup = doneCount < steps.length && (
+    <section className="panel" aria-labelledby="setup-h">
+      <div className="panel-head">
+        <h2 id="setup-h">Get ready to check eligibility</h2>
+        <span className="small muted">{doneCount} of {steps.length} done</span>
+      </div>
+      <ol className="setup-list">
+        {steps.map((s) => (
+          <li key={s.label} className={`setup-item${s.done ? ' done' : ''}`}>
+            <span className="setup-check" aria-hidden="true">{s.done && <Check />}</span>
+            <span className="setup-label grow">{s.label}<span className="visually-hidden">{s.done ? ' (done)' : ''}</span></span>
+            {!s.done && (s.to
+              ? <Button as={Link} to={s.to} size="sm">Add</Button>
+              : <Button size="sm" onClick={openAddTender}>Add</Button>)}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+
   return (
     <div className="page">
       <div className="page-head">
         <div>
-          <p>{closingSoon.length ? `${pluralize(closingSoon.length, 'tender')} still open.` : 'No open tenders yet. Add one to start.'}</p>
+          <p>{open.length ? `${pluralize(open.length, 'tender')} still open.` : 'No open tenders yet. Add one to start.'}</p>
         </div>
         <Button as={Link} to="/find" icon={Search}>Find tenders</Button>
       </div>
 
       <div className="today-grid">
         <div className="stack">
-          {doneCount < steps.length && (
-            <section className="panel" aria-labelledby="setup-h">
-              <div className="panel-head">
-                <h2 id="setup-h">Get ready to check eligibility</h2>
-                <span className="small muted">{doneCount} of {steps.length} done</span>
-              </div>
-              <ol className="setup-list">
-                {steps.map((s) => (
-                  <li key={s.label} className={`setup-item${s.done ? ' done' : ''}`}>
-                    <span className="setup-check" aria-hidden="true">{s.done && <Check />}</span>
-                    <span className="setup-label grow">{s.label}<span className="visually-hidden">{s.done ? ' (done)' : ''}</span></span>
-                    {!s.done && (s.to
-                      ? <Button as={Link} to={s.to} size="sm">Add</Button>
-                      : <Button size="sm" onClick={openAddTender}>Add</Button>)}
-                  </li>
+          {list.length === 0 && setup}
+
+          {attention.length > 0 && (
+            <section className="panel" aria-labelledby="attn-h">
+              <div className="panel-head"><h2 id="attn-h">Needs attention</h2></div>
+              <div className="ledger">
+                {attention.map((a) => (
+                  <div key={a.key} className={`attention-item ${a.tone}`}>
+                    <a.icon aria-hidden="true" />
+                    <div className="grow">
+                      <p className="strong">{a.title}</p>
+                      <p className="small muted">{a.body}</p>
+                    </div>
+                    <Button as={Link} to={a.to} size="sm">{a.cta}</Button>
+                  </div>
                 ))}
-              </ol>
+              </div>
             </section>
           )}
 
@@ -153,23 +174,7 @@ export default function Today() {
             )}
           </section>
 
-          {attention.length > 0 && (
-            <section className="panel" aria-labelledby="attn-h">
-              <div className="panel-head"><h2 id="attn-h">Needs attention</h2></div>
-              <div className="ledger">
-                {attention.map((a) => (
-                  <div key={a.key} className={`attention-item ${a.tone}`}>
-                    <a.icon aria-hidden="true" />
-                    <div className="grow">
-                      <p className="strong">{a.title}</p>
-                      <p className="small muted">{a.body}</p>
-                    </div>
-                    <Button as={Link} to={a.to} size="sm">{a.cta}</Button>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
+          {list.length > 0 && setup}
         </div>
 
         <aside className="stack">

@@ -190,3 +190,10 @@
 .notif-list a { display: flex; flex-direction: column; gap: 2px; padding: var(--s-3) var(--s-4); color: var(--ink); text-decoration: none; }
 .notif-list a:hover { background: var(--paper-2); }
 .notif-list li.unread a { box-shadow: inset 3px 0 0 var(--navy); }
+
+@media (max-width: 599px) {
+  .topbar { gap: var(--s-2); }
+  .topbar-logo { display: none; } /* the page title needs the room; Today is one tap away in the tabs */
+  .topbar .btn { padding-inline: var(--s-3); }
+  .credits-pill svg { flex: none; }
+}

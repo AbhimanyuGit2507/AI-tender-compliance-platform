@@ -3,22 +3,19 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button, ErrorState, Sheet, Skeleton } from '../../ui';
 import api from '../../services/api';
 
-/** Side sheet that shows one tender page as an image, with the cited text highlighted. */
-export function PdfSheet({ tenderId, pageCount, state, onClose, onPage }) {
-  const open = Boolean(state);
-  const page = state?.page || 1;
-  const highlight = state?.highlight;
+/** Load one tender page as an image, with the cited text highlighted. */
+export function usePageImage(tenderId, page, highlight, enabled = true, docId) {
   const [attempt, setAttempt] = useState(0);
-  const key = `${tenderId}|${page}|${highlight || ''}|${attempt}`;
+  const key = `${tenderId}|${page}|${highlight || ''}|${docId || ''}|${attempt}`;
   const [result, setResult] = useState({ key: null, url: null, error: null });
   const img = result.key === key ? { ...result, loading: false } : { url: null, error: null, loading: true };
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!enabled) return undefined;
     let url = null;
     let cancelled = false;
     api
-      .fetchPageImage(tenderId, page, { highlightText: highlight })
+      .fetchPageImage(tenderId, page, { highlightText: highlight, docId })
       .then((u) => {
         url = u;
         if (!cancelled) setResult({ key, url: u, error: null });
@@ -28,7 +25,17 @@ export function PdfSheet({ tenderId, pageCount, state, onClose, onPage }) {
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [open, key, tenderId, page, highlight]);
+  }, [enabled, key, tenderId, page, highlight, docId]);
+
+  return { img, retry: () => setAttempt((n) => n + 1) };
+}
+
+/** Side sheet that shows one tender page as an image, with the cited text highlighted. */
+export function PdfSheet({ tenderId, pageCount, state, onClose, onPage }) {
+  const open = Boolean(state);
+  const page = state?.page || 1;
+  const highlight = state?.highlight;
+  const { img, retry } = usePageImage(tenderId, page, highlight, open);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -52,7 +59,7 @@ export function PdfSheet({ tenderId, pageCount, state, onClose, onPage }) {
           </Button>
         </div>
         {img.loading && <Skeleton h={720} />}
-        {img.error && <ErrorState title="This page didn’t load." error={img.error} onRetry={() => setAttempt((n) => n + 1)} />}
+        {img.error && <ErrorState title="This page didn’t load." error={img.error} onRetry={retry} />}
         {img.url && <img className="pdf-page" src={img.url} alt={`Tender page ${page}`} />}
       </div>
     </Sheet>

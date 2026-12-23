@@ -1,108 +1,287 @@
 import { useEffect, useRef, useState } from 'react';
-import { Send } from 'lucide-react';
-import { Button, CostNote, Notice, useToast } from '../../ui';
-import { useAsk, useCredits } from '../../data/hooks';
-import { PageChip } from './OverviewTab';
-import { costState } from '../../lib/costState';
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, FileText, MessageSquareText, Square, Trash2, X } from 'lucide-react';
+import { Button, Dialog, ErrorState, IconButton, Skeleton, SkeletonList, useToast } from '../../ui';
+import { useCredits } from '../../data/hooks';
+import { useAskMessages, useAskStream, useAskSuggestions, useClearAsk } from '../../data/ask';
+import { costState, creditsText } from '../../lib/costState';
+import { usePageImage } from './PdfSheet';
+import { useOpenPage } from './pdfContext';
+import { RichAnswer } from './RichAnswer';
+import './ask.css';
 
-const SUGGESTED = [
-  'What is the similar work requirement?',
-  'Is there an MSE exemption on EMD?',
-  'What is the bid capacity formula?',
-  'Which documents go in the technical cover?',
-  'What are the penalty and delay clauses?',
-];
+const LANGS = [['en', 'English'], ['hi', 'हिन्दी'], ['hinglish', 'Hinglish']];
+const LANG_KEY = 'bidbharo_ask_lang';
+const STAGE_TEXT = { searching: 'Searching the tender…', writing: 'Writing the answer…' };
+const WIDE = '(min-width: 1100px)';
 
-const storeKey = (id) => `bidbharo_ask_${id}`;
+const citeKey = (c) => `${c.doc_id || ''}|${c.page_number}|${c.snippet || ''}`;
 
 export function AskTab({ t }) {
-  const ask = useAsk(t.id);
-  const credits = useCredits();
+  const saved = useAskMessages(t.id);
+  const { live, ask, stop, dismiss, busy } = useAskStream(t.id);
+  const [source, setSource] = useState(null);
+  const openPage = useOpenPage();
   const { toast } = useToast();
-  const [q, setQ] = useState('');
-  const [lang, setLang] = useState('en');
-  const [msgs, setMsgs] = useState(() => {
-    try {
-      return JSON.parse(sessionStorage.getItem(storeKey(t.id))) || [];
-    } catch {
-      return [];
-    }
-  });
+  const [lang, setLang] = useState(() => localStorage.getItem(LANG_KEY) || 'en');
+  const [draft, setDraft] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const clear = useClearAsk(t.id);
   const endRef = useRef(null);
-  const cost = costState('question', { costs: { question: 1, ...credits.data?.costs } });
+  const pinned = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const msgs = saved.data || [];
+  const empty = msgs.length === 0 && !live;
+
+  // Follow the answer only while the reader is at the bottom; never pull them back down.
+  useEffect(() => {
+    const el = endRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return undefined;
+    const io = new IntersectionObserver(([e]) => {
+      pinned.current = e.isIntersecting;
+      setShowJump(!e.isIntersecting);
+    }, { rootMargin: '0px 0px 160px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [saved.isLoading, empty]);
 
   useEffect(() => {
-    try {
-      sessionStorage.setItem(storeKey(t.id), JSON.stringify(msgs.slice(-30)));
-    } catch { /* storage full */ }
-    endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
-  }, [msgs, t.id]);
+    if (pinned.current && !empty) endRef.current?.scrollIntoView?.({ block: 'end' });
+  }, [msgs.length, live?.text, live?.stage, empty]);
 
   const send = (text) => {
-    const question = (text ?? q).trim();
-    if (question.length < 2 || ask.isPending) return;
-    setQ('');
-    setMsgs((m) => [...m, { role: 'q', text: question }]);
-    ask.mutate({ question, language: lang }, {
-      onSuccess: (res) => {
-        const seen = new Set();
-        const cites = (res.structured_citations?.length ? res.structured_citations : res.citations || [])
-          .filter((c) => c.page_number && !seen.has(c.page_number) && seen.add(c.page_number))
-          .slice(0, 6)
-          .map((c) => ({ page: c.page_number, text: (c.snippet || c.exact_snippet || '').slice(0, 120) }));
-        setMsgs((m) => [...m, { role: 'a', text: res.answer, cites }]);
-      },
-      onError: (e) => {
-        setMsgs((m) => m.slice(0, -1));
-        setQ(question);
-        if (e.status !== 402) toast(e.message, 'error');
-      },
-    });
+    const question = text.trim();
+    if (question.length < 3 || busy) return;
+    pinned.current = true;
+    setDraft('');
+    ask(question, lang);
+  };
+
+  const pickLang = (code) => {
+    setLang(code);
+    localStorage.setItem(LANG_KEY, code);
+  };
+
+  // Beside the chat on a wide screen, in the side sheet on a phone.
+  const showSource = (c) => {
+    if (window.matchMedia?.(WIDE).matches) setSource(c);
+    else openPage(c.page_number, c.snippet);
+  };
+
+  if (saved.isLoading) return <SkeletonList rows={3} />;
+  if (saved.isError) return <ErrorState title="Your saved questions didn’t load." error={saved.error} onRetry={saved.refetch} />;
+
+  const lastAnswer = [...msgs].reverse().find((m) => m.role === 'assistant');
+
+  return (
+    <div className={`ask${source ? ' has-source' : ''}`}>
+      <section className="ask-main" aria-label="Questions about this tender">
+        {empty ? <Starters t={t} onPick={send} /> : (
+          <>
+            <div className="ask-tools">
+              <span className="small muted">Answers come from this tender. Open the cited page before you rely on one.</span>
+              <Button size="sm" variant="ghost" icon={Trash2} disabled={busy || !msgs.length} onClick={() => setConfirmClear(true)}>Clear</Button>
+            </div>
+            <ol className="thread" aria-live="polite" aria-busy={busy}>
+              {msgs.map((m) => (
+                <li key={m.id} className={m.role === 'user' ? 'turn-q' : 'turn-a'}>
+                  {m.role === 'user' ? m.text : (
+                    <Answer m={m} active={source} onSource={showSource}>
+                      {m === lastAnswer && !live && m.followups?.length > 0 && (
+                        <div className="followups" aria-label="Ask next">
+                          {m.followups.map((f) => <button key={f} type="button" className="followup" onClick={() => send(f)}>{f}</button>)}
+                        </div>
+                      )}
+                    </Answer>
+                  )}
+                </li>
+              ))}
+              {live && <li className="turn-q">{live.question}</li>}
+              {live && (
+                <li className="turn-a">
+                  {live.text && <RichAnswer text={live.text} count={null} onCite={() => {}} />}
+                  {live.stage === 'failed' ? (
+                    <div className="ask-failed" role="alert">
+                      <p>{live.error}</p>
+                      <div className="row">
+                        <Button size="sm" onClick={() => ask(live.question, lang)}>Ask again</Button>
+                        <Button size="sm" variant="ghost" onClick={() => { setDraft(live.question); dismiss(); }}>Edit question</Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="ask-stage"><span className="spinner" aria-hidden="true" />{STAGE_TEXT[live.stage] || STAGE_TEXT.searching}</p>
+                  )}
+                </li>
+              )}
+            </ol>
+          </>
+        )}
+        <div ref={endRef} className="ask-end" />
+        <Composer
+          value={draft}
+          onChange={setDraft}
+          onSend={() => send(draft)}
+          onStop={() => { stop(); toast('Stopped here. The full answer will appear once it is ready.'); }}
+          busy={busy}
+          lang={lang}
+          onLang={pickLang}
+          jump={showJump && !empty ? () => endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) : null}
+        />
+      </section>
+
+      {source && <SourcePane key={citeKey(source)} t={t} cite={source} onClose={() => setSource(null)} />}
+
+      <Dialog
+        open={confirmClear}
+        onClose={() => setConfirmClear(false)}
+        title="Clear this conversation?"
+        description="All questions and answers for this tender are deleted for everyone in your company. Credits already used are not returned."
+        footer={(
+          <>
+            <Button variant="ghost" onClick={() => setConfirmClear(false)}>Keep it</Button>
+            <Button
+              variant="danger"
+              loading={clear.isPending}
+              onClick={() => clear.mutate(undefined, {
+                onSuccess: () => { setConfirmClear(false); setSource(null); },
+                onError: (e) => toast(e.message, 'error'),
+              })}
+            >
+              Clear conversation
+            </Button>
+          </>
+        )}
+      />
+    </div>
+  );
+}
+
+function Starters({ t, onPick }) {
+  const q = useAskSuggestions(t.id);
+  return (
+    <div className="ask-start">
+      <MessageSquareText aria-hidden="true" />
+      <h2>Ask this tender anything</h2>
+      <p className="muted">Every answer shows the page it came from. If the tender doesn’t say, we tell you so and don’t charge.</p>
+      {q.isLoading && <Skeleton h={120} />}
+      {q.data?.length > 0 && (
+        <ul className="starters">
+          {q.data.map((s) => <li key={s}><button type="button" onClick={() => onPick(s)}>{s}</button></li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Answer({ m, active, onSource, children }) {
+  const cites = m.citations || [];
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    const pages = [...new Set(cites.map((c) => c.page_number).filter(Boolean))];
+    const plain = m.text.replace(/\s?\[\d{1,2}\]/g, '').replace(/\*\*/g, '');
+    try {
+      await navigator.clipboard.writeText(pages.length ? `${plain}\n\nTender page ${pages.join(', ')}` : plain);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch { /* clipboard blocked: the text is still selectable */ }
+  };
+  return (
+    <>
+      <RichAnswer text={m.text} count={cites.length} onCite={(i) => onSource(cites[i])} />
+      {cites.length > 0 && (
+        <ol className="sources" aria-label="Sources">
+          {cites.map((c, i) => (
+            <li key={i}>
+              <button type="button" className="source" aria-pressed={Boolean(active) && citeKey(active) === citeKey(c)} onClick={() => onSource(c)}>
+                <span className="cite-num" aria-hidden="true">{i + 1}</span>
+                <span className="source-text">
+                  <span className="strong">Page {c.page_number}{c.clause_ref ? `, ${c.clause_ref}` : ''}</span>
+                  {c.snippet && <span className="source-quote">{c.snippet}</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+      <div className="answer-foot">
+        <button type="button" className="link-btn" onClick={copy}>{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{copied ? 'Copied' : 'Copy'}</button>
+        {m.answered === false && <span className="xsmall muted">Not in the tender, so not charged</span>}
+      </div>
+      {children}
+    </>
+  );
+}
+
+function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, jump }) {
+  const credits = useCredits();
+  const cost = costState('question', { costs: { question: 1, ...credits.data?.costs } });
+  const ref = useRef(null);
+
+  // Grow with the question, up to six lines.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [value]);
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      onSend();
+    }
   };
 
   return (
-    <div className="stack">
-      {msgs.length === 0 && (
-        <div className="stack-sm">
-          <p className="muted">Ask anything about this tender. Answers quote the page they come from.</p>
-          <div className="suggest">
-            {SUGGESTED.map((s) => (
-              <button key={s} type="button" className="chip-toggle" onClick={() => send(s)}>{s}</button>
+    <div className="composer-wrap">
+      {jump && <button type="button" className="jump" onClick={jump}><ArrowDown aria-hidden="true" />Latest</button>}
+      <form className="composer" onSubmit={(e) => { e.preventDefault(); onSend(); }}>
+        <label htmlFor="ask-input" className="visually-hidden">Your question</label>
+        <textarea
+          id="ask-input"
+          ref={ref}
+          rows={1}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Ask about this tender"
+          maxLength={2000}
+        />
+        <div className="composer-row">
+          <div className="lang" role="group" aria-label="Answer language">
+            {LANGS.map(([code, label]) => (
+              <button key={code} type="button" aria-pressed={lang === code} onClick={() => onLang(code)}>{label}</button>
             ))}
           </div>
+          {cost.credits != null && <span className="composer-cost">{creditsText(cost.credits)}<span className="hide-phone">, only if the tender answers it</span></span>}
+          {busy
+            ? <button type="button" className="send" aria-label="Stop" onClick={onStop}><Square aria-hidden="true" /></button>
+            : <button type="submit" className="send" aria-label="Ask" disabled={value.trim().length < 3}><ArrowUp aria-hidden="true" /></button>}
         </div>
-      )}
-
-      <div className="chat" aria-live="polite">
-        {msgs.map((m, i) => (
-          <div key={i} className={`msg ${m.role === 'q' ? 'msg-q' : 'msg-a'}`}>
-            {m.text}
-            {m.cites?.length > 0 && (
-              <div className="msg-cites">{m.cites.map((c) => <PageChip key={c.page} page={c.page} text={c.text} />)}</div>
-            )}
-          </div>
-        ))}
-        {ask.isPending && <div className="msg msg-a muted"><span className="spinner" aria-hidden="true" /> Reading the tender…</div>}
-        <div ref={endRef} />
-      </div>
-
-      {msgs.length > 0 && <Notice tone="info">Answers come from the tender text. Check the cited page before you rely on one.</Notice>}
-
-      <div className="row" role="group" aria-label="Answer language" style={{ gap: 6 }}>
-        <span className="xsmall muted">Answer language:</span>
-        {[['en', 'English'], ['hi', 'हिन्दी'], ['hinglish', 'Hinglish']].map(([code, label]) => (
-          <button key={code} type="button" className={`chip-toggle${lang === code ? ' is-on' : ''}`} onClick={() => setLang(code)}>{label}</button>
-        ))}
-      </div>
-
-      <form className="ask-bar" onSubmit={(e) => { e.preventDefault(); send(); }}>
-        <label htmlFor="ask-input" className="visually-hidden">Your question</label>
-        <input id="ask-input" className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask about this tender" maxLength={2000} autoComplete="off" />
-        <span className="cta-stack">
-          <Button type="submit" variant="primary" icon={Send} loading={ask.isPending} cost={cost} costNote={false} disabled={q.trim().length < 2}>Ask</Button>
-          <CostNote cost={cost} />
-        </span>
       </form>
     </div>
+  );
+}
+
+/** The cited page beside the answer. */
+function SourcePane({ t, cite, onClose }) {
+  const [page, setPage] = useState(cite.page_number);
+  const onCited = page === cite.page_number;
+  const { img, retry } = usePageImage(t.id, page, onCited ? cite.snippet : undefined, true, cite.doc_id);
+  return (
+    <aside className="source-pane" aria-label={`Tender page ${page}`}>
+      <header>
+        <FileText aria-hidden="true" />
+        <span className="strong grow">Page {page}{t.pageCount ? ` of ${t.pageCount}` : ''}</span>
+        <IconButton label="Previous page" icon={ChevronLeft} disabled={page <= 1} onClick={() => setPage(page - 1)} />
+        <IconButton label="Next page" icon={ChevronRight} disabled={Boolean(t.pageCount) && page >= t.pageCount} onClick={() => setPage(page + 1)} />
+        <IconButton label="Close page" icon={X} onClick={onClose} />
+      </header>
+      {cite.snippet && onCited && <blockquote>{cite.snippet}</blockquote>}
+      <div className="source-page">
+        {img.loading && <Skeleton h={560} />}
+        {img.error && <ErrorState title="This page didn’t load." error={img.error} onRetry={retry} />}
+        {img.url && <img className="pdf-page" src={img.url} alt={`Tender page ${page}`} />}
+      </div>
+    </aside>
   );
 }

@@ -160,7 +160,7 @@ export function AppShell() {
               aria-label={typeof balance === 'number' ? `${formatCredits(balance)}. Open billing` : 'Credits. Open billing'}
             >
               <Coins aria-hidden="true" />
-              {typeof balance === 'number' ? formatCredits(balance) : '…'}
+              {typeof balance === 'number' ? <span>{balance.toLocaleString('en-IN')}<span className="hide-sm"> {balance === 1 ? 'credit' : 'credits'}</span></span> : '…'}
             </Link>
             <Menu
               label="Account"

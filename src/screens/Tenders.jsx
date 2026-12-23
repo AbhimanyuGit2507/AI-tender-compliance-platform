@@ -148,7 +148,7 @@ function ListView({ list, showDone }) {
   if (!rows.length) return <p className="muted">No tenders match.</p>;
   return (
     <div className="panel table-wrap">
-      <table className="table">
+      <table className="table tender-table">
         <thead>
           <tr>
             <th scope="col">Tender</th>
@@ -166,10 +166,10 @@ function ListView({ list, showDone }) {
                 <Link to={`/tenders/${t.id}/overview`} className="strong">{t.title}</Link>
                 <div className="xsmall faint">{[t.authority, t.refNo].filter(Boolean).join(' · ') || `Added ${formatDate(t.createdAt)}`}</div>
               </td>
-              <td><Countdown at={t.closingAt} /></td>
-              <td className="num"><Money value={t.value} fallback="—" /></td>
-              <td><TenderStatus tender={t} /></td>
-              <td><StageSelect tender={t} /></td>
+              <td data-label="Closes"><Countdown at={t.closingAt} /></td>
+              <td className="num" data-label="Value"><Money value={t.value} fallback="—" /></td>
+              <td data-label="Status"><TenderStatus tender={t} /></td>
+              <td data-label="Stage"><StageSelect tender={t} /></td>
               <td>{!DONE_STAGES.includes(t.stage) && <NextActionButton tender={t} size="sm" variant="ghost" />}</td>
             </tr>
           ))}
