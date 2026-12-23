@@ -1,0 +1,150 @@
+"""
+What kind of work a contract is (road, building, water supply, ...), read from its own words.
+
+Used to decide whether a completed work is "similar" to the tendered one. English, common Hindi and transliterated
+words are covered. An unknown or partly matching work is never treated as similar: the caller asks the user.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+_T: dict[str, tuple[str, ...]] = {
+    "road": (r"roads?", r"highways?", r"expressways?", r"pavements?", r"bitumin\w*", r"asphalt\w*", r"wmm", r"gsb",
+             r"carriage\s*way", r"pmgsy", r"black\s*top\w*", r"paver\s+blocks?", r"interlocking\s+tiles?", r"sadak",
+             r"sarak", r"सड़क", r"सड़क", r"सड़को", r"सीसी\s+रोड", r"रोड", r"[24]\s*-?\s*laning", r"four\s+lan\w+", r"two\s+lan\w+"),
+    "bridge": (r"bridges?", r"fly\s*overs?", r"\brob\b", r"\brub\b", r"culverts?", r"viaducts?", r"pul(?:iya)?", r"setu",
+               r"पुल", r"पुलिया", r"सेतु"),
+    "building": (r"buildings?", r"hostels?", r"quarters?", r"housing", r"residential", r"auditoriums?", r"bhaw?v?ans?",
+                 r"godowns?", r"warehouses?", r"class\s*rooms?", r"anganwadi", r"toilet\s+blocks?", r"school", r"college",
+                 r"hospital", r"office\s+complex", r"rcc\s+framed", r"भवन", r"आवास", r"विद्यालय", r"अस्पताल", r"staff\s+quarters?"),
+    "water_supply": (r"water\s+supply", r"pipe\s*lines?", r"rising\s+mains?", r"water\s+treatment", r"\bwtp\b", r"\besr\b",
+                     r"\bgsr\b", r"over\s*head\s+(?:water\s+)?tanks?", r"jal\s+jeevan", r"nal\s+jal", r"tube\s*wells?",
+                     r"bore\s*wells?", r"drinking\s+water", r"peyjal", r"जल\s*आपूर्ति", r"पेयजल", r"नल\s*जल", r"जलापूर्ति"),
+    "sewerage": (r"sewer\w*", r"sewage", r"\bstp\b", r"storm\s+water", r"drains?", r"drainage", r"nal[ail]s?", r"सीवर\w*",
+                 r"नाली", r"नाला", r"जल\s*निकासी"),
+    "irrigation": (r"irrigation", r"canals?", r"dams?", r"barrages?", r"weirs?", r"embankments?", r"distributar\w+",
+                   r"nahar", r"bandh", r"सिंचाई", r"नहर", r"बांध", r"बाँध", r"anicuts?"),
+    "electrical": (r"electri\w*", r"sub\s*-?\s*stations?", r"transformers?", r"transmission\s+lines?", r"street\s*lights?",
+                   r"\b(?:lt|ht|ehv)\s+lines?", r"wiring", r"feeders?", r"switch\s*gears?", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
+    "solar": (r"solar", r"photo\s*voltaic", r"सोलर", r"सौर"),
+    "railway": (r"permanent\s+way", r"track\s+(?:linking|laying|renewal)", r"gauge\s+conversion", r"\bohe\b",
+                r"railway\s+(?:track|siding|line)s?"),
+    "hvac_mechanical": (r"hvac", r"air\s*-?\s*condition\w*", r"lifts?", r"elevators?", r"escalators?", r"fire\s*-?\s*fighting"),
+    "it": (r"software", r"web\s*sites?", r"\bcctv\b", r"networking", r"computers?", r"\berp\b", r"data\s+cent(?:re|er)"),
+    "facility_services": (r"house\s*keeping", r"manpower", r"security\s+(?:guards?|services?)", r"sanitation", r"cleaning",
+                          r"sweeping", r"safai", r"catering", r"outsourc\w+", r"सफाई"),
+    "horticulture": (r"horticultur\w*", r"landscap\w*", r"plantation", r"gardens?", r"वृक्षारोपण"),
+    "supply": (r"supply\s+of", r"procurement\s+of", r"purchase\s+of", r"आपूर्ति\s+हेतु"),
+    "consultancy": (r"consultan\w+", r"\bdpr\b", r"detailed\s+project\s+report", r"\bpmc\b", r"survey\w*"),
+    "transport": (r"transportation\s+of", r"hiring\s+of\s+vehicles?", r"vehicle\s+hir\w+", r"logistics"),
+    "civil": (r"civil\s+(?:works?|construction|engineering)", r"civil\b", r"सिविल", r"निर्माण\s+कार्य"),
+}
+_RX = {k: re.compile("|".join(p if p[0] in "\\[(" or ord(p[0]) > 127 else rf"\b{p}\b" for p in v), re.I)
+       for k, v in _T.items()}
+
+LABEL = {"road": "road", "bridge": "bridge", "building": "building", "water_supply": "water supply",
+         "sewerage": "sewer and drainage", "irrigation": "irrigation", "electrical": "electrical", "solar": "solar",
+         "railway": "railway track", "hvac_mechanical": "lift, AC or fire-fighting", "it": "IT",
+         "facility_services": "manpower or housekeeping", "horticulture": "horticulture", "supply": "supply",
+         "consultancy": "consultancy", "transport": "transport", "civil": "civil"}
+
+CIVIL = {"road", "bridge", "building", "water_supply", "sewerage", "irrigation", "civil"}
+_REPAIR_RE = re.compile(r"\brepairs?\b|\brenovation\b|\bmaintenance\b|\brehabilitation\b|\brefurbish\w*|\bwhite\s*wash\w*|"
+                        r"\bpainting\b|\bmarammat\b|मरम्मत|रखरखाव", re.I)
+# "Construction of school building at Ring Road, Pune": what follows the place word names the place, not the work.
+_PLACE_RE = re.compile(r"\s(?:at|near|opposite|opp\.?|behind|adjacent\s+to|adjoining|along|situated|located|"
+                       r"within|under)\s", re.I)
+_DEF_RE = re.compile(r"similar\s+(?:nature\s+(?:of\s+)?)?(?:completed\s+)?works?\b[^.;]{0,40}?\b(?:means?|shall\s+mean|"
+                     r"is\s+defined\s+as|are\s+defined\s+as|refers?\s+to|includes?|:)\s*(?P<d>.{5,400})", re.I | re.S)
+_PREP_RE = re.compile(r"\s(?:of|in|for|to|on)\s", re.I)
+_EXTRA_RE = re.compile(r"\b(?:including|along\s+with|together\s+with|with)\b", re.I)
+
+# What the "Type of work" list on the company page can mean. More than one entry = too broad to decide alone.
+_CATEGORY = {
+    "buildings": {"building"}, "roads and bridges": {"road", "bridge"},
+    "water supply and sewerage": {"water_supply", "sewerage"}, "irrigation": {"irrigation"},
+    "electrical": {"electrical"}, "railways": {"railway"}, "supply and installation": {"supply"},
+}
+
+
+@dataclass(frozen=True)
+class Nature:
+    kinds: frozenset[str]
+    every: bool = False       # the clause asks for all of them together ("road and drain work")
+    repair: bool = False
+
+    @property
+    def label(self) -> str:
+        return (" and " if self.every else " or ").join(LABEL[k] for k in sorted(self.kinds)) or "not stated"
+
+
+def _kinds(text: str) -> set[str]:
+    found = {k for k, rx in _RX.items() if rx.search(text)}
+    specific = found - {"civil"}
+    if "water_supply" in specific and re.search(r"supply\s+of\s+(?:drinking\s+)?water", text, re.I):
+        specific.discard("supply")
+    return specific or found
+
+
+def nature_of(text: str | None) -> Nature:
+    t = re.sub(r"\s+", " ", text or "").strip()
+    if not t:
+        return Nature(frozenset())
+    head = _PLACE_RE.split(t, maxsplit=1)[0]
+    kinds: set[str] = set()
+    # The first phrase that names a kind of work wins: "Internal electrification of school building" is electrical.
+    for m in _PREP_RE.finditer(head):
+        kinds = _kinds(head[:m.start()]) - {"civil"}
+        if kinds:
+            break
+    kinds = kinds or _kinds(head) or _kinds(t)
+    if "supply" in kinds:
+        kinds = {"supply"}
+    return Nature(frozenset(kinds), repair=bool(_REPAIR_RE.search(head)))
+
+
+def similar_work_definition(text: str | None) -> str | None:
+    m = _DEF_RE.search(re.sub(r"\s+", " ", text or ""))
+    return m.group("d").strip() if m else None
+
+
+def required_nature(clause: str | None, definitions: list[str], tender_title: str | None, scope: str | None) -> Nature:
+    """The tender's own definition of similar work first; otherwise the nature of the tendered work itself."""
+    for d in [similar_work_definition(clause), *definitions]:
+        if not d:
+            continue
+        core = _EXTRA_RE.split(re.split(r"(?<=[a-z)])[.;]\s", d)[0], maxsplit=1)[0]
+        kinds = _kinds(core)
+        if kinds:
+            joined = len(kinds) > 1 and re.search(r"\band\b|&|\bas\s+well\s+as\b", core, re.I) \
+                and not re.search(r"\bor\b|/|,|any\s+of", core, re.I)
+            return Nature(frozenset(kinds), every=bool(joined), repair=bool(_REPAIR_RE.search(core)))
+    own = nature_of(tender_title)
+    return own if own.kinds else nature_of((scope or "")[:300])
+
+
+def compare(name: str, category: str | None, need: Nature) -> tuple[bool, str]:
+    """(is_similar, reason). False means "cannot count this work without a person looking", with the reason."""
+    have = nature_of(name)
+    kinds, from_list = set(have.kinds), False
+    if not kinds - {"civil"}:
+        listed = _CATEGORY.get((category or "").strip().lower())
+        kinds, from_list = (set(listed), True) if listed else (set(nature_of(category).kinds) or kinds, False)
+    if not need.kinds:
+        return False, "the tender does not say what counts as similar work"
+    if not kinds:
+        return False, "its type of work is not clear from the name"
+    if need.kinds == {"civil"}:
+        ok = bool(kinds & CIVIL) and not kinds - CIVIL
+    elif need.every:
+        ok = need.kinds <= kinds
+    else:
+        ok = kinds <= need.kinds if from_list else bool(kinds & need.kinds)
+    if not ok:
+        if kinds & need.kinds:
+            return False, f"it is listed as {Nature(frozenset(kinds)).label} work and the tender needs {need.label} work"
+        return False, f"it is {Nature(frozenset(kinds)).label} work and the tender needs {need.label} work"
+    if have.repair and not need.repair:
+        return False, "it is a repair or maintenance work and the tender is for new work"
+    return True, ""
