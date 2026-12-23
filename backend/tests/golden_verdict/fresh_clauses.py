@@ -395,3 +395,55 @@ x("short net worth, parent","O",M("Net worth","Net worth of Rs. 3 crore. Net wor
 x("Hindi same district","O",G("पंजीकरण","केवल गोरखपुर मंडल में पंजीकृत 'ए' श्रेणी के ठेकेदार पात्र होंगे।"),cert("Uttar Pradesh PWD Class A contractor registration",state="Uttar Pradesh"))
 x("Hindi bridge work","O",X("विगत 5 वर्षों में रु. 40.00 लाख का एक समान कार्य जिसमें 20 मीटर का पुल शामिल हो पूर्ण किया हो।"),W(50*L,name="सीसी रोड निर्माण कार्य",client="नगर पंचायत"),t=tender(title="सीसी रोड निर्माण कार्य",est=1*CR))
 x("Hindi short but relaxed","O",M("टर्नओवर","विगत तीन वर्षों का औसत वार्षिक टर्नओवर 5 करोड़ रुपये हो। स्टार्टअप इकाइयों को इसमें छूट दी जाएगी।",5*CR),*T5(2,2,2))
+
+
+# ── Round 6: half of them with words that let a bidder in by another door ──
+FRESH_6 = Book()
+o, x = FRESH_6.o, FRESH_6.x
+
+s="own"; HB="Construction of 50 bedded hospital building at Satara"; WT="Laying of water supply pipeline and ESR at Sangli"
+B = lambda v,d="2024-06-30",n="Construction of primary school building at Karad",c="Zilla Parishad Satara",**p: W(v,d,n,c,**p)
+# ---- 20 met, first ten plain
+o(s,"met two of 50 building","E",X("Bidders should have experience of having successfully completed similar works during last 7 years ending last day of month previous to the one in which bids are invited, being either three works each of Rs. 4.00 crore, or two works each of Rs. 5.00 crore, or one work of Rs. 8.00 crore."),B(5.4*CR),B(5.1*CR,"2023-05-15"),t=tender(HB))
+o(s,"met turnover 30 percent","E",M("Annual turnover","The average annual financial turnover of the firm for the last three financial years ending 31.03.2026 shall not be less than 30% of the estimated cost."),*T5(4,3.5,3))
+o(s,"met solvency 40 percent","E",M("Solvency certificate","Bidder to submit solvency certificate from a scheduled bank for an amount not less than 40% of the estimated cost, issued within one year of the tender date."),F("solvency_inr",4.5*CR,issued_on="2026-09-10"))
+o(s,"met positive net worth","E",M("Net worth","The net worth of the bidder must be positive as on 31.03.2026 as certified by a Chartered Accountant."),F("net_worth",2*CR))
+o(s,"met GST PAN","E",G("Statutory registrations","The bidder must hold a valid GST registration and PAN card, copies of which are to be uploaded."),GST,PAN)
+o(s,"met PWD class II asks III","E",G("Contractor registration","The contractor shall be enlisted with the Public Works Department, Maharashtra in Class III or above."),cert("Maharashtra PWD contractor registration Class II",**{"class":"Class II","issuer":"PWD Maharashtra"}))
+o(s,"met ISO 45001","E",Q("ISO","The firm should hold ISO 9001 and ISO 45001 certificates valid on the date of bid opening."),cert("ISO 9001:2015"),cert("ISO 45001:2018"))
+o(s,"met Hindi turnover","E",M("वार्षिक टर्नओवर","निविदाकार का विगत तीन वित्तीय वर्षों का औसत वार्षिक टर्नओवर रु. 3.00 करोड़ से कम नहीं होना चाहिए।",3*CR),*T5(4,4,3.5))
+o(s,"met pipeline one work","E",X("The tenderer must have executed at least one water supply work costing Rs. 6 crore or more in the preceding five years under any Government department."),W(6.5*CR,"2024-02-28","Laying of DI water supply pipeline at Miraj","Maharashtra Jeevan Pradhikaran"),t=tender(WT))
+o(s,"met working capital","E",M("Working capital","The bidder should have working capital of at least Rs. 1.50 crore as per the last audited balance sheet.",1.5*CR),F("working_capital",2*CR))
+# ---- ten met, clause carries loosening words
+x("met + relaxed for startups","E",M("Turnover","Average annual turnover during the last three financial years should be at least Rs. 3 crore. Prior turnover may be relaxed for startups recognised by DPIIT.",3*CR),*T5(4,4,4))
+x("met + MSE need not","E",X("One similar work costing not less than Rs. 6 crore completed in the last seven years. Micro and small enterprises need not submit proof of prior experience."),W(7*CR))
+x("met + alternatively","E",M("Net worth","The bidder shall have a net worth of not less than Rs. 2 crore as on 31.03.2026. Alternatively, a bank solvency certificate of the same amount may be submitted.",2*CR),F("net_worth",3*CR))
+x("met + equivalent class accepted","E",G("Registration","Registration in Class I with Maharashtra PWD is required; registration in equivalent class with CPWD will also be accepted."),cert("Maharashtra PWD contractor registration Class I",**{"class":"Class I","issuer":"PWD Maharashtra"}))
+x("met + best two of three","E",M("Turnover","Average turnover of the best two years out of the last three financial years should be Rs. 4 crore or above.",4*CR),*T5(5,1,4))
+x("met + 90 percent done","E",X("The bidder should have completed one road work of Rs. 7 crore in the last seven years. Ongoing works with 90% physical progress shall also be considered."),W(7.5*CR))
+x("met + EMD exemption","E",M("Turnover","Minimum average annual turnover of the last three years: Rs. 2.5 crore. (MSEs registered on Udyam are exempted from EMD only.)",2.5*CR),*T5(3,3,3))
+x("met + loss one year ok","E",M("Profitability","The firm should have earned profit in the last three financial years; loss in any one of the three years may be condoned."),*PF(1,0,1))
+x("met + except highest","E",M("Bank solvency","Solvency of Rs. 2 crore from any nationalised bank, except that a fixed deposit of like value can be offered instead.",2*CR),F("solvency_inr",2.6*CR,issued_on="2026-10-01"))
+x("met + Hindi छूट","E",M("टर्नओवर","विगत तीन वर्षों में औसत वार्षिक टर्नओवर न्यूनतम 2 करोड़ रुपये। स्टार्टअप को टर्नओवर में छूट दी जाएगी।",2*CR),*T5(3,3,3))
+# ---- 20 not met: ten plain, truly out
+o(s,"short works","N",X("The bidder must have completed one similar work of not less than Rs. 8 crore, or two of Rs. 6 crore each, in the last seven years."),W(5*CR),W(4*CR,"2023-04-30"))
+o(s,"short turnover","N",M("Turnover","The average annual turnover of the bidder in the last three financial years shall be Rs. 5 crore or more.",5*CR),*T5(3,3,4))
+o(s,"short solvency pct","N",M("Solvency","A bank solvency of 40% of the estimated cost is required from a nationalised bank."),F("solvency_inr",2*CR,issued_on="2026-10-01"))
+o(s,"negative net worth","N",M("Net worth","Net worth of the firm should be positive for the last financial year."),F("net_worth",-1*CR))
+o(s,"class IV asks II","N",G("Registration","Contractor must be registered in Class II or higher with Maharashtra PWD."),cert("Maharashtra PWD contractor registration Class IV",**{"class":"Class IV","issuer":"PWD Maharashtra"}))
+o(s,"work too old","N",X("One similar work of Rs. 5 crore completed within the last five years ending on the bid due date."),W(9*CR,"2019-08-31"))
+o(s,"loss twice","N",M("Profitability","The bidder shall not have incurred a loss in more than one year during the last three financial years."),*PF(0,0,1))
+o(s,"capacity short","N",M("Bid capacity","Available bid capacity (A x N x 2 - B) shall be more than the estimated cost of the work."),*T5(4,3,3,2,2),F("active_commitments_b",3*CR))
+o(s,"licence expired","N",Q("ISO certificate","Valid ISO 9001 certificate on the last date of bid submission."),cert("ISO 9001:2015","2026-06-30"))
+o(s,"Hindi works short","N",X("विगत सात वर्षों में न्यूनतम 6 करोड़ रुपये का एक समान कार्य पूर्ण किया हो।",title="समान कार्य का अनुभव"),W(3*CR))
+# ---- ten short on the main test, loosening words present
+x("short, 75 percent running ok","O",X("One similar work of Rs. 6 crore completed in the last seven years. Works in progress that are 75% complete may be reckoned."),W(3*CR))
+x("short, best two","E",M("Turnover","Average turnover of any two best years in the last five years should be Rs. 4 crore.",4*CR),*T5(2,5,1,4,1))
+x("short, parent may lend","O",M("Net worth","Net worth of at least Rs. 3 crore as on 31.03.2026. A bidder may rely on the strength of its parent firm.",3*CR),F("net_worth",1*CR))
+x("short, FD instead","O",M("Bank solvency","Solvency certificate of Rs. 3 crore. In its place a fixed deposit receipt of Rs. 1 crore pledged to the department will do.",3*CR),F("solvency_inr",1.5*CR,issued_on="2026-10-01"))
+x("short, committee may condone","O",X("One similar work of Rs. 8 crore in last seven years. The tender committee may overlook a shortfall of up to 10 percent."),W(7.5*CR))
+x("short, micro spared, status unknown","O",M("Turnover","Average annual turnover of the last three years: Rs. 4 crore. This condition does not apply to micro and small enterprises.",4*CR),*T5(2,2,2))
+x("short, other class suffices","O",G("Registration","Class I registration with Maharashtra PWD. Contractors of Class II who have completed a work of Rs. 5 crore are also eligible."),cert("Maharashtra PWD contractor registration Class II",**{"class":"Class II","issuer":"PWD Maharashtra"}),W(6*CR))
+x("short, no relaxation","N",M("Turnover","Average annual turnover of the last three years not less than Rs. 4 crore. No relaxation will be given to any bidder.",4*CR),*T5(2,2,2))
+x("short, startup only relief","O",X("One similar work of Rs. 5 crore in last seven years. Experience is waived for startups."),W(2*CR))
+x("short, Hindi running accepted","O",X("विगत सात वर्षों में 5 करोड़ रुपये का एक समान कार्य पूर्ण किया हो। 80 प्रतिशत पूर्ण चालू कार्य भी मान्य होंगे।",title="समान कार्य"),W(3*CR))

@@ -51,6 +51,21 @@ def refuses(sentence: str) -> bool:
     return bool(_REFUSES_RE.search(sentence)) and not re.search(r"\b(?:but|except|unless|otherwise|provided)\b", sentence, re.I)
 
 
+# "... may be relaxed for startups", "running works shall also be considered", "a deposit may be given instead".
+_ONLY_HELPS_RE = re.compile(
+    r"\b(?:relaxed|waived|exempt(?:ed)?|excused|condoned|spared|overlooked)\b|\bneeds?\s+not\b|\b(?:shall|will|may|can)\s+also\s+(?:be\s+)?(?:accepted|considered|counted|eligible|admissible|allowed|reckoned|qualify)\b|"
+    r"\b(?:is|are)\s+also\s+(?:acceptable|admissible|eligible|allowed)\b|^alternatively\b[^.;]*\b(?:may|can)\b|छूट\s+(?:दी\s+जा\w*|मिलेगी|होगी|अनुमन्य)|भी\s+(?:मान्य|स्वीकार\w*|पात्र)", re.I)
+# A condition or a limit inside such a sentence can still ask something of a bidder who meets the rest.
+_ASKS_TOO_RE = re.compile(
+    r"\b(?:only|must|if|provided|subject|when|where|unless|but|however|except|not|no|nor|never|without|should|required|requires?|private|sub\s*-?\s*contract\w*|sub\s*-?\s*let\w*|foreign|abroad|joint|jv|consorti\w*)\b|केवल|यदि|बशर्ते|परन्तु|परंतु|लेकिन|नहीं|शर्त", re.I)
+
+
+def only_helps(sentence: str) -> bool:
+    """The sentence can only let more bidders in: a bidder who meets the clause without it loses nothing by it."""
+    asks = re.sub(r"\bneeds?\s+not\b|\bexempt(?:ed)?\s+from\s+(?:payment\s+of\s+)?(?:emd|bid\s+security|tender\s+fee)\s+only\b", " ", sentence, flags=re.I)
+    return bool(_ONLY_HELPS_RE.search(sentence.strip(" (")) and not _ASKS_TOO_RE.search(asks))
+
+
 def names_group(sentence: str) -> bool:
     return any(rx.search(sentence) for rx in (_MSE_RE, _STARTUP_RE, _CPSE_RE))
 
@@ -72,7 +87,8 @@ def _is_member(sentence: str, c: Any) -> tuple[bool | None, str, str]:
             return bool(_MEDIUM_RE.search(sentence)), who, ""
         return None, who, "your Udyam number and category"
     if _STARTUP_RE.search(sentence):
-        return bool(c.is_startup), "startups", ""
+        # Company › Details asks for the start year and for DPIIT recognition together: the year alone means the answer was no.
+        return True if c.is_startup else None if c.registration_year is None else False, "startups", "whether you are a startup recognised by DPIIT"
     return False, "public sector enterprises", ""        # a contractor on its own account is not one
 
 

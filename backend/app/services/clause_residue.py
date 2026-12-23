@@ -237,6 +237,7 @@ _LETS_IN_RE = re.compile(
     r"\bneed(?:s|ed)?\s+not\b|\bnot\s+(?:be\s+)?(?:necessary|required|needed|essential|mandatory|compulsory|insisted|applicable|apply)\b|\bnot\s+(?:a\s+)?bar\b|"
     r"\b(?:also|even|equally|still)\s+(?:be\s+)?(?:accept\w*|consider\w*|count\w*|eligible|qualif\w*|admissible|allowed|taken|treated|recogni[sz]\w*|reckon\w*|suffic\w*|do\b)|"
     r"\b(?:may|can|could)\s+(?:also\s+|however\s+)?(?:be\s+)?(?:accept\w*|consider\w*|count\w*|taken|relax\w*|reckon\w*|club\w*|add\w*|met|satisf\w*|qualif\w*|rely|use)|"
+    r"\b(?:may|can|could|might|reserves?\s+the\s+right\s+to|at\s+(?:its|his|their)\s+discretion)\s+(?:also\s+|however\s+)?(?:be\s+)?(?:overlook\w*|ignor\w*|permit\w*|allow\w*|condon\w*|disregard\w*|admit\w*|agree\w*|treat\w*|recogni[sz]\w*|extend\w*)|\bshortfalls?\b|\btoleran\w*|\bmarginal\w*|\bdiscretion\w*|"
     r"\b(?:shall|will)\s+(?:be\s+)?(?:suffic\w*|do\b|condon\w*|overlook\w*)|\b(?:is|are)\s+(?:also\s+)?(?:acceptable|sufficient|enough|permissible|admissible)\b|"
     r"\brelax\w*|\bexempt\w*|\bwaive\w*|\bexcus\w*|\bconcession\w*|\bdispens\w*|\bcondon\w*|\bspared\b|\blenien\w*|\bunless\b|\bexcept\w*|\balternativ\w*|\bin\s+lieu\b|\binstead\b|\bin\s+place\s+of\b|\bfailing\s+which\b|"
     r"\bdeemed\b|\bnotwithstanding\b|\brel(?:y|ies|ied|iance)\b|\bsuffic\w*|\b(?:best|top)\b|\bany\s+(?:two|three|four|2|3|4)\b|\bconsecutive\s+(?:two|three|2|3)\b|\bpooled\b|"

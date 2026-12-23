@@ -303,7 +303,7 @@ def _money_rule(kind: str, have: float | None, text: str, req: Any, ctx: Context
 # ── Turnover, profit ─────────────────────────────────────────────────
 
 # "best three financial years out of the last five", "any three FYs within the preceding five"
-_ANY_N_RE = re.compile(r"\b(?:any|best|top|highest)\s+(\d|one|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:(?:financial|fiscal|accounting|consecutive)\s+)?(?:(?:years?|yrs?|fys?)\b\s*)?(?:turn\s*-?\s*overs?\s+)?(?:out\s+of|of|within|from|in|during|among)\b(?!\s+(?:rs|inr|₹))", re.I)
+_ANY_N_RE = re.compile(r"\b(?:any|best|top|highest)\s+(\d|one|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:(?:best|financial|fiscal|accounting|consecutive)\s+)?(?:(?:years?|yrs?|fys?)\b\s*)?(?:turn\s*-?\s*overs?\s+)?(?:out\s+of|of|within|from|in|during|among)\b(?!\s+(?:rs|inr|₹))", re.I)
 _SEGMENT_RE = re.compile(r"turn\s*-?\s*over\s+(?:\w+\s+){0,3}?(?:from|in|of|for)\s+(?:the\s+)?(?:execution\s+of\s+)?(?:similar|civil|"
                          r"construction|relevant|related|electrical|road|building|such|engineering|same)\b", re.I)
 
@@ -788,7 +788,7 @@ _PRIVATE_NO_RE = re.compile(r"\b(?:not|never|no|non|neither|nor|excluding|except
 _PRIVATE_OK_RE = re.compile(r"\bprivate\b[^.;]{0,80}?\b(?:tds|26\s*as|consider|accept|also)", re.I)
 _GOVT_CLIENT_RE = re.compile(r"\b(?:pwd|cpwd|nhai|mes|railways?|municipal\w*|corporation|nigam|board|department|dept|govt|government|authority|"
                              r"parishad|panchayat|palika|ministry|zila|zilla|council|mandal|vibhag|psu|ntpc|ongc|bhel|iocl|sail|water\s+resources|"
-                             r"p\.w\.d|pmc|bmc|nmc|mcd|dda|jal|irrigation|university|police|smart\s+city|discom|mcgm|nmmc|ghmc|bbmp|kmc|iit|nit|iisc|aiims|jnu|isro|drdo|barc|csir|icar|icmr|esic|epfo|bsnl|gail|hpcl|bpcl|nhpc|sjvn|"
+                             r"p\.w\.d|pmc|bmc|nmc|mcd|dda|jal|irrigation|pradhikaran|university|police|smart\s+city|discom|mcgm|nmmc|ghmc|bbmp|kmc|iit|nit|iisc|aiims|jnu|isro|drdo|barc|csir|icar|icmr|esic|epfo|bsnl|gail|hpcl|bpcl|nhpc|sjvn|"
                              r"powergrid|pgcil|seci|nbcc|hscc|rites|ircon|rvnl|dfccil|aai|bel|hal|metro|cantonment|kendriya\s+vidyalaya|cbse|nabard|rbi|lic|central|state|विभाग|निगम|परिषद|पंचायत)\b", re.I)
 
 
@@ -1074,7 +1074,7 @@ def _size_words(text: str, s: work_size.Size) -> re.Pattern:
                       r"(?:[\s,]*\b(?:or\s+(?:above|more|higher)|and\s+(?:above|more)|dia(?:meter)?|span|length|long|capacity|in\s+length|size|each)\b)*", re.I)
 
 
-_ONE_GOVT_RE = re.compile(r",?\s*\b(?:out\s+)?of\s+which\s+(?:at\s*least\s+)?one\s+(?:work\s+)?(?:must|should|shall)\s+(?:be|have\s+been)\s+(?:for|with|in)\s+(?:a\s+|any\s+)?(?:government|govt\.?)(?:\s+(?:department|body|organi[sz]ation|client))?", re.I)
+_ONE_GOVT_RE = re.compile(r",?\s*\b(?:(?:out\s+)?of\s+which|and|both|them)?\s*,?\s*(?:at\s*least\s+)?one\s+(?:work\s+)?(?:must|should|shall)\s+(?:be|have\s+been)\s+(?:for|with|in)\s+(?:a\s+|any\s+)?(?:government|govt\.?)(?:\s+(?:department|body|organi[sz]ation|client))?", re.I)
 # "no enhancement for later years is allowed"
 _NO_RAISE_RE = re.compile(r"\b(?:and\s+)?no\s+(?:enhancement|escalation|updation|indexation)\b[^.;]*", re.I)
 
@@ -1206,6 +1206,8 @@ def _added_up(row: Evaluation, counted: list[_Counted], bar: int, spec: Any, sol
                    how_to_fix="If you have finished other works in this period that are not listed, add them.")
 
 
+# "6 करोड़ रुपये का एक समान कार्य"
+_HI_MONEY_FIRST_RE = re.compile(r"((?:(?:न्यूनतम|कम\s+से\s+कम)\s+)?(?:रु\.?\s*|₹\s*)?\d+(?:\.\d+)?\s*(?:करोड़|लाख)\s+(?:रुपये|रुपए|रु\.?)?\s*(?:मूल्य\s+|लागत\s+)?का)\s+((?:एक|1)\s+समान\s+(?:प्रकृति\s+का\s+)?कार्य)")
 _HI_VALUE_FIRST_RE = re.compile(r"((?:अनुमानित|प्राक्कलित)\s+लागत\s+(?:का|के|की)\s+\d{1,3}\s*(?:%|प्रतिशत))\s+(?:मूल्य\s+|राशि\s+)?(?:का|के)\s+((?:एक|दो|तीन)\s+(?:समान\s+)?(?:प्रकृति\s+(?:का|के)\s+)?कार्य)")
 
 
@@ -1218,6 +1220,7 @@ def _similar_work(req: Any, text: str, ctx: Context, primary: bool) -> Evaluatio
     if re.search(r"\b(?:under|in|through)\s+(?:one\s+|a\s+)?single\s+(?:agreement|contract|work\s*order|order)\b", solo, re.I) and not rules.count_phrases(solo)[0]:
         solo = re.sub(r"\b(completed|executed)\s+(?=(?:[a-z]+\s+){0,3}work\s+(?:of|costing)\b)", r"\1 one ", solo, count=1, flags=re.I)
     # "अनुमानित लागत के 50 प्रतिशत मूल्य का एक समान कार्य": the count is written after its figure
+    solo = _HI_MONEY_FIRST_RE.sub(r"\2 \1", solo)
     solo = _HI_VALUE_FIRST_RE.sub(r"\2 \1", solo)
     pseudo = SimpleNamespace(title="", exact_snippet=solo, numeric_value=getattr(req, "numeric_value", None) if primary else None,
                              unit=getattr(req, "unit", None))
@@ -1782,6 +1785,8 @@ def _whole_clause(row: Evaluation, text: str, rows: list[Evaluation], kinds: lis
         return row
     left = _leftover(text, rows, kinds)
     if row.status == "NON_COMPLIANT":
+        # "No relaxation will be given to any bidder" takes nothing away from a failure.
+        left = [p for p in left if not any(p in s and relief_sentences.refuses(s) for s in sentences(squash(text)))]
         failed = [r for r in rows if r.status == "NON_COMPLIANT"]
         choice = any(r.kind != "similar_work" for r in failed) and _OTHER_WAY_RE.search(text) or _HI_RELIEF_RE.search(text) or len(failed) < len(rows) and _CHOICE_RE.search(text) or any(r.kind != "similar_work" for r in failed) and _ONE_OF_RE.search(text)
         opens = residue.lets_in(text, kinds, read=[p for r in rows for p in r.read], words=set().union(*(r.words for r in rows)))
@@ -1956,6 +1961,17 @@ def _spared(req: Any, ctx: Context) -> Evaluation | None:
                    rationale=f"{row.rationale} But the tender also says {quote}." + (f" Your papers do not show {best.missing}." if best.missing else ""))
 
 
+def _met_without_help(req: Any, ctx: Context) -> Evaluation | None:
+    """The clause read without the sentences that can only let more bidders in, when the company meets even that stricter reading."""
+    parts = sentences(squash(getattr(req, "exact_snippet", "") or ""))
+    kept = [s for s in parts if not relief_sentences.only_helps(s)]
+    if classify(req) not in _MEASURED or not kept or len(kept) == len(parts):
+        return None
+    bare = _stand_in(req, ". ".join(s.rstrip(" .;(") for s in kept) + ".")
+    row = evaluate_with(bare, replace(ctx, requirements=[bare if r is req else r for r in ctx.requirements]))
+    return row if row.status == "COMPLIANT" else None
+
+
 def _let_in_elsewhere(req: Any, row: Evaluation, ctx: Context) -> str | None:
     """A sentence outside this clause that speaks of the same condition, or names this clause, and may let the bidder in."""
     if row.kind not in _KIND_WORDS:
@@ -2003,6 +2019,8 @@ def evaluate(req: Any, ctx: Context, all_facts: CompanyProfile | None = None) ->
     when those would change a failing answer, the row asks for the confirmation instead of failing.
     """
     row = evaluate_with(req, ctx)
+    if row.status in ("NEEDS_REVIEW", "MISSING") and (sure := _met_without_help(req, ctx)):
+        row = sure
     if row.status in ("NON_COMPLIANT", "MISSING") and all_facts is not None:
         alt = evaluate_with(req, replace(ctx, company=all_facts))
         if _SEVERITY[alt.status] < _SEVERITY[row.status] or (alt.have and not row.have):
