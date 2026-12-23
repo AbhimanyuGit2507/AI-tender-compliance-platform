@@ -43,7 +43,7 @@ LABEL = {
     "incorporation": "Company incorporation certificate", "nsic": "NSIC registration", "drug": "Drug licence",
     "explosive": "Explosives licence", "trade": "Trade licence", "shop": "Shops and establishments registration",
     "pollution": "Pollution board consent", "iec": "Import export code", "rdso": "RDSO approval", "gem": "GeM registration",
-    "ptax": "Professional tax registration", "partnership": "Partnership deed", "ce": "CE marking",
+    "ptax": "Professional tax registration", "partnership": "Partnership deed", "ce": "CE marking", "gmp": "GMP certificate",
     "dsc": "Digital signature certificate", "fire": "Fire licence",
 }
 # Registrations that do not lapse on a date: no expiry is needed to count them.
@@ -66,13 +66,14 @@ _SIMPLE: tuple[tuple[str, str], ...] = (
     ("pollution", r"pollution\s+control|consent\s+to\s+(?:operate|establish)|\bcto\b|\bcte\b"),
     ("iec", r"\biec\s+(?:code|certificate|no)|import\s*-?\s*export\s+code"), ("rdso", r"\brdso\b"),
     ("gem", r"\bgem\s+(?:registration|seller|portal)"), ("ptax", r"\bprofession(?:al)?\s+tax"),
-    ("partnership", r"\bpartnership\s+deed"), ("ce", r"\bce\s+(?:mark\w*|certif\w*)"),
+    ("partnership", r"\bpartnership\s+deed"), ("ce", r"\bce\s+(?:mark\w*|certif\w*)"), ("gmp", r"\bgmp\b|good\s+manufacturing\s+practices?"),
     ("dsc", r"\bdigital\s+signature|\bdsc\b"), ("fire", r"\bfire\s+(?:licen[cs]e|safety\s+(?:certificate|licen[cs]e)|noc)"),
 )
+_QUALITY = {"gmp", "ce", "bis"}
 _SIMPLE_RX = [(k, re.compile(p, re.I)) for k, p in _SIMPLE]
 _ISO_NUMS = {"9001", "14001", "45001", "18001", "27001", "22000", "50001", "13485", "20000", "17025", "37001", "22301",
              "15189", "17020", "21001", "41001", "39001", "3834", "27701"}
-_ISO_RE = re.compile(r"\b(?:iso|ohsas)(?:\s*/\s*iec)?[\s:\-]*(\d{4,5})(?:\s*[:\-]\s*((?:19|20)\d\d))?", re.I)
+_ISO_RE = re.compile(r"\b(?:iec\s*/\s*)?(?:iso|ohsas)(?:\s*/\s*iec)?[\s:\-]*(\d{4,5})(?:\s*[:\-]\s*((?:19|20)\d\d))?", re.I)
 _ISO_TAIL_RE = re.compile(r"\s*(?:,|/|&|and|or|as\s+well\s+as)\s*(?:iso\s*)?(\d{4,5})(?:\s*[:\-]\s*((?:19|20)\d\d))?", re.I)
 _IS_RE = re.compile(r"\bIS[\s:\-]*(\d{3,5})\b")
 _BIS_RE = re.compile(r"\bbis\b|\bisi\s+mark|bureau\s+of\s+indian\s+standards", re.I)
@@ -273,6 +274,8 @@ def parse(text: str | None) -> list[list[Credential]]:
         if groups and groups[-1][0].kind == cred.kind and re.fullmatch(
                 r"[^.;]{0,12}?(?:\bor\b|/)[^.;]{0,12}?", between, re.I):
             groups[-1].append(cred)
+        elif groups and {groups[-1][-1].kind, cred.kind} <= _QUALITY and re.fullmatch(r"\s*(?:certif\w+\s*)?(?:/|,|\bor\b)[^.;&]{0,12}", between, re.I) and not re.search(r"\band\b", between, re.I):
+            groups[-1].append(cred)          # "WHO, GMP/CE certificate": any one mark of quality
         elif [cred] not in groups:
             groups.append([cred])
         prev_end = end

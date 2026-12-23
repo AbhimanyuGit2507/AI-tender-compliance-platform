@@ -16,7 +16,7 @@ from app.services.dates_parse import find_dates
 # Joining words, pointing words, verbs of having, showing and doing, general praise, and what a bid and its papers are called.
 _LIGHT = frozenset("""
 a an the this that these those such said same it its they them their he his who whom whose which what where when while as so thus hence thereby thereto etc ie eg viz namely
-of in on at to for by with from into onto upon within during since until till upto up about around towards toward per via through between among over under after before
+of in on at to for by with from into onto upon within during since until till upto up about around towards toward per between among over under after before
 and or but also too further furthermore moreover additionally besides plus hereby herewith therein thereon
 is are was were be been being am has have having had do does did done shall should will would must may might can could need needs needed
 good sound strong healthy robust fair satisfactory satisfactorily successful successfully suitable proper appropriate adequate sufficient reasonable genuine clear clearly valid correct true actual complete full overall general generally

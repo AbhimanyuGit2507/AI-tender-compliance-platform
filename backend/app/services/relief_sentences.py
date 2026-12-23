@@ -46,8 +46,17 @@ class Relief:
 _BUT_THIS_RE = re.compile(r"\bbut\s+(?:they\s+)?(?:must|shall|should|will\s+have\s+to)\s+(?:still\s+|also\s+)?(?:meet|satisfy|fulfil+)\s+this\b", re.I)
 
 
+# "Medium enterprises are not covered by the exemption", "Contractors of lower class will not be considered even if ..."
+_SHUTS_RE = re.compile(r"\b(?:shall|will|are|is|must|should|would)\s+not\s+(?:be\s+)?(?:\w+\s+)?(?:covered|considered|counted|accepted|acceptable|eligible|entertained|allowed|permitted|admissible|recogni[sz]ed|reckoned|entitled|qualify|taken|given)\b", re.I)
+# "exempted from tender fee and earnest money only": the condition at hand stands.
+_FEES_ONLY_RE = re.compile(r"\bexempt\w*\s+from\s+(?:(?:payment|submission)\s+of\s+)?(?:the\s+)?(?:(?:tender|bid|document|processing|emd|earnest|money|deposit|security|fees?|cost|and|or|of|/|&|,|\(|\))[\s,/&]*)+only\b", re.I)
+
+
 def refuses(sentence: str) -> bool:
     """"No relaxation to MSEs", "the usual concession will not be given": nobody is spared anything."""
+    rest = _SHUTS_RE.sub(" ", _FEES_ONLY_RE.sub(" ", sentence))
+    if rest != sentence and not re.search(r"\b(?:but|except\w*|unless|otherwise|provided|however|relax\w*|waive\w*|also\s+be|need\s+not)\b", rest, re.I) and (_FEES_ONLY_RE.search(sentence) or not re.search(r"\bexempted\b", rest, re.I)):
+        return True
     return bool(_REFUSES_RE.search(sentence)) and not re.search(r"\b(?:but|except|unless|otherwise|provided)\b", sentence, re.I)
 
 

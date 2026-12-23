@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from datetime import date
 
 from app.services import clause_roles as roles
 from app.services import relief_sentences
+from app.services.clause_weight import carries
 from app.services.clause_text import sentences, squash
 from app.services.money_parse import find_money, fold_digits
 
@@ -223,13 +225,13 @@ def _cut_jv(text: str, shown: list[str]) -> None:
             _cut(shown, at + m.start(), at + (again.start() if again else len(s)))
 
 
-def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pattern] = (), words: Iterable[str] = ()) -> list[str]:
+def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pattern] = (), words: Iterable[str] = (), used: Iterable[date] = ()) -> list[str]:
     """
     The pieces of `text` no rule understood, as they stand in the clause. `kinds` are the rules that read it, `read` the
     exact phrases those rules used, `words` further words that are answered (the name of the matching work).
     """
     t, now, known = _uncut(text, list(kinds), read, words)
-    return _pieces(t, now, known) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)]
+    return _pieces(t, now, known, set(used)) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)]
 
 
 # Words that let a bidder in by another door, whatever stands around them. A failure is not final while one of them is unread.
@@ -299,7 +301,7 @@ def _uncut(text: str | None, kinds: list[str], read: Iterable[str | re.Pattern],
     return t, "".join(shown), known
 
 
-def _pieces(original: str, shown: str, known: frozenset[str] | set[str]) -> list[str]:
+def _pieces(original: str, shown: str, known: frozenset[str] | set[str], used: set[date]) -> list[str]:
     out: list[str] = []
     start = end = gap = None
     before: list[int] = []
@@ -308,7 +310,8 @@ def _pieces(original: str, shown: str, known: frozenset[str] | set[str]) -> list
         nonlocal start
         if start is not None:
             piece = original[start:end].strip(" ,;:.()-–")
-            if piece and piece not in out:
+            # Only what is still open in it is weighed: the words a rule used are blank by now.
+            if piece and piece not in out and carries(shown[start:end].replace(BLANK, " "), used):
                 out.append(piece)
         start = None
 
@@ -352,5 +355,7 @@ def may_undo_failure(pieces: list[str], kind: str) -> bool:
     up, an alternative, a relaxation or a figure that was not read can.
     """
     if kind == "similar_work":
-        pieces = [_KIND_OR_RE.sub(" ", p) for p in pieces]
+        # An "or" with neither a figure nor another kind of proof after it joins names: "government department, PSU or local body".
+        pieces = [re.sub(r"\bor\b(?![^.;]*(?:\d|%|\b(?:relevant|equivalent|experience|certificates?|registr\w+|enlist\w+|turnover|solvency|net\s+worth|partners?|parent|holding|group|sister|completed|executed|works?|contracts?|projects?|half|part)\b))", " ",
+                         _KIND_OR_RE.sub(" ", p), flags=re.I) for p in pieces]
     return any(_LOOSENS_RE.search(p) or kind in MONEY_KINDS and _FIGURE_RE.search(p) for p in pieces)

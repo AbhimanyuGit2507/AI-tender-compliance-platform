@@ -28,6 +28,7 @@ _T: dict[str, tuple[str, ...]] = {
                    r"nahar", r"bandh", r"सिंचाई", r"नहर", r"बांध", r"बाँध", r"anicuts?"),
     "electrical": (r"electri\w*", r"sub\s*-?\s*stations?", r"transformers?", r"transmission\s+lines?", r"street\s*lights?",
                    r"\b(?:lt|ht|ehv)\s+lines?", r"wiring", r"feeders?", r"switch\s*gears?", r"d\.?\s*g\.?\s+sets?", r"diesel\s+generat\w+", r"generating\s+sets?", r"\brmu\b", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
+    "steel": (r"steel\s+(?:structures?|girders?|truss\w*|sheds?|bridges?)", r"structural\s+steel", r"\bpeb\b", r"girders?"),
     "solar": (r"solar", r"photo\s*voltaic", r"सोलर", r"सौर"),
     "railway": (r"permanent\s+way", r"track\s+(?:linking|laying|renewal)", r"gauge\s+conversion", r"\bohe\b",
                 r"railway\s+(?:track|siding|line)s?"),
@@ -45,7 +46,7 @@ _RX = {k: re.compile("|".join(p if p[0] in "\\[(" or ord(p[0]) > 127 else rf"\b{
        for k, v in _T.items()}
 
 LABEL = {"road": "road", "bridge": "bridge", "building": "building", "water_supply": "water supply",
-         "sewerage": "sewer and drainage", "irrigation": "irrigation", "electrical": "electrical", "solar": "solar",
+         "sewerage": "sewer and drainage", "irrigation": "irrigation", "electrical": "electrical", "steel": "steel structure", "solar": "solar",
          "railway": "railway track", "hvac_mechanical": "lift, AC or fire-fighting", "it": "IT",
          "facility_services": "manpower or housekeeping", "horticulture": "horticulture", "supply": "supply",
          "consultancy": "consultancy", "transport": "transport", "civil": "civil"}
@@ -169,6 +170,49 @@ def same_words(name: str, wanted: str | None) -> bool:
     a, b = _named(name), _named(wanted or "")
     pairs = {(x, y) for x, y in zip(b, b[1:]) if x not in _WEAK_WORDS and y not in _WEAK_WORDS}
     return any(p in pairs for p in zip(a, a[1:]))
+
+
+# What was done to the thing. "Supply of steel structure" is not "erection of steel structure".
+_ACTS = {"build": r"construct\w*|erect\w*|fabricat\w*|lay(?:ing)?\b|install\w*|launch\w*|execut\w*|commission\w*|provid\w*|fix\w*|sitc|\bsetc\b|work\b|works\b|निर्माण",
+         "supply": r"suppl\w*|procure\w*|purchase\w*|sitc|आपूर्ति", "mend": r"repair\w*|renovat\w*|maint\w*|refurbish\w*|rehabilit\w*|paint\w*|upgrad\w*|up\s*-?\s*gradation|रखरखाव|मरम्मत|अनुरक्षण",
+         "advise": r"consult\w*|design\w*|survey\w*|\bdpr\b|audit\w*|inspect\w*|supervis\w*", "hire": r"hir(?:e|ing)|rent\w*|lease\w*"}
+_ACT_RX = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _ACTS.items()}
+_PLAIN_WORDS = _WEAK_WORDS | frozenset("""civil general other others etc building's fabrication fabricating erecting erect launching de execution executing executed successful successfully mean means composite consisting comprising
+running over under open field fields job jobs contract contracts order orders carried out done completed including any all or and associated allied related miscellaneous misc misc. minor major small big main area areas premises campus
+mentioned technical qualification above below said this that it its government govt department state central public sector undertaking nature""".split())
+
+
+def _acts(text: str) -> set[str]:
+    return {k for k, rx in _ACT_RX.items() if rx.search(text)}
+
+
+def _things(text: str) -> list[str]:
+    return [w for w in _named(text) if w not in _PLAIN_WORDS and len(w) > 1]
+
+
+def same_thing(name: str, wanted: str | None, tender_title: str | None = None) -> bool:
+    """
+    The work names the very thing the tender's words name: one item of an "or" list is enough, every word of an item is
+    needed. "Erection of steel structure for farm house" is "fabrication and erection of steel structure".
+    """
+    text = re.sub(r"[“”\"‘’'*]", " ", re.split(r"(?<=[a-z)])[.;](?:\s|$)", wanted or "", maxsplit=1)[0])
+    text = re.split(r"\b(?:including|along\s+with|together\s+with|with|having|mentioned|as\s+per|carried\s+out|executed|done)\b", text, maxsplit=1, flags=re.I)[0]
+    if not text.strip():
+        return False
+    # "HT/LT overhead lines" is "HT overhead lines / LT overhead lines".
+    text = re.sub(r"\b([A-Z]{2,4})/([A-Z]{2,4})\s+((?:[a-z]+\s+)?[a-z]+)", r"\1 \3 / \2 \3", text)
+    have, seen = set(_named(name)), set(_things(name))
+    acts, asked = _acts(name), _acts(text) or _acts(tender_title or "")
+    if asked and acts and not acts & asked and not (asked == {"mend"} and "build" in acts):
+        return False
+    if "mend" in acts and "build" not in acts and "mend" not in asked | _acts(tender_title or ""):
+        return False
+    for item in re.split(r",|/|;|\bor\b", text, flags=re.I):
+        words = _things(item)
+        # One word alone is enough only when it is what the work's own name starts from.
+        if words and all(w in have for w in words) and (len(words) > 1 or _things(name)[:1] == words) and seen:
+            return True
+    return False
 
 
 def compare(name: str, category: str | None, need: Nature) -> tuple[bool, str]:
