@@ -37,7 +37,7 @@ router = APIRouter(prefix="/api/rag", tags=["rag"])
 COPILOT_QUERY_COST_CREDITS = credits_svc.PRODUCT_COSTS["question"]
 STILL_READING = {"code": "still_reading",
                  "message": "We are still reading this tender. Ask again when the read is finished. You were not charged."}
-ANSWER_TIMEOUT_SECONDS = 150
+ANSWER_TIMEOUT_SECONDS = ask.ANSWER_SECONDS
 KEEP_ALIVE_SECONDS = 15
 MESSAGE_LIMIT = 100
 

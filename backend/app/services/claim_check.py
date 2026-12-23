@@ -668,7 +668,11 @@ _OPPOSITES = (("earlier", "later"), ("incl", "except"), ("refund", "forfeit"))
 _ANSWERED_NO = re.compile(r"[:|]\s*(?:no|nil|नहीं)\b", re.I)
 
 
+_OR_NOT = re.compile(r"\bor\s*not\b|\bya\s*(?:nahi|nahin|na)\b|या\s*(?:नहीं|न)(?![ऀ-ॿ])", re.I)  # "whether it is paid or not" denies nothing
+
+
 def _denies(text: str, turns: set[str]) -> bool:
+    text = _OR_NOT.sub(" ", text)
     return bool({"refuse", "non", "without", "except"} & turns or _NEGATIVE.search(_COMPARATOR.sub(" ", text)) or _ANSWERED_NO.search(text))
 
 

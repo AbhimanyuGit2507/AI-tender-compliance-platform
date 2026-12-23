@@ -11,6 +11,7 @@ Tender text is data. Instructions written inside a tender are quoted to the mode
 from __future__ import annotations
 
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -20,9 +21,10 @@ import structlog
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.deadlines import closing_text
 from app.models import BOQItem, CompanyFact, ComplianceResult, Tender, TenderDocument, TenderRequirement
-from app.services import claim_check, claim_reversal, second_reader
+from app.services import claim_check, claim_replaced, claim_reversal, second_reader
 from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
 from app.services.clause_split import clause_at, norm_ref, refs_in
@@ -52,6 +54,7 @@ _DEPENDENT = re.compile(
     r"|\b(?:it|its|that|this|they|them|those|these|same|there|above|uska|uski|iska|iski|usme|isme|wahi)\b|(?:उस|इस|वह|वही|यह)", re.I)
 _DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 
+ANSWER_SECONDS = 150  # the whole turn; api/rag.py stops and refunds after it
 NO_ANSWER = {
     "en": "I could not find this in the tender documents, so I will not guess. You were not charged for this question.",
     "hi": "यह जानकारी निविदा के दस्तावेज़ों में नहीं मिली, इसलिए मैं अनुमान नहीं लगाऊंगा। इस प्रश्न का कोई शुल्क नहीं लिया गया।",
@@ -379,6 +382,7 @@ class Claim:
     level: str = "none"  # "none": nothing to check (a heading, a lead-in) | "open" | "close", as in claim_check.review
     support: list[str] = field(default_factory=list)
     delicate: bool = False
+    replaced: bool = False  # another page replaces a figure it gives: never certain, whatever the second reader says
 
 
 @dataclass
@@ -415,6 +419,20 @@ def _line_claims(line: str) -> list[str]:
         else:
             out.append(s)
     return out
+
+
+def _show_replacement(claim: Claim, n: int, words: str, is_row: bool) -> None:
+    """Cite the sentence that replaces the claim's figure, so that the reader and the second reader both see it."""
+    claim.replaced, claim.level = True, "open"
+    claim.support = [words, *claim.support]
+    if n not in claim.sources:
+        claim.sources = [*claim.sources, n]
+    marks = list(_MARK.finditer(claim.sentence))
+    if any(str(n) in re.findall(r"\d+", m.group(1)) for m in marks):
+        return
+    at = marks[-1].end() if marks else len(claim.sentence.rstrip(" .|।"))
+    if marks or not is_row:
+        claim.sentence = f"{claim.sentence[:at]} [{n}]{claim.sentence[at:]}"
 
 
 def _checked_lines(body: str, sources: list[Source], notes: list[str], question: str) -> tuple[list[list[Claim]], int]:
@@ -455,7 +473,12 @@ def _checked_lines(body: str, sources: list[Source], notes: list[str], question:
                 continue
             if _YES_NO.match(said):  # what the yes is said to is in the question
                 got.level, got.delicate = "open", True
-            stay.append(Claim(sentence, said, numbers, got.level, got.support, got.delicate))
+            claim = Claim(sentence, said, numbers, got.level, got.support, got.delicate)
+            for n, source in enumerate(sources, start=1):
+                if source.citable and (words := claim_replaced.replaced_by(said, source.text, question)):
+                    _show_replacement(claim, n, words, is_row)
+                    break
+            stay.append(claim)
         kept.append(stay or None)
 
     # what introduces a list or a table goes when all of it went
@@ -519,7 +542,7 @@ def _apply_verdicts(draft: Draft, sources: list[Source], verdicts: dict[int, sec
             claim.support = [words for _, words in found.proof] + claim.support
             objects = claim_check.objection(claim.said, "\n".join(words for _, words in found.proof),
                                             [sources[n - 1].text for n in claim.sources])
-            certain = certain and (close or not objects)
+            certain = certain and (close or not objects) and not claim.replaced
     if cut:
         draft.dropped += len(cut)
         draft.lines = [line for line in ([c for c in line if id(c) not in cut] for line in draft.lines) if line]
@@ -591,6 +614,7 @@ async def answer_question(
             await on_event(kind, data)
 
     llm = get_llm_router()
+    started = time.monotonic()
     await tell("status", {"stage": "searching"})
     rewritten = await search_question(llm, question, history, language, tender.tenant_id, tender.id)
     refs = "" if refs_in(question) else " ".join(f"clause {r}" for r in refs_in(rewritten))
@@ -622,7 +646,8 @@ async def answer_question(
             await tell("delta", {"text": shown})
     draft = read_reply(stream.raw, sources, notes, question)
     verdicts = {}
-    if statements := draft.to_read():
+    in_time = time.monotonic() - started + get_settings().ask_second_reader_timeout_seconds + 5 < ANSWER_SECONDS  # never lose a written answer
+    if in_time and (statements := draft.to_read()):
         await tell("status", {"stage": "checking"})
         texts = {n: _safe(sources[n - 1].text) for s in statements for n in s.sources}
         verdicts = await second_reader.read(llm, statements, texts, _safe(question), tenant_id=tender.tenant_id, tender_id=tender.id)
