@@ -14,20 +14,21 @@ from app.services.bidpack.rules import Corpus, Listed, ends_in_abbreviation
 
 _NOT_A_LIST = re.compile(r"\binvalid\b|forfeit|non[\s-]*submission|shortfall|refunded|\bfor\s+(?:\w+\s+)?approval|(?:bid(?:ding)?|tender)\s+documents?\s+(?:will\s+|shall\s+)?(?:\w+\s+)?(?:include|consist|compris)|before\s+(?:commencement|start)|"
                          r"\bmeant\s+to\b|general\s+(?:terms|conditions)|rejected\s+(?:if|on)|disqualif|\bpayments?\b|\bbills?\b|evaluat\w+\s+(?:process|criteria)|\bportal\s*:?$|completion\s+of\s+(?:the\s+)?work\b|the\s+(?:following\s+)?(?:definitions|terms)|\bdispatch|\bdelivery\b|"
-                         r"\binspection\s+(?:certificate|report)|as\s+per\s+the\s+matrix", re.I)
+                         r"\binspection\s+(?:certificate|report)|as\s+per\s+the\s+matrix|\bprior\s+to\b|approval\s+(?:of|procedure)|following\s+(?:undertaking|affidavit|declaration|certificate)\b", re.I)
 _PAPERS = re.compile(r"\bdocuments?\b|\bcertificates?\b|\bpapers\b|\benclosures?\b|\battachments?\b|check\s*-?\s*list|qualification\s+information|\bannexures?\b|दस्तावे|अभिलेख|प्रमाण\s*-?\s*पत्र", re.I)
 _PART_HOLDS = re.compile(r"\b(?:cover|envelope|packet|technical\s+bid|techno[\s-]*commercial\s+bid|technical\s+proposal|\bbid)\b[^.;]{0,80}\b(?:contain|compris|includ|consist)\w*", re.I)
 # The lead itself speaks of the bidder, the bid or an upload. A bare "Check list:" or "Certificates required:" can belong to a machine.
 _OF_THE_BID = re.compile(r"bidder|tenderer|applicant|upload|scanned|check\s*-?\s*list\s+(?:of|for)\s+(?:\w+\s+){0,2}documents|qualification|submi|निविदा|with\s+(?:the\s+|their\s+|your\s+)?(?:bid|tender|offer|quotation)", re.I)
-_CRITERIA = re.compile(r"criteri|conditions?\b|eligib", re.I)
-_PAPER = re.compile(r"certificat|\bcard\b|\battorney\b|\bcop(?:y|ies)\b|\bproof|evidence|\bletters?\b|undertak|affidavit|declarat|licen[cs]e|registration|\blists?\b|\bdetails?\b|statement|\bforms?\b|drawing|catalog|brochure|leaflet|literature|data\s*-?\s*sheet|\breports?\b|\bplans?\b|\bcharts?\b|programme|"
-                    r"\bdocuments?\b|information|structure|organi[sz]ation|\bagreement|\bdeed\b|\bpact\b|\bbonds?\b|\breturns?\b|acknowledge?ment|\breceipt|profile|\bCVs?\b|bio-?\s?data|resume|qualifications?\s+and\s+experience|access\s+to|photograph|\bminutes\b|approvals?\b|authori[sz]ation|approach|"
+_PAPER = re.compile(r"certificat|\bcard\b|\battorney\b|\bcop(?:y|ies)\b|\bproof|evidence|\bletters?\b|undertak|affidavit|declarat|licen[cs]e|registration|\blists?\b|\bdetails?\b|\bstatement|\bforms?\b|drawing|catalog|brochure|leaflet|literature|data\s*-?\s*sheet|\breports?\b|\bplans?\b|\bcharts?\b|programme|\bprogram\b|"
+                    r"\bdocuments?\b|\binformation|\bstructure|\borgani[sz]ation|\bagreement|\bdeed\b|\bpact\b|\bbonds?\b|\breturns?\b|acknowledge?ment|\breceipt|profile|\bCVs?\b|bio-?\s?data|resume|qualifications?\s+and\s+experience|access\s+to|photograph|\bminutes\b|approvals?\b|authori[sz]ation|approach|"
                     r"presentation|\bscans?\b|specifications?\b|acceptance\s+(?:on|of)|\bCPWD\s*-?\s*\d|प्रमाण|पत्र|प्रति|विवरण|सूची|शपथ|लाइसेंस|पंजी", re.I)
 _MODAL = re.compile(r"\b(?:shall|should|must|will|has|have|is|are|may|was|were|can(?:not)?)\b", re.I)
-_NO_PAPER = re.compile(r"^\W*(?:any\s+other\b|other\s+(?:relevant\s+)?(?:documents?|papers?|information)|(?:forms?|annexures?)\s*(?:/|and|&)\s*(?:forms?|annexures?)\W*$|(?:the\s+)?(?:bidders?\s+)?(?:shall\s+)?(?:upload\s+)?all\s+(?:the\s+)?(?:other\s+)?(?:relevant\s+)?(?:documents|papers)\b|deleted|nil\b|n\.?a\.?\W*$|not\s+(?:applicable|used)|note\b|"
+_NO_PAPER = re.compile(r"^\W*(?:any\s+other\b|other\s+(?:relevant\s+)?(?:documents?|papers?|information)|(?:forms?|annexures?)\s*(?:/|and|&)\s*(?:forms?|annexures?)\W*$|(?:the\s+)?(?:bidders?\s+)?(?:shall\s+)?(?:upload\s+)?all\s+(?:the\s+)?(?:other\s+)?(?:relevant\s+)?(?:documents|papers)\b|deleted|nil\b|(?:in\s+case|if(?!\s+applicable)|where|when|has|have|had|receipt\s+by|name\s+of\s+(?:the\s+)?(?:work|firm|bidder)|(?:estimated|tendered)\s+cost|important)\b|(?:list\s+of\s+)?all\s+(?:the\s+)?(?:supporting\s+)?documents|n\.?a\.?\W*$|not\s+(?:applicable|used)|note\b|"
                        r"(?:two|three)\s+separate\s+(?:bids|covers|envelopes)|one\W+(?:original|copy)|envelope|cover\s*-?\s*\d|packet|part\b|(?:technical|financial|price)\s+(?:bid|proposal)\W*$|application\s+form\s+along)", re.I)
-_MONEY = re.compile(r"^\W*(?:(?:scan(?:ned)?\s+)?cop(?:y|ies)\s+of\s+|proof\s+of\s+(?:payment\s+of\s+)?|details\s+of\s+|(?:payment|receipt)\s+(?:receipt\s+)?of\s+|original\s+)*(?:the\s+)?(?:e-?\s?challan|EMD\b|E\.M\.D|earnest|bid\s+security|tender\s+(?:document\s+)?(?:fee|cost)|cost\s+of\s+(?:tender|bid)|(?:document|processing|bid)\s+fee|बयाना|धरोहर)", re.I)
+_MONEY = re.compile(r"^\W*(?:PDF\s+)?(?:insurance\s+surety|surety\s+insurance|demand\s+draft|treasury\s+challan|bank\s+guarantee|receipt\s*/\s*FDR)|\b(?:receipt|proof|details?)\b[^.;]{0,40}\b(?:EMD|earnest\s+money|bid\s+security|fee|cost\s+of\s+(?:bid|tender|rfs))\b|^\W*(?:(?:scan(?:ned)?\s+)?cop(?:y|ies)\s+of\s+|proof\s+of\s+(?:payment\s+of\s+)?|details\s+of\s+|(?:payment|receipt)\s+(?:receipt\s+)?of\s+|original\s+)*(?:the\s+)?(?:e-?\s?challan|EMD\b|E\.M\.D|earnest|bid\s+security|tender\s+(?:document\s+)?(?:fee|cost)|cost\s+of\s+(?:tender|bid)|(?:document|processing|bid)\s+fee|बयाना|धरोहर)", re.I)
 _PRICE = re.compile(r"\bBOQ\b|price\s+bid|financial\s+bid|bill\s+of\s+quantit(?!\w*\s+with)|schedule\s+of\s+(?:rates|prices|quantit)|priced\s+", re.I)
+# Needed by some firms only: the user must say so.
+_DEPENDS = re.compile(r"\bif\s+(?:any|applicable)\b|\bin\s+case\s+of\b|\bLLP\b|\bsociety\b|\btrust\b|\bHUF\b|joint\s+venture|\bJV\b|proprietary\s+concern|partners\b|resolutions?\s+of\s+(?:the\s+)?directors", re.I)
 _UNPRICED = re.compile(r"\bun\s*-?\s*price", re.I)
 RATE_ANALYSIS = re.compile(r"\b(?:rate|price|cost)\s+(?:analysis|break\s*-?\s*(?:up|down))|(?:analysis|break\s*-?\s*up)\s+of\s+(?:the\s+)?(?:\w+\s+)?(?:rates?|prices?|costs?)\b", re.I)
 _ASKS = re.compile(r"^\W*(?:all\s+)?(?:the\s+)?(?:intending\s+)?(?:bidders?(?:\s*\(s\))?|tenderers?(?:\s*\(s\))?|contractors?|applicants?|agency|firms?)\s+(?:shall|should|must|will|has\s+to|have\s+to|is\s+required\s+to|are\s+required\s+to)\s+(?:also\s+|compulsorily\s+|mandatorily\s+)?"
@@ -68,6 +69,12 @@ def for_the_bid(lead: str) -> bool:
     return not asking.under_contract(lead)
 
 
+def is_fee(text: str) -> bool:
+    """The line asks for proof that the tender fee was paid."""
+    return bool(re.search(r"(?:tender|bid|rfs|rfp)\s+(?:documents?\s+)?(?:fees?|cost)\b|cost\s+of\s+(?:the\s+)?(?:tender|bid|rfs|rfp)|(?:document|processing)\s+fee|e-?\s?challan", text, re.I)
+                and not re.search(r"exempt|refund", text, re.I))
+
+
 def _title(said: str) -> str:
     """The tender's words as a heading: without "The bidder shall submit", and without the second column of a table."""
     text = _ASKS.sub("", re.sub(r"\s+", " ", said)).strip(" .:;,-–*•\uf0b7")
@@ -94,7 +101,7 @@ def read(corpus: Corpus, is_known: Callable[[str], bool]) -> list[ListItem]:
         english = any(re.search(r"[A-Za-z]{4}", x.text) and not hindi.search(x.text) for x in items)
         for x in items:
             # A list printed in both languages is read once, in English.
-            if not asking.not_now(x.text) and not (english and hindi.search(x.text)) and (item := _item(x)):
+            if not asking.not_now(x.text[:160]) and not (english and hindi.search(x.text)) and (item := _item(x)):
                 out.append(item)
     return out
 
@@ -106,7 +113,10 @@ def _item(x: Listed) -> ListItem | None:
     financial = bool(RATE_ANALYSIS.search(title))
     if not financial and _PRICE.search(title) and not _UNPRICED.search(title):
         return None
-    criteria = bool(_CRITERIA.search(x.lead)) and not re.search(r"following\s+(?:\w+\s+){0,4}(?:documents|certificates|papers|information)|attach|check\s*-?\s*list|documents\s*:?\W*$", x.lead, re.I)
+    criteria = asking.of_conditions(x.lead)
+    heading = re.search(r":\W*$", x.text) and len(x.text) < 120 and not _PAPER.search(title)
+    if heading or re.search(r"\[\d+\]", title):
+        return None  # "HUF:", "Sole proprietorship firm:", a line of the contents
     head = re.split(r"\b(?:that|which|who|as)\b", title)[0]
     paper, told, modal = bool(_PAPER.search(head)), bool(_ASKS.search(x.text) or asking.gives(x.text)), bool(_MODAL.search(head))
     if criteria:
@@ -116,7 +126,7 @@ def _item(x: Listed) -> ListItem | None:
         own = paper and (not modal or told) and not re.search(r"\s\d+$", title)
     else:
         own = True
-    return ListItem(title, x.text, _cite(x), x.lead, stated_cover(x.lead), own and paper and not criteria and not re.search(r"\bif\s+any\b", title, re.I),
+    return ListItem(title, x.text, _cite(x), x.lead, stated_cover(x.lead), own and paper and not criteria and not _DEPENDS.search(title),
                     financial, not criteria, own)
 
 

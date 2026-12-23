@@ -152,6 +152,12 @@ def _named(title: str, topics: list[str]) -> str:
     return f"{title.strip(' -–:')}: {about[0]}" if about else title
 
 
+def _licence_title(papers: list[dict]) -> None:
+    for p in papers:
+        if p["id"] == "doc-licence" and re.search(r"electrical[^.;]{0,30}licen[cs]e", (p["source"] or {}).get("quote") or "", re.I):
+            p["title"] = "Electrical contractor licence"
+
+
 def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[dict], prescribed: set[str], assumed: bool) -> dict[str, str]:
     """
     Adds every paper the tender's own lists name and we did not have yet, in the tender's words when we do not know it.
@@ -175,7 +181,10 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
                 ids.append(f["id"])
         for k in topics_in(x.said):
             topic = k.removeprefix("doc-")
-            if topic in prescribed:
+            holders = [f for f in forms if topic in f["topics"] and f["kind"] != "after_award"]
+            # A form with no title is only guessed to be about this; a list that names another number says it is not.
+            guessed = topic in prescribed and here and not any(here & lists.labels(f["title"]) or f["titled"] for f in holders)
+            if topic in prescribed and not guessed:
                 ids += [f["id"] for f in forms if topic in f["topics"] and f["kind"] != "after_award"]
                 continue
             there = asked if k in SPEC else {p["id"]: p for p in papers}
@@ -192,7 +201,8 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
             if k in there:
                 ids.append(k)
         mine = [k for k in ids if claimed.setdefault((x.lead, k), x.title) == x.title]
-        if x.own_line and (not ids or not mine):
+        on_form = any(f["source"]["doc_id"] == x.cite["doc_id"] and f["source"]["page"] <= x.cite["page"] <= (f["source"]["page_end"] or 0) for f in forms)
+        if x.own_line and not (on_form and not re.search(r"check\s*-?\s*list|documents", x.lead, re.I)) and (not ids or not mine):
             # Not known, or the list already has another line for the only paper it could be.
             twin = next((p for p in own if lists.alike(p["title"], x.title)), None)
             if twin is None and not any(lists.alike(claimed.get((x.lead, k), ""), x.title) for k in ids):
@@ -230,14 +240,14 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
         kind, tops = ax.cover_kind(a), ax.topics(a)
         if kind != "after_award":
             prescribed |= set(tops)
-        forms.append({"id": a.id, "title": _named(a.name, tops), "blocks": a.blocks, "check_original": a.check_original, "kind": kind, "topics": tops,
+        forms.append({"id": a.id, "title": _named(a.name, tops), "blocks": a.blocks, "check_original": a.check_original, "kind": kind, "topics": tops, "titled": bool(a.title),
                       "third": ax.third_party(a), "needs": ax.needs(a.text), "stated_cover": ax.stated_cover(a.text), "is_corrigendum": a.is_corrigendum,
                       "letterhead": bool(re.search(r"letter\s*-?\s*head", a.text, re.I)),
                       "source": {"doc_id": a.doc_id, "page": a.page_start, "page_end": a.page_end, "filename": a.filename}})
 
     asked: dict[str, dict | None] = {}
     for spec in SPECS:
-        if spec.asks and spec.id not in prescribed and (found_ask := asking.find(corpus, spec.asks)):
+        if spec.asks and spec.id not in prescribed and (found_ask := asking.find(corpus, spec.asks, spec.strict)):
             hit, unsure = found_ask
             asked[spec.id] = {**hit, "unsure": unsure, "stamp_paper": "stamp_paper" in ax.needs(hit["quote"]), "notary": "notary" in ax.needs(hit["quote"])}
     if "cover_letter" not in prescribed:
@@ -245,7 +255,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
 
     papers: list[dict] = []
     for p in PAPERS:
-        if p.id not in prescribed and (found_ask := asking.find(corpus, p.asks)):
+        if p.id not in prescribed and (found_ask := asking.find(corpus, p.asks, p.strict)):
             hit, unsure = found_ask
             papers.append({"id": f"doc-{p.id}", "spec": p.id, "title": p.title, "kind": p.kind, "source": {**hit, "unsure": unsure}})
     known = [re.compile(x.asks, re.I) for x in (*PAPERS, *SPECS) if x.asks] + list(ax.TOPICS.values()) + [re.compile(r"\bEMD\b|earnest|tender\s+fee|cost\s+of\s+tender|\bBOQ\b|price\s+bid", re.I)]
@@ -257,7 +267,10 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
                 papers.append({"id": pid, "spec": None, "title": name[:1].upper() + name[1:], "kind": "technical", "source": hit.cite()})
 
     covers = find_covers(docs, tender.evaluation_type)
+    if not dec(s.get("tender_fee_inr")) and (fee := next((x for x in corpus.listed if lists.for_the_bid(x.lead) and lists.is_fee(x.text)), None)):
+        papers.append({"id": "doc-tender_fee", "spec": None, "title": "Proof of tender fee payment", "kind": "fee", "source": {"doc_id": fee.doc_id, "page": fee.page, "quote": fee.text[:400], "unsure": False}})
     places = _from_lists(corpus, forms, asked, papers, prescribed, assumed=covers["assumed"])
+    _licence_title(papers)
 
     mse = exemption.read(tender, i.facts, i.requirements, corpus)
     # The look-back for similar works: the shortest is not safer, so take the longest the tender names.

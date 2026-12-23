@@ -339,14 +339,15 @@ class FormSpec:
     third: str | None = None    # who fills it when not the bidder
     letterhead: bool = True
     ai: bool = False
+    strict: bool = False            # contracts speak of it all the time: see asking.find
 
 
 SPECS: list[FormSpec] = [
     FormSpec("cover_letter", "Covering letter", cover_letter, None),
     FormSpec("authorisation", "Authority to sign the bid", authorisation,
-             r"मुख्तारनामा|अधिकार\s*-?\s*पत्र|power\s+of\s+attorney|letter\s+of\s+authori[sz]ation(?!\s+(?:from|of|by)\s+(?:the\s+)?(?:\w+\s+){0,2}(?:manufacturer|OEM|principal))|(?<!manufacturer )(?<!manufacturer's )(?<!manufacturers )(?<!OEM )authori[sz]ation\s+(?:letter(?!\s+(?:from|of|by)\s+(?:the\s+)?(?:\w+\s+){0,2}(?:manufacturer|OEM|principal))|for\s+signing)|board\s+resolution"),
+             r"मुख्तारनामा|अधिकार\s*-?\s*पत्र|power[\s-]+of[\s-]+attorney|letter\s+of\s+authori[sz]ation(?!\s+(?:from|of|by)\s+(?:the\s+)?(?:\w+\s+){0,2}(?:manufacturer|OEM|principal))|(?<!manufacturer )(?<!manufacturer's )(?<!manufacturers )(?<!OEM )authori[sz]ation\s+(?:letter(?!\s+(?:from|of|by)\s+(?:the\s+)?(?:\w+\s+){0,2}(?:manufacturer|OEM|principal))|for\s+signing)|board\s+resolution"),
     FormSpec("no_deviation", "Acceptance of conditions, no deviation", no_deviation,
-             r"(?:no|nil|without\s+any|zero)[\s-]*deviation|unconditional\s+acceptance|accept(?:ance)?\s+(?:of\s+)?(?:all\s+)?(?:the\s+)?(?:tender\s+)?(?:terms|conditions)"),
+             r"(?:no|nil|without\s+any|zero)[\s-]*deviation|unconditional\s+acceptance|accept(?:ance)?\s+(?:o[fn]\s+)?(?:all\s+)?(?:the\s+)?(?:(?:tender|commercial)\s+)?(?:terms|conditions)"),
     FormSpec("non_blacklisting", "Non-blacklisting declaration", non_blacklisting, r"(?:declar|undertak|affidavit|certif|self)[^.;]{0,160}(?:black\s*-?\s*list|debar)|\b(?:not|never|nor|no)\b[^.;]{0,60}(?:black\s*-?\s*list|debar)|(?:black\s*-?\s*list|debar)\w*[^.;]{0,80}(?:declaration|undertaking|affidavit|certificate)|ब्लैक\s*लिस्ट|काली\s+सूची"),
     FormSpec("turnover", "Turnover certificate for your CA", turnover, r"turn\s*-?over|टर्नओवर", third="ca", letterhead=False),
     FormSpec("similar_works", "Statement of similar works", similar_works, r"similar\s+(?:nature|works?|completed)|completed\s+(?:\w+\s+){0,2}works?|experience\s+(?:certificate|of\s+\w+\s+works?)|कार्य\s+(?:का\s+)?अनुभव|समान\s+(?:प्रकृति|कार्य)|समरूप\s+कार्य|पूर्ण\s+कि\S+\s+(?:गए\s+|गये\s+)?कार्य"),
@@ -354,14 +355,14 @@ SPECS: list[FormSpec] = [
     FormSpec("works_in_hand", "Works in hand", works_in_hand, r"works?\s+in\s+hand|on-?\s?going\s+works?|existing\s+commitment|current\s+commitment|(?:चालू|प्रगतिरत|निर्माणाधीन)\s+कार्य|हाथ\s+में\s+\S*\s*कार्य"),
     FormSpec("bid_capacity", "Bid capacity statement", bid_capacity, r"bid(?:ding)?\s+capacity"),
     FormSpec("machinery", "Plant and machinery", machinery,
-             r"(?:list|details?|statement|availability|deployment|owned|possess\w*)\b[^.]{0,50}(?:machinery|plant|equipment)|(?:machinery|equipment)[^.]{0,40}\b(?:list|details|proposed|deployed|owned)"),
+             r"(?:list|details?|statement|availability|deployment|owned|possess\w*)\b[^.]{0,50}(?:machinery|plant\b|equipment)|(?:machinery|equipment)[^.]{0,40}\b(?<!vendor )(?:list|details|proposed|deployed|owned)", strict=True),
     FormSpec("compliance_sheet", "Statement of compliance", compliance_sheet, r"technical\s+compliance|compliance\s+(?:sheet|statement|matrix)"),
     FormSpec("mse_claim", "EMD exemption request", mse_claim, None, kind="fee"),
     FormSpec("jv", "Joint venture letter of intent", jv_letter, None, letterhead=False),
     FormSpec("methodology", "Methodology and work plan", narrative("METHODOLOGY AND WORK PLAN"),
-             r"\bmethodology\b(?!\s+(?:adopted\s+)?(?:for|of)\s+(?:calculat|comput|conduct|determin))|method\s+statement|work\s+(?:programme|program|plan)\b|execution\s+plan", ai=True),
+             r"\bmethodology\b(?!\s+(?:adopted\s+)?(?:for|of)\s+(?:calculat|comput|conduct|determin))|method\s+statement|work\s+(?:programme|program|plan)\b|execution\s+plan", ai=True, strict=True),
     FormSpec("quality_safety", "Quality and safety plan", narrative("QUALITY ASSURANCE AND SAFETY PLAN"),
-             r"quality\s+(?:assurance|control)\s+(?:plan|programme|manual)|(?:health|safety)[^.]{0,30}\bplan\b|\bQA\s*/?\s*QC\s+plan", ai=True),
+             r"quality\s+(?:assurance|control)\s+(?:plan|programme|manual)|(?:health|safety)[^.]{0,30}\bplan\b|\bQA\s*/?\s*QC\s+plan", ai=True, strict=True),
 ]
 SPEC = {s.id: s for s in SPECS}
 
@@ -375,6 +376,7 @@ class PaperSpec:
     doc_types: tuple[str, ...] = ()
     kind: str = "technical"
     many: bool = False
+    strict: bool = False    # contracts name it all the time: see asking.find
 
 
 PAPERS: list[PaperSpec] = [
@@ -387,22 +389,22 @@ PAPERS: list[PaperSpec] = [
     PaperSpec("startup", "DPIIT startup recognition certificate", r"\bDPIIT\b[^.;]{0,50}certificate|start\s*-?\s*up[^.;]{0,40}certificate", ("startup_cert",), kind="fee"),
     PaperSpec("balance_sheets", "Audited balance sheets and income tax returns", r"बैलेंस\s*शीट|आयकर\s+(?:विवरणी|रिटर्न)|balance\s+sheet|income[\s-]*tax\s+return|\b(?-i:ITRs?)\b|audited\s+(?:accounts|financial)", ("audited_balance_sheet",), many=True),
     PaperSpec("form_26as", "Form 26AS from the income tax portal", r"\b26\s*-?\s*AS\b"),
-    PaperSpec("credit_line", "Bank letter on credit facility or liquid assets", r"lines?\s*(?:\(s\)\s*)?of\s+credit|credit\s+(?:line|facilit\w+)|liquid\s+assets"),
+    PaperSpec("credit_line", "Bank letter on credit facility or liquid assets", r"lines?\s*(?:\(s\)\s*)?of\s+credit|credit\s+(?:line|facilit\w+)|liquid\s+assets", strict=True),
     PaperSpec("solvency", "Bank solvency certificate", r"\bsolvency|शोधन\s*-?\s*क्षमता|सॉल्वेंसी", ("solvency_cert",)),
     PaperSpec("net_worth", "Net worth certificate", r"net\s*-?\s*worth\s+certificate|certificate[^.]{0,40}net\s*-?\s*worth", ("net_worth_cert",)),
     PaperSpec("completion", "Completion certificates of similar works", r"पूर्णता\s+प्रमाण|completion\s+certificate|certificate[^.]{0,40}(?:completed|completion|experience)|experience\s+certificate", ("completion_cert",), many=True),
-    PaperSpec("work_orders", "Work orders of similar works", r"cop(?:y|ies)\s+of\s+(?:the\s+)?(?:work\s+order|LOA|letter\s+of\s+award|agreement)|work\s+orders?\s+(?:and|along|with|/)", ("work_order",), many=True),
+    PaperSpec("work_orders", "Work orders of similar works", r"cop(?:y|ies)\s+of\s+(?:the\s+)?(?:work\s+order|LOA|letter\s+of\s+award|agreement)|work\s+orders?\s+(?:and|along|with|/)|(?:along\s*with|cop(?:y|ies)\s+of)\s+(?:the\s+)?allotment\s+letters?", ("work_order",), many=True),
     PaperSpec("licence", "Contractor registration or licence", r"(?:registered\s+(?!post|drawing|office|letter)|enlisted|registration|enlistment|licen[cs]e)[^.;]{0,60}(?:contractor|class|(?-i:PWD|CPWD|MES)\b|electrical)|(?:contractor|electrical)[^.;]{0,30}(?:licen[cs]e|registration)", ("contractor_license",)),
     PaperSpec("shop_act", "Shop and Establishment registration", r"\bshops?\s+(?:act|(?:and|&)\s+establishments?)|gumasta"),
-    PaperSpec("labour_licence", "Labour licence", r"labou?r\s+licen[cs]e"),
+    PaperSpec("labour_licence", "Labour licence", r"labou?r\s+licen[cs]e", strict=True),
     PaperSpec("oem_letter", "Manufacturer's authorisation letter", r"(?:manufacturer|OEM|principal)s?[’']?s?\s+authori[sz]ation|authori[sz]ation[^.;]{0,30}\b(?:from|of|by)\s+(?:the\s+)?(?:\w+\s+){0,2}(?:manufacturer|OEM)|\bMAF\b"),
-    PaperSpec("key_personnel", "Key staff: names, qualifications and experience", r"key\s+(?:personnel|staff|persons)|bio-?\s?data|curriculum\s+vitae|\bCVs?\s+of"),
-    PaperSpec("litigation", "Litigation history or no-litigation declaration", r"litigation\s+(?:history|details|certificate|undertaking|declaration)|(?:no|details\s+of|pending|history\s+of)\s+(?:any\s+)?litigation"),
+    PaperSpec("key_personnel", "Key staff: names, qualifications and experience", r"key\s+(?:personnel|staff|persons)|bio-?\s?data|curriculum\s+vitae|\bCVs?\s+of", strict=True),
+    PaperSpec("litigation", "Litigation history or no-litigation declaration", r"litigation\s+(?:history|details|certificate|undertaking|declaration)|(?:no|details\s+of|pending|history\s+of)\s+(?:any\s+)?litigation", strict=True),
     PaperSpec("epf", "EPF and ESIC registration", r"ईपीएफ|भविष्य\s+निधि|\bEPF\b|\bESIC?\b|provident\s+fund", ("epf_esic",)),
     PaperSpec("iso", "ISO certificate", r"\bISO\s*[-:]?\s*(?:9001|14001|45001|18001|27001)", ("iso_cert",)),
     PaperSpec("integrity_pact", "Integrity Pact, in the department's own form", r"integrity\s+(?:pact|agreement)"),
     PaperSpec("mii", "Local content (Make in India) declaration", r"local\s+content|make\s+in\s+india"),
     PaperSpec("land_border", "Land border declaration", r"land\s+border"),
     PaperSpec("signed_tender", "Tender document signed on every page",
-              r"(?:tender|bid|NIT)\s+documents?[^.]{0,60}(?:duly\s+)?(?:signed|sealed|stamped)|(?:sign|stamp|seal)\w*[^.]{0,40}(?:each|every|all)\s+pages?\s+(?:of\s+)?[^.]{0,40}(?:tender|bid|NIT|RFP)\b"),
+              r"(?<!forms of )(?<!form of )(?:tender|bid|NIT)\s+documents?(?!\s*\)\s*are\s+to\s+be\s+filled)[^.]{0,60}(?:duly\s+)?(?:signed|sealed|stamped)|(?:sign|stamp|seal)\w*[^.]{0,40}(?:each|every|all)\s+pages?\s+(?:of\s+)?[^.]{0,40}(?:tender|bid|NIT|RFP)\b"),
 ]

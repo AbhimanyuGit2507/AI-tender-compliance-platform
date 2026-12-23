@@ -42,7 +42,12 @@ _NOT_NOW = re.compile(r"\b(?:successful|selected|awarded)\s+(?:bidder|tenderer|c
 _NEAR = 260
 # "Bidder should meet the following eligibility criteria": the items are conditions, not papers.
 _CRITERIA_LEAD = re.compile(r"criteri|\bconditions\b", re.I)
-_LEAD_WANTS = re.compile(r"\b(?:documents?|certificates?|papers|proof|evidence|enclosures?|information)\b|check\s*-?\s*list|\b(?:submit|upload|furnish|enclose|attach)(?:ted|ed)?\b", re.I)
+_LIST_WANTS = re.compile(r"following\s+(?:\w+\s+){0,4}(?:documents|certificates|papers|information)|\battach|check\s*-?\s*list|documents\s*:?\W*$|\b(?:submit|upload|furnish|enclose)\b", re.I)
+
+
+def of_conditions(lead: str) -> bool:
+    """The list is one of conditions to meet; its items are not papers by themselves."""
+    return bool(_CRITERIA_LEAD.search(lead) and not _LIST_WANTS.search(lead))
 
 
 def not_now(text: str) -> bool:
@@ -65,7 +70,7 @@ def strength(s: Sentence, at: tuple[int, int]) -> str | None:
     if _NOT_NOW.search(s.lead) or _NOT_NOW.search(near) or _NOT_ASK.search(near):
         return None
     with_bid = bool(_WITH_BID.search(near))
-    if s.lead and not (_CRITERIA_LEAD.search(s.lead) and not _LEAD_WANTS.search(s.lead)):
+    if s.lead and not of_conditions(s.lead):
         if _CONTRACT.search(near) and not with_bid:
             return None
         if not (_CONTRACT.search(s.lead) and not _WITH_BID.search(s.lead)):
@@ -92,12 +97,18 @@ def _cite(s: Sentence, at: tuple[int, int]) -> dict:
     return {"doc_id": s.doc_id, "page": s.page, "quote": s.text[start:start + 400]}
 
 
-def find(corpus: Corpus, pattern: str) -> tuple[dict, bool] | None:
-    """(the clause as a citation, whether it is only a maybe): the first clause that asks, else the first that may."""
+def find(corpus: Corpus, pattern: str, strict: bool = False) -> tuple[dict, bool] | None:
+    """
+    (the clause as a citation, whether it is only a maybe): the first clause that asks, else the first that may.
+    `strict` is for things a contract speaks of all the time (method, quality, machinery, staff): there "shall be
+    furnished" asks for the bid only when the clause names the bidder or the bid, or it is on a list of papers.
+    """
     rx, maybe = re.compile(pattern, re.I), None
     for s in corpus.items:
         for m in rx.finditer(s.text):
             how = strength(s, m.span())
+            if strict and how == ASKED and not s.lead and not _WITH_BID.search(s.text) and not (_BIDDER.search(s.text) and _GIVE.search(s.text)):
+                how = MAYBE
             if how == ASKED:
                 return _cite(s, m.span()), False
             if how == MAYBE and maybe is None:

@@ -51,6 +51,7 @@ _LIST_OF_PAPERS = re.compile(r"qualification\s+information\s*:|\b(?:submit\w*|su
 _NOT_PAPERS = re.compile(r"form(?:s|ing)?\s+(?:a\s+)?(?:part|integral)|deemed\s+to|order\s+of\s+(?:precedence|priority)|read\s+(?:and|with)|construed|\bmeans?\b|scope\s+of\s+work", re.I)
 # "Check List 105", "List of documents to be uploaded 20-21": a line of the contents page.
 _CONTENTS_LINE = re.compile(r"^[^:]{3,140}[a-z)]\s+(?:page\s+)?\d{1,3}(?:\s*[-–]\s*\d{1,3})?$|\.{5,}|(?:check\s*-?\s*list|documents)\s+\d{1,3}\b(?!\s*[.)/])", re.I)
+_PAPER_LINE = re.compile(r"\W*(?:\w+\s+){0,4}?(?:certificates?|cop(?:y|ies)|details|statement|affidavit|undertaking|declaration|list|proof|letter|licen[cs]e)\b(?!.*\b(?:shall|must|should|will)\b)", re.I)
 _HINDI = re.compile(r"[\u0900-\u097f]")
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10, "xi": 11, "xii": 12, "xiii": 13, "xiv": 14, "xv": 15}
 _HINDI_LETTERS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"
@@ -163,6 +164,8 @@ class ListReader:
             return own[0], own[1] + 1
         style, n = level.at
         for other, k in places:
+            if other == style and n + 1 < k <= n + 5 and len(said) < 120 and _PAPER_LINE.match(said):
+                return other, k   # a row or two of the table could not be read
             if k == n + 1 > 1 and style.strip("().") == other.strip("()."):
                 return other, k   # "a) ... b. ... c)": one list, typed carelessly
             # 13.1, 13.2, 14.0, 14.1 of a standard bidding document
