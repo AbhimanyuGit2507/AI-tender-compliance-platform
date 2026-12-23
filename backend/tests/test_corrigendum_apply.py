@@ -188,7 +188,7 @@ def test_deletion_needs_nothing_in_its_place(text, gone):
     ("Pre-bid meeting", "Pre-bid meeting on 01/12/2030 will be at 4 PM instead of 3 PM", "01 Dec 2030, 15:00", "pre_bid_meeting_date", "2030-12-01T16:00"),
     ("Closing date", "Date of submission 10/12/2030 instead of 30/11/2030", "2030-11-30T15:00", "closing_at", "2030-12-10T15:00"),
     ("EMD", "EMD Rs. 9,00,000 is revised to Rs. 4,50,000", 900000, "emd_inr", 450000), ("EMD", "EMD Rs. 1 lakh or Rs. 2 lakh", None, "emd_inr", None),
-    ("Completion period", "Time of completion is 18 months", 1.0, "contract_period_years", 1.5), ("Opening date", "Technical bid opening on 10/12/2030", None, None, None),
+    ("Completion period", "Time of completion is 18 months", 1.0, "contract_period_years", 1.5), ("Opening date", "Technical bid opening on 10/12/2030", None, "bid_opening_date", "2030-12-10"),
 ])
 def test_field_and_value_are_read_by_rule(name, text, old, key, new):
     f = ca.field_of(name, text)

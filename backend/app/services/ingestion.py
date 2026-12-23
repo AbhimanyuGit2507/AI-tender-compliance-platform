@@ -81,6 +81,7 @@ class TenderFacts:
     closing_at: str | None = None
     publish_date: str | None = None
     pre_bid_meeting_date: str | None = None
+    bid_opening_date: str | None = None  # technical bids
     estimated_value_inr: float | None = None
     emd_inr: float | None = None
     tender_fee_inr: float | None = None
@@ -1042,6 +1043,7 @@ class IngestionEngine:
             facts.pre_bid_meeting_date = found.pre_bid_at.value.strftime("%d %b %Y, %H:%M" if found.pre_bid_at.value.hour else "%d %b %Y")
             cites["pre_bid_meeting"] = found.pre_bid_at.citation()
         if found.opening_at:
+            facts.bid_opening_date = found.opening_at.value.isoformat(timespec="minutes")
             cites.setdefault("bid_opening", found.opening_at.citation())
 
     @staticmethod
@@ -1416,6 +1418,7 @@ class IngestionEngine:
                 "NIL" if facts.tender_fee_inr == 0 else (f"₹{facts.tender_fee_inr:,.0f}" if facts.tender_fee_inr else None)),
             "publish_date": facts.publish_date,
             "pre_bid_meeting_date": facts.pre_bid_meeting_date,
+            "bid_opening_date": facts.bid_opening_date,
             "closing_date_text": facts.closing_at,
             "bid_validity_days": facts.bid_validity_days,
             "defect_liability_months": facts.defect_liability_months,

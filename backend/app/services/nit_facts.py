@@ -561,6 +561,9 @@ def _find_date_fact(pages: list[str], key: str, tables: list[list[Rows]] | None 
         for cell in cells_of_page(tables, n):
             if (named := _labels(cell.label, _DATE_KEYS)) and {k for _, _, k in named} == {key} and (dates := find_dates(cell.value)):
                 cands.append((1 if dates[0].has_time else 2, Fact(dates[0].value, n, _quote(page, cell))))
+    best = min((rank for rank, _ in cands), default=0)
+    if len({f.value.date() for rank, f in cands if rank == best and not _is_form(pages[f.page_number - 1])}) > 1:
+        return None  # two days with equal standing
     return min(cands, key=lambda c: c[0], default=(0, None))[1]
 
 
