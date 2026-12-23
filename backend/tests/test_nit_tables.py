@@ -101,6 +101,8 @@ def test_damaged_hindi_is_said_to_be_unreadable():
     ("Pre-bid meeting", "The pre-bid meeting of 05.01.2027 stands cancelled. Closing date is 15.01.2027.", "2027-01-05T11:00", "pre_bid_meeting_date", None),
     ("Technical bid opening date", "Technical bids shall now be opened on 21.01.2027 at 11:00 hrs, i.e. one day after the last date of submission 20.01.2027 17:00 hrs.",
      "2027-01-16T11:00", "bid_opening_date", "2027-01-21T11:00"),
+    ("Bid opening date", "The last date for submission has been extended up to 27.11.2018 1500 Hrs. and the bids will be opened at 1530 Hrs. on 28.11.2018.",
+     "2018-11-16T15:30", "bid_opening_date", "2018-11-28T15:30"),
     ("Opening of price bids", "Price bids will be opened on 21.01.2027 at 11:00 hrs", None, None, None),
 ])
 def test_corrigendum_dates_of_other_events(name, text, old, key, new):

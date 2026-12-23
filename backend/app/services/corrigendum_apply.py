@@ -102,7 +102,7 @@ _EVENTS = (("pre_bid_meeting_date", re.compile(r"\bpre\s*-?\s*bid\b", re.I)), ("
 
 
 def _sentences(t: str) -> list[tuple[int, int]]:
-    ends = [m.end() for m in re.finditer(r"(?<!\bi\.e)(?<!\be\.g)(?<!\bviz)(?<!\bNo)(?<!\bRs)(?<!\bdt)[.;](?=\s|$)", t, re.I)]
+    ends = [m.end() for m in re.finditer(r"(?<!\bi\.e)(?<!\be\.g)(?<!\bviz)(?<!\bNo)(?<!\bRs)(?<!\bdt)[.;](?=\s|$)(?!(?<=\bhrs\.)\s+(?-i:[a-z]))", t, re.I)]
     return [(a, b) for a, b in zip([0, *ends], [*ends, len(t)]) if t[a:b].strip()]
 
 
