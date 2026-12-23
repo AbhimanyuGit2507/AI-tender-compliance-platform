@@ -1,0 +1,292 @@
+"""What the bid file says about the firm and the tender must be certain; anything else is a marked blank or a warning."""
+import json
+from datetime import date, datetime
+
+import pytest
+
+from app.services.bidpack import pack, rules
+from app.services.bidpack.annexures import DocPages
+from app.services.bidpack.blocks import blocks_text, para, table
+from app.services.bidpack.fields import build_profile
+from app.services.bidpack.fill import Filler
+from app.services.bidpack.price_leak import find_leaks
+from tests.test_bidpack_shield import emd, fact, inputs, run, upload
+
+B, O, U = "bid_validity", "opening", "unclear"
+Q, D, N = "price", "doubt", None
+
+
+def corpus(text):
+    return rules.Corpus([DocPages("d1", "n.pdf", [text])])
+
+
+EMD = [
+    ("Validity of EMD shall be 45 days beyond the validity of the tender.",(45,B)),
+    ("The bid security must remain valid for sixty days past the end of the bid validity period.",(60,B)),
+    ("The FDR towards earnest money should be valid for at least six months from the due date of the tender.",(180,O)),
+    ("Bank guarantee for EMD: validity 165 days from the date of opening of technical bid.",(165,O)),
+    ("Offers shall be valid for 90 days. EMD in the form of BG should be valid for a further period of 45 days beyond that.",(45,U)),
+    ("EMD of the unsuccessful bidder shall be returned within 30 days of award.",None),
+    ("Bids shall remain valid for 120 days. Bid security shall have a validity of forty five (45) days beyond the final bid validity period.",(45,B)),
+    ("The Bid Validity Period is 180 days and Bid Security shall be valid for a period of 225 days from the bid due date.",(225,O)),
+    ("EMD shall be forfeited if the bidder withdraws the bid within 90 days of opening.",None),
+    ("Performance guarantee shall be valid for 60 days beyond the completion. EMD may be paid online.",None),
+    ("The EMD BG validity shall exceed the bid validity by 60 days.",(60,B)),
+    ("बयाना राशि की बैंक गारंटी निविदा खुलने की तिथि से 180 दिन तक वैध होनी चाहिए।",(180,O)),
+    ("Bid security (in the form of bank guarantee) shall be valid for not less than 28 days after the expiry of the validity of the bid.",(28,B)),
+    ("The earnest money in form of BG valid upto 6 (six) months from last date of submission.",(180,O)),
+    ("EMD: Rs 2,00,000. Validity of bid: 90 days. Validity of EMD: 135 days.",(135,O)),
+    ("The bid validity shall be 120 days and EMD validity 165 days from the date of opening.",(165,O)),
+    ("The bank guarantee against EMD shall be valid for 45 days in addition to the bid validity.",(45,B)),
+    ("The BG for earnest money, counted from the date of opening of tender, shall be valid for 150 days.",(150,O)),
+    ("The EMD submitted by bidders shall have validity of 90 days from the bid due date. Tenders shall be valid for 60 days from the date of opening of tender.",(90,O)),
+    ("EMD must remain valid 45 days beyond the last day of tender validity.",(45,B)),
+    ("EMD validity: Bid validity + 45 days",(45,B)),
+    ("Earnest money in the form of BG valid till 30.06.2027.",(0,"date")),
+]
+BID = [
+    ("BG towards bid security to be valid for 60 days more than the validity of the offer (i.e. 90+60 = 150 days).", None),
+    ("Bid validity period: 120 days. EMD validity period: Bid validity period plus 45 days.", 120),
+    ("Tender shall remain open for acceptance for a period of 75 days from the date of opening.",75),
+    ("Validity of offer: 3 months.",90),
+    ("The bid shall be valid for one hundred and twenty days after the deadline for submission.",120),
+    ("The rates quoted shall be valid for 12 months from date of rate contract. Bids are to be kept open for 90 days.",90),
+    ("The contractor shall start work within 10 days. Payment will be made within 45 days of bill.",None),
+    ("EMD valid for 180 days. Bid validity 90 days.",90),
+    ("Bid validity: 180 Days from the bid end date",180),
+    ("Bid security valid for 28 days beyond bid validity of 180 days.",180),
+    ("निविदा 90 दिन तक वैध रहेगी।",90),
+    ("The price bid of the tenderer shall hold good for a period of 6 months.",180),
+    ("The solvency certificate shall be valid for 365 days and submitted with the bid.",None),
+    ("The bidder's validity period of digital signature must be 2 years.",None),
+    ("If the validity is extended by 30 days, the bidder may refuse.",None),
+]
+SIZE = [
+    ("The maximum size of a single PDF is 5 MB; the total size of all files in a cover shall not exceed 25 MB.",(5,"file",25)),
+    ("Total upload size must not exceed 30 MB, with no individual file above 10 MB.",(10,"file",30)),
+    ("Each document to be uploaded should be less than 2 MB.",(2,"file",None)),
+    ("The overall size of technical bid documents should be limited to 50 MB.",(50,"total",None)),
+    ("Upload scanned files, size 500 KB maximum per file.",(0.488,"file",None)),
+    ("File size: maximum 7 Mb each, aggregate 70 Mb",(7,"file",70)),
+    ("Internet speed of at least 2 MB is required to upload files.",(None,None,None)),
+    ("Files up to 40 MB can be uploaded.",(40,"file",None)),
+]
+PDF = [
+    ("Only PDF files are accepted for technical documents.",True),("All documents must be uploaded in PDF format only.",True),
+    ("Documents may be in PDF, JPG or RAR.",False),("Upload in PDF. Not only PDF but images are accepted.",False),
+    ("Scanned copies shall be in .pdf format only. The BOQ shall be uploaded in .xls format.",True),
+    ("Files other than PDF will be rejected.",True),
+    ("The BOQ file only is to be uploaded in excel and certificates in PDF.",False),
+]
+GST = [
+    ("Quoted rates shall include GST at 12%.",("included","12")),
+    ("GST as applicable (18 percent) shall be paid over and above the quoted amount.",("extra","18")),
+    ("Rates should be inclusive of all taxes including GST and nothing extra shall be paid.",("included",None)),
+    ("The quoted price shall not include GST. 2% GST TDS shall be deducted. GST rate presently 18%.",("extra","18")),
+    ("Bidders to quote rates without GST. IT 1% and GST 2% will be recovered from bills.",("extra",None)),
+    ("Tender fee Rs 1180 inclusive of GST 18%.",(None,None)),
+    ("The price is inclusive of all duties and levies; GST at the prevailing rate shall be payable separately.",("extra",None)),
+    ("GST shall not be paid extra; the quoted rates are deemed to cover it.",("included",None)),
+    ("Rates are exclusive of GST which is 12% or 18% as the case may be.",("extra",None)),
+]
+LOW = [
+    ("Additional performance security is payable when the quoted price is less than 85% of the estimated cost.","15"),
+    ("If the bid is lower than the estimated cost by more than 20 per cent, additional security is needed.","20"),
+    ("Where rates are more than 10% and up to 20% below the estimate, additional security of 1% is required.","10"),
+    ("Tenders below fifteen percent of the estimated cost shall furnish additional security.","15"),
+    ("Bids 25% or more below the estimated cost will be treated as abnormally low.","25"),
+    ("Contractor quoting less than 10% below the estimate need not give additional security.","10"),
+    ("Additional performance security for tenders below 50% of the estimated cost.",None),
+    ("In case the L1 rate is below the departmental estimate beyond 12%, differential security shall be furnished.","12"),
+]
+AMOUNTS = [
+    ("We can complete the entire job in sixty two lakh rupees.",Q),
+    ("Our firm will carry out the road work at a cost of ₹ 1.2 crore.",Q),
+    ("Consultancy charges: Rs. 7,25,000",Q),
+    ("यह कार्य हम पैंतालीस लाख रुपये में पूरा करेंगे।",Q),
+    ("The amount is Rs. 38,50,000.",D),
+    ("Grand total Rs 98,76,543",D),
+    ("Total: ₹ 45,60,000 (Rupees forty five lakh sixty thousand only)",D),
+    ("Annual turnover certificate: 2024-25 Rs. 5,60,00,000",N),
+    ("The firm has completed a bridge worth Rs 4.5 crore for PWD in 2023.",N),
+    ("Earnest money of Rupees Two Lakh Fifty Thousand only is paid online.",N),
+    ("Net worth as on 31.03.2026: Rs. 3,00,00,000",N),
+    ("We hereby agree to supply and install the pumps for Rs. 12 lakhs.",Q),
+    ("The bank has sanctioned an overdraft limit of Rs 50 lakh.",N),
+    ("हमारी कुल राशि रु. 52,00,000 है",Q),
+    ("Tender fee Rs 5,900 paid vide UTR 123.",N),
+    ("We are ready to take up the job at Rs. 88 lakh all inclusive.",Q),
+    ("We will finish the work in 12 months.",N),
+    ("Estimated cost of the work: Rs. 12.40 crore",N),
+    ("Contractor shall pay a penalty of Rs 5,000 per day.",N),
+    ("Rs. 65 lakh plus taxes",Q),
+    ("Our estimate for the works comes to Rs. 71,00,000",Q),
+]
+
+
+@pytest.mark.parametrize("text,want", EMD)
+def test_emd_validity_belongs_to_the_emd(text, want):
+    v = rules.emd_rules(corpus(text)).get("validity")
+    assert (v and (v["days"], v["from"])) == want
+
+
+@pytest.mark.parametrize("text,want", BID)
+def test_bid_validity_belongs_to_the_bid(text, want):
+    assert (rules.validity_days(corpus(text)) or {}).get("days") == want
+
+
+@pytest.mark.parametrize("text,want", SIZE)
+def test_file_and_total_limits_are_told_apart(text, want):
+    r = rules.file_rules(corpus(text))
+    assert (r.get("max_mb"), r.get("scope"), r.get("total_mb")) == want
+
+
+@pytest.mark.parametrize("text,want", PDF)
+def test_pdf_only_means_nothing_else_is_allowed(text, want):
+    assert rules.file_rules(corpus(text)).get("pdf_only") is want
+
+
+@pytest.mark.parametrize("text,want", GST)
+def test_gst_rate_is_not_the_tax_deducted_at_source(text, want):
+    g = rules.price_rules(corpus(text)).get("gst") or {}
+    assert (g.get("mode"), g.get("percent")) == want
+
+
+@pytest.mark.parametrize("text,want", LOW)
+def test_low_bid_threshold(text, want):
+    assert (rules.price_rules(corpus(text)).get("low_bid") or {}).get("below_percent") == want
+
+
+@pytest.mark.parametrize("text,want", AMOUNTS)
+def test_every_amount_is_a_price_a_known_thing_or_a_doubt(text, want):
+    found = find_leaks(text)
+    assert (None if not found else Q if any(not x.doubt for x in found) else D) == want
+
+
+# ── works, turnover, capacity ──
+
+def work(name, num, **p):
+    return fact(name, None, num, p, cat="project")
+
+
+WORKS = [
+    work("Drain A", 2e7, client="NMC", completion_status="completed", completion_date="2024-05-10"),
+    work("Bridge B", 40e7, client="PWD", role="jv", share_pct=20, completion_status="completed", completion_date="2023-05-10"),
+    work("Bridge H", 10e7, client="PWD", role="jv", completion_status="completed", completion_date="2023-06-10"),
+    work("Highway D", 90e7, client="NHAI", completion_status="ongoing"),
+    work("Old F", 5e7, client="ZP", completion_status="completed", completion_date="2009-03-31"),
+    work("Future K", 5e7, client="ZP", completion_status="completed", completion_date="2027-06-30"),
+]
+ASKS = ("NOTICE INVITING TENDER. The bidder shall submit statement of similar works completed during the last seven years. The bidder shall submit bid capacity statement. "
+        "Bid capacity = 2 x A x N - B. The bidder must submit list of ongoing works.")
+
+
+def papers(facts, answers=None, text=ASKS):
+    i = inputs(facts=facts)
+    c, items = run(i, pack.build_sources(i, [DocPages("d1", "n.pdf", [text])]), answers)
+    return c, {x.id: blocks_text(x.blocks) for x in items}
+
+
+def test_only_finished_works_inside_the_period_are_listed_as_completed():
+    c, p = papers(WORKS)
+    done, running = p["similar_works"], p["works_in_hand"]
+    assert "Drain A" in done and "Highway D" not in done and "Old F" not in done and "Future K" not in done
+    assert "8,00,00,000 (our share)" in done and "our share 20%" in done and "40,00,00,000" not in done
+    assert "[fill: Value of your own share in rupees for Bridge H]" in done and "10,00,00,000" not in done
+    assert "Highway D" in running and "Drain A" not in running and "[fill: Value still to be done (Rs.) for Highway D]" in running
+    assert "2009" in c["works_left_out"].detail and "Future K" in c["works_left_out"].detail and "Bridge H" in c["works_check"].detail
+    assert c["works_running"].severity == "warning"
+
+
+@pytest.mark.parametrize("title,above,header,inside,outside", [
+    ("Annexure B: Works in hand", None, ["No", "Name of work", "Client", "Contract value"], "Highway D", "Drain A"),
+    ("Annexure C", None, ["No", "Name of work", "Employer", "Value", "Anticipated date of completion"], "Highway D", "Drain A"),
+    ("Experience of the bidder", "B. Existing commitments", ["No", "Name of work", "Employer", "Value"], "Highway D", "Drain A"),
+    ("Experience of the bidder", None, ["No", "Name of work", "Employer", "Value"], "Drain A", "Highway D"),
+    ("Works completed and ongoing", None, ["No", "Name of work", "Employer", "Value"], "[fill: List", "Drain A"),
+])
+def test_the_tenders_own_lists_take_the_right_works(title, above, header, inside, outside):
+    prof = build_profile("X", WORKS)
+    json.dumps(prof.to_json())
+    blocks = ([para(above)] if above else []) + [table([header, ["1"] + [""] * (len(header) - 1)])]
+    text = blocks_text(Filler("ax", {}, {}, prof, due=datetime(2027, 1, 10)).fill(blocks, title))
+    assert inside in text and outside not in text
+
+
+def turnovers(*years):
+    return [fact(f"turnover_fy{y}", None, v, {"year": y}, cat="turnover") for y, v in years]
+
+
+def test_highest_turnover_counts_back_from_the_closing_date():
+    nil = fact("active_commitments_b", None, 0, {"stated": True}, cat="financial")
+    old = papers(turnovers((2015, 60e7), (2026, 10e7)) + [nil])[1]["bid_capacity"]
+    assert "60,00,00,000" not in old and "your profile has 1 of these 5 years" in old and "2021-22 to 2025-26" in old
+    full = turnovers((2015, 60e7), (2022, 6e7), (2023, 7e7), (2024, 9e7), (2025, 8e7), (2026, 5e7)) + [nil]
+    assert "9,00,00,000" in papers(full)[1]["bid_capacity"] and "27,00,00,000" in papers(full)[1]["bid_capacity"]
+    assert "27,00,00,000" not in papers([*full, WORKS[3]])[1]["bid_capacity"], "nil commitments are not believed beside a running work"
+
+
+# ── EMD exemption and validity ──
+
+def exemption(kind, text, **kw):
+    udyam = fact("udyam", "UDYAM-MH-12-0000001", payload={"msme_category": "Micro", "activity": "manufacturing"})
+    i = inputs(facts=[fact("pan", "AAPFU0939F"), fact("gstin", "27AAPFU0939F1ZV"), udyam])
+    i.tender.summary_jsonb["procurement_kind"] = kind
+    i.requirements = []
+    s = pack.build_sources(i, [DocPages("d1", "n.pdf", ["NIT. EMD of Rs. 12,40,000 is required. " + text])])
+    default = any(x.id == "mse_claim" for x in run(i, s)[1])
+    c, _ = run(i, s, options={"mse_claim": True})
+    return default, next(x.severity for k, x in c.items() if k in ("emd", "emd_exemption"))
+
+
+@pytest.mark.parametrize("kind,text,want", [
+    ("goods", "Micro and Small Enterprises registered under Udyam are exempted from payment of EMD.", (True, "ok")),
+    ("goods", "सूक्ष्म एवं लघु उद्योगों को बयाना राशि से छूट है।", (True, "ok")),
+    ("goods", "", (False, "warning")),
+    ("goods", "MSE bidders get 50% concession in EMD.", (False, "warning")),
+    ("goods", "MSEs located in Maharashtra only are exempted from EMD.", (False, "warning")),
+    ("services", "Exemption from EMD for MSEs stands withdrawn.", (False, "warning")),
+    ("goods", "MSEs are exempted from tender fee. EMD is compulsory for everyone.", (False, "warning")),
+    ("goods", "Exemption from EMD is not applicable to MSEs in this tender.", (False, "blocker")),
+    ("goods", "MSEs are exempted from payment of EMD. All bidders shall compulsorily submit EMD without exception.", (False, "blocker")),
+    ("works", "MSEs are exempted from tender fee. EMD shall be deposited by all bidders without exception.", (False, "blocker")),
+    ("goods", "EMD is to be paid by all categories of bidders including MSEs and startups.", (False, "blocker")),
+])
+def test_exemption_is_ok_only_on_a_plain_grant(kind, text, want):
+    assert exemption(kind, text) == want
+
+
+@pytest.mark.parametrize("text,expires,want", [
+    ("Bid security shall be valid for 45 days after bid validity. The bid shall be valid for 90 days.", date(2027, 3, 26), "blocker"),
+    ("Bid security shall be valid for 45 days after bid validity. The bid shall be valid for 90 days.", date(2027, 5, 25), None),
+    ("EMD shall be valid for four months beyond bid validity.", date(2027, 3, 1), "blocker"),
+    ("EMD shall be valid for four months beyond bid validity.", date(2027, 6, 1), "warning"),
+    ("EMD in the form of BG shall be valid for 6 months from the date of opening.", date(2027, 7, 11), "warning"),
+    ("The EMD shall be valid as per the policy of the department.", date(2027, 7, 11), "warning"),
+])
+def test_emd_expiry_is_passed_only_when_the_period_is_known(text, expires, want):
+    i = inputs(instruments=[emd(expires_on=expires)], files=[upload(item="emd", cover=1)])
+    i.tender.summary_jsonb = {}
+    c, _ = run(i, pack.build_sources(i, [DocPages("d1", "n.pdf", ["NIT. " + text])]))
+    assert (c["emd_validity"].severity if "emd_validity" in c else None) == want
+
+
+def test_an_unexplained_amount_in_the_technical_part_is_a_warning_and_a_known_one_is_not():
+    i = inputs(facts=[*WORKS], files=[upload(text="Total Rs. 38,50,000")])
+    s = pack.build_sources(i, [DocPages("d1", "n.pdf", ["Two covers. Cover 1: Technical bid. Cover 2: Financial bid. EMD Rs. 12,40,000."])])
+    i.files[0].cover_no = 1
+    c, _ = run(i, s)
+    assert c["price_check"].severity == "warning" and "price_leak" not in c
+    i.files[0].text_content = "Total Rs. 2,00,00,000"  # the value of a work in the profile
+    assert run(i, s)[0]["price_leak"].severity == "ok"
+    i.files[0].text_content = "We shall do this work for Rupees Forty Five Lakh only"
+    assert run(i, s)[0][f"price_leak.file-{i.files[0].id}"].severity == "blocker"
+
+
+def test_letters_name_the_validity_only_when_the_tender_is_consistent():
+    def letter(text):
+        i = inputs()
+        s = pack.build_sources(i, [DocPages("d1", "n.pdf", ["NIT. " + text])])
+        return next(blocks_text(x.blocks) for x in run(i, s)[1] if x.id == "cover_letter")
+    assert "120 days from the date of opening" in letter("Bids shall be valid for 120 days.")
+    assert "the period stipulated in the tender documents" in letter("Bids shall be valid for 90 days.")

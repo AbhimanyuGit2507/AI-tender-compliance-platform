@@ -16,6 +16,7 @@ from typing import Any
 import structlog
 
 from app.services.bidpack import annexures as ax
+from app.services.bidpack import exemption
 from app.services.bidpack import rules as tr
 from app.services.bidpack.blocks import blocks_text, fields_in
 from app.services.bidpack.boq_pricing import compute, price_values
@@ -25,14 +26,18 @@ from app.services.bidpack.fill import Filler
 from app.services.bidpack.forms import PAPERS, SPEC, SPECS, FormContext
 from app.services.bidpack.money import dec, group
 from app.services.bidpack.render_docx import Paper
+from app.services.bidpack.works import last_years
 
 logger = structlog.get_logger(__name__)
 
 READY, NEEDS_YOU, NEEDS_OTHER, AFTER_AWARD, LEFT_OUT = "ready", "needs_you", "needs_other", "after_award", "left_out"
 SKIP_CATEGORIES = {"boq", "prebid", "company"}
 ANSWERS_FACT = "bid_pack_answers"
-_MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.value|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
+READER = "2"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
+_MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.(?:value|share_value)|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
 _REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
+
+
 class BadAnswer(ValueError):
     """An answer we cannot store; the message is for the user."""
 
@@ -69,6 +74,7 @@ class Item:
     source: dict | None = None      # {"doc_id", "page", "page_end", "quote"}
     blocks: list[dict] = field(default_factory=list)
     fields: list[dict] = field(default_factory=list)
+    topics: list[str] = field(default_factory=list)         # what a form of the tender's own is about
     attachments: list[dict] = field(default_factory=list)   # company documents enclosed here
     files: list[dict] = field(default_factory=list)         # final files the user uploaded for it
     check_original: bool = False
@@ -104,11 +110,12 @@ def basis(i: Inputs) -> dict[str, str]:
         "tender": _digest([i.tender.title, i.tender.reference_no, i.tender.authority, str(i.tender.emd_inr), str(i.tender.closing_at), s.get("bid_validity_days")]),
         "documents": _digest(sorted(f"{d.id}{d.file_sha256}" for d in i.documents if d.doc_category not in SKIP_CATEGORIES)),
         "corrigenda": _digest(sorted(f"{c.id}{c.status}{c.new_value_jsonb}" for c in i.changes)),
+        "reader": READER,
     }
 
 
 _CHANGED = {"company": "Your company details changed", "tender": "The tender details changed", "documents": "A tender file was added or removed",
-            "corrigenda": "A corrigendum changed the tender"}
+            "corrigenda": "A corrigendum changed the tender", "reader": "We now read tenders more carefully"}
 
 
 def stale_reasons(stored: dict | None, now: dict) -> list[str]:
@@ -166,9 +173,10 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
             if all(x["id"] != pid for x in papers):
                 papers.append({"id": pid, "spec": None, "title": name[:1].upper() + name[1:], "kind": "technical", "source": hit.cite()})
 
-    from app.services.compliance_rules import emd_exemption_outcome
-    outcome = emd_exemption_outcome(tender, i.facts, i.requirements)
-    mse = corpus.find(r"\bMSEs?\b|MSME|micro\s+(?:and|&)\s+small|udyam", r"exempt|waive|relax")
+    mse = exemption.read(tender, i.facts, i.requirements, corpus)
+    # The look-back for similar works: the shortest is not safer, so take the longest the tender names.
+    spans = [n for x in corpus.items if re.search(r"similar|(?:works?|contracts?)\s+(?:\w+\s+){0,3}(?:completed|executed)|(?:completed|executed)\s+(?:\w+\s+){0,4}works?|कार्य", x.text, re.I)
+             and not re.search(r"turn\s*-?over|blacklist|debar|litigation|capacity", x.text, re.I) and (n := last_years(x.text))]
     years = re.search(r"last\s+(three|five|3|5)\b[^.]{0,40}year", (corpus.find(r"turn\s*-?over", r"last\s+(?:three|five|3|5)") or tr.Sentence("", 0, "")).text, re.I)
     prof = build_profile(i.company_name, i.facts)
     # Papers a corrigendum was read from, by file, and the changes themselves for the narrative sections.
@@ -177,13 +185,24 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
         "covers": find_covers(docs, tender.evaluation_type), "forms": forms, "asked": asked, "papers": papers,
         "rules": {"emd": tr.emd_rules(corpus), "files": tr.file_rules(corpus), "validity": tr.validity_days(corpus),
                   "capacity": tr.bid_capacity_formula(corpus), "price": tr.price_rules(corpus)},
-        "mse": {"outcome": outcome, "quote": mse.cite() if mse else None}, "turnover_years": 5 if years and years.group(1).lower() in ("five", "5") else 3,
+        "mse": mse, "work_years": max(spans, default=None), "turnover_years": 5 if years and years.group(1).lower() in ("five", "5") else 3,
         "corrigenda": names, "profile": prof.to_json(), "tender_values": tender_values(tender),
         "requirements": [{"text": (r.exact_snippet or r.title)[:400], "ref": r.clause_ref or (f"Page {r.page_number}" if r.page_number else "")}
                          for r in i.requirements if (r.category or "") == "technical" and r.is_mandatory and not r.is_superseded
                          and getattr(r, "citation_status", None) in ("verified", "relocated")][:60],
         "basis": basis(i), "readable": bool(corpus.items), "narratives": {},
     }
+
+
+def bid_validity_range(tender: Any, sources: dict) -> tuple[int | None, int | None]:
+    """(least, most) days the bid must stay open by what the tender says. They differ when it says two things, or says months."""
+    s = getattr(tender, "summary_jsonb", None) or {}
+    changed = ((s.get("corrigendum_values") or {}).get("bid_validity_days") or {}).get("new")
+    if changed and dec(changed):
+        return int(dec(changed)), int(dec(changed))
+    rule = (sources.get("rules") or {}).get("validity") or {}
+    days = [int(d) for x in [s.get("bid_validity_days"), rule.get("days"), rule.get("days_max"), *(rule.get("conflict") or [])] if (d := dec(x)) and d > 0]
+    return (min(days), max(days)) if days else (None, None)
 
 
 def price_rules(sources: dict | None) -> dict:
@@ -200,12 +219,16 @@ def clean_answer(key: str, value: Any) -> Any:
         rows = [[str(c or "").strip()[:500] for c in r][:20] for r in value[:100] if isinstance(r, list)]
         return [r for r in rows if any(r)] or None
     text = str(value).strip()[:4000]
-    if _MONEY_KEY.match(key):
+    if is_money(key):
         d = dec(re.sub(r"(?i)^(?:rs\.?|₹|inr)\s*|/-$", "", text))
         if d is None or d < 0:
             raise BadAnswer("Enter the amount in rupees, digits only. For example 45000000.")
         return str(d) if key != "emd_amount" else group(d)
     return text or None
+
+
+def is_money(key: str) -> bool:
+    return bool(_MONEY_KEY.match(key))
 
 
 def reusable(answers: dict) -> dict:
@@ -256,6 +279,11 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     prof = Profile.from_json(sources.get("profile"))
     inst = emd_instrument(i)
     values = {**prof.values, **sources.get("tender_values", {}), **{k: v for k, v in tender_values(i.tender, inst).items() if k.startswith("emd_")}}
+    low, high = bid_validity_range(i.tender, sources)
+    if low and low == high:
+        values["bid_validity_days"] = str(low)
+    else:
+        values.pop("bid_validity_days", None)  # the letters then say "the period stipulated in the tender documents"
     answers = {**answers}
     price = compute(i.boq, pricing, price_rules(sources), i.tender.estimated_value_inr)
     out_ids: dict = options.get("left_out") or {}
@@ -265,7 +293,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         uploads.setdefault(f.item_id or "", []).append(f)
     summary = i.tender.summary_jsonb or {}
     mse = sources.get("mse") or {}
-    claim_mse = options["mse_claim"] if "mse_claim" in options else (mse.get("outcome") == "exempt" and (inst is None or inst.mode == "exempt"))
+    claim_mse = options["mse_claim"] if "mse_claim" in options else (mse.get("outcome") == "exempt" and mse.get("sure") == "clear" and (inst is None or inst.mode == "exempt"))
     items: list[Item] = []
 
     def finish(it: Item, third: str | None = None) -> None:
@@ -274,7 +302,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         # Marked done, and still the same words the user signed.
         it.signed_off = it.id in signed and signed[it.id].get("digest") == content_digest(it)
         if it.blocks:
-            it.fields = [{**f, "long": FIELDS[f["key"]].long if f["key"] in FIELDS else False, "money": bool(_MONEY_KEY.match(f["key"])),
+            it.fields = [{**f, "long": FIELDS[f["key"]].long if f["key"] in FIELDS else False, "money": is_money(f["key"]),
                           "value": answers.get(f["key"], values.get(f["key"], ""))} for f in fields_in(it.blocks)]
         if it.id in out_ids:
             it.state, it.note = LEFT_OUT, str(out_ids[it.id] or "")
@@ -289,14 +317,14 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     # The tender's own forms
     for f in sources["forms"]:
         cover = cover_for(covers, "technical" if f["kind"] == "after_award" else f["kind"], f.get("stated_cover"))
-        filler = Filler(f["id"], values, answers, prof, third=f["third"], price=price_values(price) if f["kind"] == "financial" else None)
+        filler = Filler(f["id"], values, answers, prof, third=f["third"], price=price_values(price) if f["kind"] == "financial" else None, due=i.tender.closing_at, work_years=sources.get("work_years"))
         after = f["kind"] == "after_award"
         blocks = f["blocks"] if after else filler.fill(f["blocks"], f["title"])
         note = "Give this only if you win the work." if after else ""
         if f["check_original"] and not after:
             note = "Read from a scan or an unclear page. Compare it with the original before signing."
         finish(Item(f["id"], "form", f["title"], cover, AFTER_AWARD if after else READY, note, needs=f["needs"], source=f["source"], blocks=blocks,
-                    check_original=f["check_original"], raw_text=blocks_text(f["blocks"]),
+                    check_original=f["check_original"], raw_text=blocks_text(f["blocks"]), topics=f["topics"],
                     on_letterhead=not f["third"] and "stamp_paper" not in f["needs"] and (f["letterhead"] or "all")), f["third"])
 
     # Standard papers, only for what the tender asks without giving a form
@@ -307,7 +335,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     if claim_mse and "mse_claim" not in prescribed:
         want["mse_claim"] = mse.get("quote")
     ctx = FormContext(
-        corrigenda=sources["corrigenda"], covers=len(covers), emd_line=_emd_line(inst, i), turnover_years=sources.get("turnover_years", 3), closing_at=i.tender.closing_at,
+        corrigenda=sources["corrigenda"], covers=len(covers), emd_line=_emd_line(inst, i), turnover_years=sources.get("turnover_years", 3),
         period_years=str(i.tender.contract_period_years) if i.tender.contract_period_years else None, capacity=(sources["rules"] or {}).get("capacity"),
         asks_net_worth=any(p["id"] == "doc-net_worth" for p in sources["papers"]), asks_solvency=False, requirements=sources.get("requirements") or [],
         mse_quote=(mse.get("quote") or {}).get("quote", ""))
@@ -329,7 +357,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
                             "The writing service was busy. Press Update bid file to try again, free, or upload your own.", source=cite, ai=True))
                 continue
             note = "Drafted by AI from the tender. Read it and correct it before you sign."
-        blocks = spec.build(Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None), ctx)
+        blocks = spec.build(Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None, due=i.tender.closing_at, work_years=sources.get("work_years")), ctx)
         finish(Item(spec.id, "standard", spec.title, cover_for(covers, spec.kind), state, note, needs=formal, source=cite, blocks=blocks, ai=spec.ai,
                     on_letterhead=spec.letterhead and not formal and ("all" if spec.id != "cover_letter" else True)), spec.third)
 
@@ -340,6 +368,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
             it.note = "You are claiming exemption."
         elif inst is None:
             it.state, it.note = NEEDS_YOU, "Record your EMD in the EMD tracker and upload its scan here."
+            if mse.get("outcome") == "exempt":
+                it.note += " Micro and small enterprises may be exempt, but this tender does not say so clearly. Ask the department before you rely on it."
         elif inst.mode != "online" or not real(inst.reference_no):
             it.state, it.note = NEEDS_YOU, "Upload the scan of the EMD instrument."
         finish(it)

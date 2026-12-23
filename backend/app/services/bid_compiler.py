@@ -46,7 +46,7 @@ class BidCompilerService:
     def _text(self, form: str, **values: str) -> str:
         """One standard paper as text; what is not known shows as [[ACTION REQUIRED: ...]]."""
         known = {**tender_values(self.tender), **{k: v for k, v in values.items() if v}}
-        blocks = forms.SPEC[form].build(Filler(form, known, {}, Profile()), forms.FormContext(closing_at=self.tender.closing_at))
+        blocks = forms.SPEC[form].build(Filler(form, known, {}, Profile(), due=self.tender.closing_at), forms.FormContext())
         for r in iter_runs(blocks):
             if r.get("k") == "blank":
                 r["x"] = f"[[ACTION REQUIRED: {r['label']}]]"

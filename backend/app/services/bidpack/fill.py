@@ -8,11 +8,13 @@ signing hand (date, signature, seal) or for a third party (CA, notary, bank) are
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
 
 from app.services.bidpack.blocks import BLANK_TEXT, run, runs_text, slug
-from app.services.bidpack.fields import FIELDS, Profile, fy_label, match_cue
+from app.services.bidpack.fields import FIELDS, Profile, fy_label, ist_today, match_cue
 from app.services.bidpack.money import dec, group
+from app.services.bidpack.works import last_completed_fy, own_value, shown_name, sort_works
 
 _BLANK = re.compile(
     r"_{3,}(?:\s?_{3,})*|(?:\.\s?){6,}|…(?:\s?…)+|-{6,}"
@@ -23,7 +25,15 @@ _HINT = re.compile(r"^\s*[(\[]\s*([^)\]]{3,90})[)\]]")
 _EMPTY_CELL = re.compile(r"^[\s_.…\-–:]*$")
 _SERIAL = re.compile(r"^\s*\(?[\dA-Za-z]{1,3}[.)]?\s*$")
 _FY = re.compile(r"(20\d{2})\s*[-–/]\s*(?:20)?(\d{2})\b")
-_ONGOING = re.compile(r"in\s+hand|on-?\s?going|existing\s+commitment|in\s+progress|under\s+execution|balance|current\s+commitment", re.I)
+_ONGOING = re.compile(r"in\s+hand|on-?\s?going|(?:existing|current|present)\s+(?:commitment|work|contract|order)|in\s+progress|under\s+(?:execution|progress|construction|way)|balance|remaining|"
+                      r"yet\s+to\s+be|still\s+to\s+be|to\s+be\s+completed|(?:expected|anticipated|likely|scheduled)\s+(?:date\s+of\s+)?completion|(?:%|percent\w*)\s*(?:of\s+)?(?:work\s+)?(?:completed|progress)|"
+                      r"commit(?:ted|ments)\b|चालू|प्रगति|शेष", re.I)
+_COMPLETED = re.compile(r"(?<!to be )\b(?:completed|executed)\b|\bsimilar\b|past\s+performance|\bexperience\b|पूर्ण|अनुभव", re.I)
+# Columns of a list of running works: (attribute, header pattern), first match wins. None = only the bidder knows it.
+_ONGOING_COLUMNS = [
+    (None, r"balance|remaining|still\s+to|yet\s+to|outstanding|pending|left\b|%|percent|progress|paid|billed|so\s+far|up\s*to\s+date|done\b|executed|शेष"),
+    ("stipulated_completion", r"stipulated|due\b|(?:date|period|time)\s+(?:of|for)\s+(?:\w+\s+)?completion|completion\s+(?:date|period)"),
+]
 _OPTIONAL_COLUMN = re.compile(r"^\s*(?:remarks?|if\s+any|page\s*(?:no|number)?\.?|टिप्पणी)", re.I)
 # Work columns, first match wins: (attribute, header pattern)
 _WORK_COLUMNS = [
@@ -64,9 +74,11 @@ class Filler:
     """
 
     def __init__(self, item_id: str, values: dict[str, str], answers: dict[str, Any], profile: Profile,
-                 third: str | None = None, price: dict[str, str] | None = None):
+                 third: str | None = None, price: dict[str, str] | None = None, due: datetime | None = None, work_years: int | None = None):
         self.item, self.values, self.answers, self.profile = item_id, values, answers, profile
         self.third, self.price = third, price or {}
+        self.due = due or ist_today()
+        self.works = sort_works(profile.projects, self.due, work_years)
         self.n = 0
 
     # ── single values ──
@@ -174,13 +186,13 @@ class Filler:
         return out
 
     # ── tables ──
-    def _works_table(self, rows: list[list[list[dict]]], header: list[str]) -> bool:
+    def _works_table(self, rows: list[list[list[dict]]], header: list[str], projects: list[dict], ongoing: bool = False) -> bool:
         cols: dict[int, str] = {}
         for c, h in enumerate(header):
             if re.match(r"\s*(?:s\.?\s*(?:no|l)|sr|no\.?\s*$|#|क्र)", h, re.I):
                 cols[c] = "sl"
                 continue
-            attr = next((a for a, rx in _WORK_COLUMNS if re.search(rx, h, re.I)), None)
+            attr = next((a for a, rx in [*(_ONGOING_COLUMNS if ongoing else ()), *_WORK_COLUMNS] if re.search(rx, h, re.I)), None)
             if attr and attr not in cols.values():
                 cols[c] = attr
         if "name" not in cols.values() or not {"client", "value"} & set(cols.values()):
@@ -188,7 +200,6 @@ class Filler:
         empty = [i for i in range(1, len(rows)) if all(_EMPTY_CELL.match(runs_text(c)) or _SERIAL.match(runs_text(c)) for c in rows[i])]
         # A row that only numbers the columns (1 2 3 4 ...) belongs to the printed form.
         empty = [i for i in empty if not (sum(bool(runs_text(c).strip()) for c in rows[i]) >= max(3, len(header) - 1))]
-        projects = self.profile.projects
         if not empty or not projects:
             return False
         while len(empty) < len(projects):
@@ -210,7 +221,11 @@ class Filler:
         """One fact of one completed work, or a blank that is remembered for the next bid."""
         v = p.get(attr) or (p.get("completion_date") if attr == "completed_on" else None)
         if attr == "value":
-            return self.amount(f"works.{p['id']}.value", v, f"Value in rupees for {p['name'][:50]}", header)
+            key, own, what = own_value(p)
+            cell = self.amount(key, own, f"{what} for {p['name'][:50]}", header)
+            return {**cell, "x": f"{cell['x']} (our share)"} if p.get("role") == "jv" and cell.get("k") == "fill" else cell
+        if attr == "name":
+            return run(shown_name(p), k="fill")
         if v:
             return run(str(v), k="fill")
         return self.get(f"works.{p['id']}.{attr}", f"{_WORK_LABEL[attr].capitalize()} for {p['name'][:50]}")
@@ -221,7 +236,8 @@ class Filler:
         if year_c is None or amt_c is None:
             return False
         by_year = {int(t["year"]): t["value"] for t in self.profile.turnovers}
-        spare = [t["year"] for t in self.profile.turnovers]
+        # A row with no year printed takes the last completed years in order, whether or not we know the turnover.
+        spare = [last_completed_fy(self.due) - n for n in range(len(rows))] if by_year else []
         done = False
         for row in rows[1:]:
             if len(row) <= max(year_c, amt_c) or not _EMPTY_CELL.match(runs_text(row[amt_c])):
@@ -250,7 +266,14 @@ class Filler:
             if self._turnover_table(rows, header):
                 self._cells(rows, header, cols)
                 return out
-            if not _ONGOING.search(context + " " + " ".join(header)) and self._works_table(rows, header):
+            heads = " ".join(header)
+            ongoing, done = _ONGOING.search(heads) or _ONGOING.search(context), _COMPLETED.search(context)
+            typed = isinstance(self.answers.get(f"{self.item}.t{self.n + 1}"), (list, str))
+            if not ongoing:
+                if self._works_table(rows, header, self.works.completed):
+                    return out
+            elif not typed and (_ONGOING.search(heads) or not done) and self._works_table(rows, header, self.works.in_hand, ongoing=True):
+                self.n += 1
                 return out
         if self.third:
             return out
@@ -320,7 +343,9 @@ class Filler:
         out = []
         for i, b in enumerate(blocks):
             if b["t"] == "table":
-                out.append(self.table(b, context))
+                # The heading just above a list says what goes in it better than the title of the whole paper.
+                above = " ".join(runs_text(x["runs"]) for x in blocks[max(0, i - 2):i] if x["t"] in ("p", "h"))
+                out.append(self.table(b, above if _ONGOING.search(above) or _COMPLETED.search(above) else f"{context} {above}"))
             elif b["t"] in ("p", "h"):
                 nxt = next((runs_text(x["runs"]) for x in blocks[i + 1:i + 2] if x["t"] in ("p", "h")), "")
                 out.append({**b, "runs": self.paragraph(b["runs"], nxt)})

@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
 from decimal import Decimal
 from typing import Any, Callable
 
 from app.services.bidpack.blocks import from_markdown, heading, para, run, signature, table
-from app.services.bidpack.fields import fy_label, ist_today
+from app.services.bidpack.fields import fy_label
 from app.services.bidpack.fill import Filler
 from app.services.bidpack.money import dec, group
+from app.services.bidpack.works import last_completed_fy
 
 LINE = "______________________"
 
@@ -27,7 +27,6 @@ class FormContext:
     covers: int = 0
     emd_line: str = ""                                        # how the EMD is given, from the instruments ledger
     turnover_years: int = 3
-    closing_at: datetime | None = None
     period_years: str | None = None
     capacity: dict | None = None                              # {"multiplier": "2"} when the tender states the formula
     asks_net_worth: bool = False
@@ -129,16 +128,15 @@ def no_deviation(f: Filler, c: FormContext) -> list[dict]:
             *[para([run(f"{i}.  "), *p], align="j") for i, p in enumerate(points, 1)], *_sign(f)]
 
 
-def turnover_years(f: Filler, c: FormContext) -> list[int]:
-    """The financial years (by ending year) the certificate should cover: the last ones completed before the bid is due."""
-    due = c.closing_at or ist_today()
-    last = due.year if due.month >= 4 else due.year - 1
-    return [last - i for i in range(c.turnover_years)]
+def turnover_years(f: Filler, count: int) -> list[int]:
+    """The financial years (by ending year) a paper should cover: the last ones completed before the bid is due."""
+    last = last_completed_fy(f.due)
+    return [last - i for i in range(count)]
 
 
 def turnover(f: Filler, c: FormContext) -> list[dict]:
     known = {int(t["year"]): t["value"] for t in f.profile.turnovers}
-    years = turnover_years(f, c)
+    years = turnover_years(f, c.turnover_years)
     values = [dec(f.answers.get(f"turnover.fy{y}")) or dec(known.get(y)) for y in years]
     rows: list[list[Any]] = [["No.", "Financial year", "Annual turnover (Rs.)"]]
     for i, y in enumerate(years, 1):
@@ -163,7 +161,7 @@ def turnover(f: Filler, c: FormContext) -> list[dict]:
 def similar_works(f: Filler, c: FormContext) -> list[dict]:
     header = ["No.", "Name of work", "Client", "Agreement / work order no.", "Value of work done (Rs.)", "Date of completion"]
     rows: list[list[Any]] = [header]
-    for i, p in enumerate(f.profile.projects, 1):
+    for i, p in enumerate(f.works.completed, 1):
         done = f.work_value(p, "completed_on")
         if done.get("k") == "blank" and p.get("year"):
             done = {**done, "x": f"{p['year']}  {done['x']}"}
@@ -172,21 +170,33 @@ def similar_works(f: Filler, c: FormContext) -> list[dict]:
     return [*_title("STATEMENT OF SIMILAR WORKS COMPLETED"), _particulars(f), b if len(rows) > 1 else f.table(b), *_sign(f)]
 
 
+def _commitments(f: Filler) -> Any:
+    """The balance of running works. "Nil" is not believed while the profile lists a running work."""
+    b = dec(f.profile.commitments)
+    return None if b == 0 and f.works.in_hand else b
+
+
 def works_in_hand(f: Filler, c: FormContext) -> list[dict]:
     header = ["No.", "Name of work", "Client", "Contract value (Rs.)", "Value still to be done (Rs.)", "Due date of completion"]
     return [*_title("STATEMENT OF WORKS IN HAND"), _particulars(f), f.table(table([header, ["1", "", "", "", "", ""]], widths=[7, 31, 19, 15, 15, 13]), "works in hand"),
-            para([run("Total value of work still to be done: Rs. "), f.amount("commitments", f.profile.commitments, "Total value of works in hand still to be done, in rupees")]),
+            para([run("Total value of work still to be done: Rs. "), f.amount("commitments", _commitments(f), "Total value of works in hand still to be done, in rupees")]),
             para("We certify that this list is complete as on the date of the bid."), *_sign(f)]
 
 
 def bid_capacity(f: Filler, c: FormContext) -> list[dict]:
-    known = [dec(t["value"]) for t in f.profile.turnovers[:5]]
-    a = dec(f.answers.get("capacity.a")) or max((x for x in known if x), default=None)
+    count = int((c.capacity or {}).get("years") or 5)
+    years = turnover_years(f, count)
+    have = {int(t["year"]): dec(t["value"]) for t in f.profile.turnovers}
+    known = [x for y in years if (x := dec(f.answers.get(f"turnover.fy{y}")) or have.get(y))]
+    # "Highest" is certain only when every year of the period is known.
+    a = dec(f.answers.get("capacity.a")) or (max(known) if len(known) == count else None)
+    span = f"{fy_label(years[-1])} to {fy_label(years[0])}"
     n = dec(f.answers.get("capacity.n")) or dec(c.period_years)
-    b = dec(f.answers.get("commitments")) if f.answers.get("commitments") not in (None, "") else dec(f.profile.commitments)
+    b = dec(f.answers.get("commitments")) if f.answers.get("commitments") not in (None, "") else _commitments(f)
     mult = dec((c.capacity or {}).get("multiplier"))
     rows: list[list[Any]] = [["Item", "Description", "Value"],
-        ["A", "Highest annual turnover in civil works during the last five years (Rs.)", [f.amount("capacity.a", a, "Highest annual turnover of the last five years, in rupees")]],
+        ["A", f"Highest annual turnover in the last {count} financial years, {span} (Rs.)",
+         [f.amount("capacity.a", a, f"Highest annual turnover from {span}, in rupees (your profile has {len(known)} of these {count} years)")]],
         ["N", "Period of completion of this work (years)", [run(f"{n.normalize():f}", k="fill") if n else f.get("capacity.n", "Period of completion of this work, in years")]],
         ["B", "Value of works in hand to be done during the period of this work (Rs.)", [f.amount("commitments", b, "Total value of works in hand still to be done, in rupees")]]]
     out = [*_title("BID CAPACITY STATEMENT"), _particulars(f)]
@@ -216,7 +226,7 @@ def machinery(f: Filler, c: FormContext) -> list[dict]:
 
 def performance_report(f: Filler, c: FormContext) -> list[dict]:
     out: list[dict] = []
-    works = f.profile.projects[:3] or [None]
+    works = [p for p in f.works.completed if p.get("status") != "substantial"][:3] or [None]
     for i, p in enumerate(works):
         if i:
             out.append({"t": "break"})

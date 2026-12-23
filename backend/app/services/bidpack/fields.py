@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from app.services.bidpack.money import group
+from app.services.bidpack.works import record
 
 # Values older code wrote when a document did not state them. They are not facts and must never reach a form.
 _INVENTED = {
@@ -124,12 +125,13 @@ def build_profile(company_name: str, facts: list[Any], saved: dict[str, str] | N
             prof.net_worth = str(num)
         elif key == "solvency_inr" and num:
             prof.solvency = str(num)
-        elif key == "active_commitments_b" and num is not None:
+        elif key == "active_commitments_b" and (num or (num == 0 and payload.get("stated"))):
             prof.commitments = str(num)
         elif cat in ("experience", "project") and (num or payload.get("value_inr")):
             prof.projects.append({
                 "id": str(f.id)[:8], "name": real(payload.get("name") or f.fact_key), "client": real(payload.get("client")),
                 "value": str(num or payload["value_inr"]), "year": payload.get("completion_year"),
+                **record(f.fact_key, num or payload["value_inr"], payload, str(f.id)),
                 **{k: real(payload.get(k)) for k in ("agreement_no", "start_date", "stipulated_completion",
                                                      "completed_on", "nature", "completion_date") if real(payload.get(k))},
             })
