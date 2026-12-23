@@ -51,6 +51,7 @@ _CUT = re.compile(r"\s*(?:\b\d{0,2}\s?\([a-z]\)\s|[;,]|\band\b|\balong\s*with\b|
 # A page that lists papers: every row on it that names one counts, with or without "shall submit".
 _PAPER_PAGE = re.compile(r"check\s*-?\s*list|cover\s+details|(?:list\s+of|following|required|necessary|mandatory)\s+(?:\w+\s+){0,2}documents|documents?\s+(?:to\s+be\s+|required\s+|for\s+)(?:submitted|uploaded|furnished|enclosed|attached|with|qualif|eligib)|\(\s*(?:self[\s-]*attested\s+)?(?:please\s+)?(?:attach|enclose)|technical\s+bid\s+document|"
                          r"use\s+separate\s+sheet|आवश्यक\s+(?:दस्तावे|प्रपत्र|अभिलेख)|संलग्न\s+(?:करें|किये|दस्तावे)|दस्तावेजों\s+की\s+सूची", re.I)
+_COPY_ROW = re.compile(r"^[ \t]*\(?\w{1,4}[.)][ \t]*(?:(?:self[\s-]*)?attested[ \t]+|scanned[ \t]+)?(?:photo[\s-]*)?cop(?:y|ies)[ \t]+of\b", re.I | re.M)
 # The papers a specification asks for come with the goods.
 _SPEC_PAGE = re.compile(r"TECHNICAL\s+SPECIFICATIONS?\s+(?:FOR|OF)\b")
 # The heading of a form printed in the tender, and what makes the page a form.
@@ -144,13 +145,23 @@ def damaged(text: str, hindi: bool = True) -> bool:
     return odd / len(words) > 0.06
 
 
+_RUN_TOGETHER = re.compile(r"^[A-Za-z,.'/()-]{26,}$|[A-Za-z][!;:]+[A-Za-z]|[A-Za-z]['\"][A-Za-z]{3,}|[a-z]\.[a-z]{2,}[a-z.]*$|[a-z][\"'][,;.]|[;:]{2,}")
+
+
+def _hard_to_read(text: str) -> bool:
+    """Words run together or broken by stray marks: most of the page can be read, but a line on it can be missed."""
+    words = re.findall(r"\S+", text)
+    odd = sum(bool(_RUN_TOGETHER.search(w)) and not re.search(r"://|@|www|\.(?:gov|in|com|nic|co|org)\b|_|\.\.", w) for w in words)
+    return len(words) >= 60 and odd / len(words) > 0.025
+
+
 def _unread(docs: list[DocPages]) -> list[dict]:
     """[{"doc_id", "filename", "pages": "3–5, 9"}]: scans, damaged text, and pages with a picture and no text."""
     out = []
     for d in docs:
         if d.is_docx:
             continue
-        bad = {n for n, t in enumerate(d.texts, 1) if n in d.ocr_pages or damaged(t or "")}
+        bad = {n for n, t in enumerate(d.texts, 1) if n in d.ocr_pages or damaged(t or "") or _hard_to_read(t or "")}
         empty = [n for n, t in enumerate(d.texts, 1) if len(re.sub(r"[\W\d_]", "", t or "")) < 15]
         bad |= _pictures(d, empty)
         if bad:
@@ -192,7 +203,7 @@ def find(corpus: Corpus, docs: list[DocPages], forms: list[dict], titles: list[s
     out: list[dict] = []
     seen: list[str] = []
     pages = {(d.doc_id, n): t or "" for d in docs for n, t in enumerate(d.texts, 1)}
-    listing = {at for at, t in pages.items() if _PAPER_PAGE.search(t) and not _SPEC_PAGE.search(t[:500])}
+    listing = {at for at, t in pages.items() if (_PAPER_PAGE.search(t) or len(_COPY_ROW.findall(t)) > 2) and not _SPEC_PAGE.search(t[:500])}
 
     def keep(doc_id: str, page: int, text: str) -> None:
         plain = _plain(text[:390])

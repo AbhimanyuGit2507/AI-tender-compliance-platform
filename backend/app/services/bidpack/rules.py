@@ -43,9 +43,9 @@ _MARK = re.compile(r"\s*(?P<m>[ivx]{1,8}(?=\s+[A-Z])|\(?(?:\d{1,2}(?:\.\d{1,2}){
 # "during the last" + "7 years" broken over two lines stays one sentence.
 _LINE_MARK = re.compile(r"\n(?=[ \t]*(?:\(?\d{1,2}(?:\.\d{1,2}){0,3}[.)]\s|\(?[०-९]{1,2}[.)]\s|\(?(?:[ivx]{1,8}|[IVX]{1,8}|[a-zA-Z]|[क-ह])\)\s|(?:[ivx]{1,8}|[a-z]|[A-Z]|[क-ह])\.\s|[ivx]{1,8}\s+[A-Z]|[•●▪◦➢➤✓*–-]\s|"
                         r"\d{1,2}(?:\.\d{1,2}){0,3}\s+(?!(?:Days?|Months?|Years?|Weeks?|Lakhs?|Lacs?|Crores?|Cr|Nos\b|No\.|Hours?|Hrs|MB|KM|Km|MT|DAYS|MONTHS|YEARS)\b)[A-Z\"“\u0900-\u097f]))")
-_LIST_INTRO = re.compile(r"\bwhether\s+(?:attached|enclosed|submitted|uploaded)|:\s*[-–]*\s*$|\bfollowings?\b|:\s*\(\s*please\s+(?:attach|enclose|upload|submit)|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|\blist\s+of\s+(?:\w+\s+){0,2}(?:documents?|papers|enclosures)|निम्न\S*|नीचे|अधोलिखित", re.I)
+_LIST_INTRO = re.compile(r"^\W*(?:\(?[a-z]\)\s*)?contents?\s*of\s*(?:the\s+)?(?:technical\s+)?(?:proposal|bid|offer)\W*$|\bwhether\s+(?:attached|enclosed|submitted|uploaded)|:\s*[-–]*\s*$|\bfollowings?\b|:\s*\(\s*please\s+(?:attach|enclose|upload|submit)|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|\blist\s+of\s+(?:\w+\s+){0,2}(?:documents?|papers|enclosures)|निम्न\S*|नीचे|अधोलिखित", re.I)
 # What makes the list one of papers for the bid: a verb of giving, a checklist, or "Cover 1 shall contain".
-_LIST_OF_PAPERS = re.compile(r"qualification\s+information\s*:|\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|accompan\w*)\b|check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा|"
+_LIST_OF_PAPERS = re.compile(r"\bcontents?\s*of\s*(?:the\s+)?(?:technical\s+)?(?:proposal|bid|offer)\W*$|qualification\s+information\s*:|\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|accompan\w*)\b|check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा|"
                              r"\b(?:cover|envelope|packet|folder|bid|tender|proposal|offer)\b[^.;]{0,60}\b(?:contain|compris|includ|consist|provid)\w*|"
                              r"\b(?:documents?|certificates?|papers)\b[^.;]{0,40}\b(?:required|necessary|needed|mandatory)\b|\b(?:required|necessary|mandatory|list\s+of)\s+(?:\w+\s+)?(?:documents?|certificates?|papers)\b", re.I)
 _NOT_PAPERS = re.compile(r"form(?:s|ing)?\s+(?:a\s+)?(?:part|integral)|deemed\s+to|order\s+of\s+(?:precedence|priority)|read\s+(?:and|with)|construed|\bmeans?\b|scope\s+of\s+work", re.I)
@@ -136,6 +136,10 @@ class ListReader:
         return bool(at and (at[0].startswith("roman") and at[1] >= 3 or at[0].startswith("letter") and at[1] >= 4 and re.search(r"check\s*-?\s*list", self.levels[0].lead, re.I)))
 
     def _carry_on(self, places: list[tuple[str, int]], said: str) -> str:
+        # "(i)" again after a long list, under a heading of its own: another list.
+        if self._settled() and self.levels[0].at[0].startswith("roman") and self.levels[-1].plain and any(k == 1 and style.strip("().") == self.levels[0].at[0].strip("().") for style, k in places):
+            self.levels = []
+            return ""
         for follows in (self._next, self._nearly_next):
             for k in range(len(self.levels) - 1, -1, -1):
                 level = self.levels[k]
@@ -146,6 +150,9 @@ class ListReader:
                     return level.lead
         # Items inside an item: "3. Proof of experience (a) work orders (b) completion certificates".
         top = self.levels[-1]
+        if top.at is None and re.match(r"(?:cover|part|envelope)\b", said, re.I):   # "I. Cover A (Technical Proposal)" stands between the opening line and item 1
+            top.plain += 1
+            return ""
         inside = next((p for p in places if p[1] <= 1 and top.at and p[0] != top.at[0]), None)
         if inside is None or len(self.levels) > 3:
             if self._settled():

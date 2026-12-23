@@ -265,6 +265,10 @@ def _schedule(lines: list[str], real: list[int], pos: int) -> tuple[int, str, st
     return None
 
 
+# "(To be submitted for EMD exemption)" under a title makes it the title of a form.
+_FORM_NOTE = re.compile(r"\(\s*to\s+be\s+(?:submitted|furnished|given|filled|executed|typed)\b[^)]{3,90}\)?\s*$", re.I)
+
+
 def _marks(texts: list[str], furniture: set[str]) -> tuple[list[_Mark], list[tuple[int, int, str]]]:
     """Heading marks and hard stops (a new section of the tender), in reading order."""
     marks: list[_Mark] = []
@@ -313,7 +317,7 @@ def _marks(texts: list[str], furniture: set[str]) -> tuple[list[_Mark], list[tup
             if _CHAPTER.match(s):
                 stops.append((pno, i, s))
                 continue
-            if pos <= 4 and _UNLABELLED.match(s) and (_caps(s) or _CHAPTER.match(prev) or re.match(r"(?i)\W*(?:pro-?\s?forma|format|form)\s+(?:of|for)", s)) \
+            if pos <= 4 and _UNLABELLED.match(s) and (_caps(s) or _FORM_NOTE.match(lines[real[pos + 1]].strip() if pos + 1 < len(real) else "") and _title_like(s) or _CHAPTER.match(prev) or re.match(r"(?i)\W*(?:pro-?\s?forma|format|form)\s+(?:of|for)", s)) \
                     and not s.endswith((".", ",", ";")) and len(s) <= 120 and not _TOC_LINE.search(s) and not (prev and _DANGLING.search(prev)):
                 if not (page_marks and page_marks[-1].page == pno):
                     # "AFFIDAVIT", "UNDERTAKING": what it is about stands in brackets below.

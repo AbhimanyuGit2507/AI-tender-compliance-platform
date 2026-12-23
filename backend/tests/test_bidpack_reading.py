@@ -280,3 +280,49 @@ def test_the_contents_of_the_bidding_documents_are_no_papers(text):
 def test_forms_for_after_the_work_are_not_for_the_bid():
     _, items = items_of(HEAD, "Annexure-V\nFORMAT OF NO DEMAND CERTIFICATE\nWe have received all payments due to us under the contract. Name ________ Signature ________" + FILL)
     assert all(x.state == "after_award" for x in items.values() if "no demand" in x.title.lower())
+
+
+# ── second set of real tenders ───────────────────────────────────────
+
+def test_a_list_under_contents_of_the_proposal_is_read():
+    s = read(HEAD, "(d) Content of the Proposal\nl. Cover A (Technical Proposal)\nThe bidders are requested to submit a detailed technical proposal.\n1. Bid document cost of Rs. 1,500 by demand draft\n2. Photocopy of PAN\n"
+                   "3. Photocopy of GST, EPF, ESI and Labour Registration certificate\n4. Photocopy of the valid licence to engage in the business of private security agency\n")
+    named = " ".join([*(p["title"] for p in s["papers"]), *(x["text"] for x in s["lines"])]).lower()
+    assert "tender fee" in named and "security agency" in named and "labour" in named
+
+
+def test_a_new_list_after_a_long_one_is_not_part_of_it():
+    s = read(HEAD, "The technical cover shall contain the following documents:\ni. Copy of PAN card\nii. Copy of GST registration\niii. Bank solvency certificate\niv. Copy of drug licence\n",
+             "Opening of Technical Proposal:\n(i) Technical proposals will be opened by the authority.\n(ii) Intending tenderers may remain present.\n(iii) Documents of the cover will be downloaded and handed over to the committee.\n"
+             "(iv) Decrypted documents will be handed over.\n(v) Summary list of technically qualified tenderers will be uploaded online.\n(vi) During evaluation the committee may summon the tenderers and seek additional documents.\n")
+    assert [p["id"] for p in s["papers"] if p["id"].startswith("list-")] == ["list-copy-of-drug-licence"]
+
+
+def test_the_name_of_a_cover_is_not_a_paper():
+    s = read(HEAD, "The technical proposal should contain scanned copies of the following in two covers:\n(a) Statutory Cover Containing the following documents:\n1) Copy of PAN card\n2) Copy of drug licence\n"
+                   "3) Certificate(s) Certificate(s)\n4) Bidder should upload their documents from Original copy, uploading photo copy will not be accepted.\n")
+    assert [p["id"] for p in s["papers"] if p["id"].startswith("list-")] == ["list-copy-of-drug-licence"]
+
+
+def test_registrations_written_with_full_stops_are_known():
+    s = read(HEAD, "The bidder shall upload the following documents:\n1. E.P.F.O. Registration certificate with paid challan\n2. E.S.I. Registration certificate with paid challan\n")
+    assert {p["id"] for p in s["papers"]} == {"doc-pan", "doc-epf"} and s["lines"] == []
+
+
+def test_a_form_with_a_title_in_small_letters_and_a_note_below_is_a_form():
+    s = read(HEAD, "Bid-Security Declaration\n(To be submitted for EMD exemption)\nTo,\nThe Deputy General Manager\nI/We irrevocably declare as under. Name ____________ Signature of the bidder ____________" + FILL)
+    assert any("security declaration" in f["title"].lower() for f in s["forms"])
+
+
+def test_a_form_with_a_letter_and_a_number_is_one_form():
+    from app.services.bidpack import lists
+
+    assert lists.labels("Form T2") == lists.labels("Form - T2 – Profile") == {("form", "T2")}
+    assert lists.labels("Form T4A, T4B & T4C - Relevant experience") == {("form", "T4A"), ("form", "T4B"), ("form", "T4C")}
+
+
+def test_a_page_with_words_run_together_is_named_as_hard_to_read():
+    good = "The security agency shall deploy trained guards at the hospital and keep a register of attendance for each shift. " * 6
+    bad = good + "TheselectedsecurityaSencyisrequired tocommencethesecurityserviceinthe rrrr.-no, or.n.e t.'curity ourproposaldocument;andallthepapers " * 2
+    s = read(HEAD, good, bad)
+    assert [u["pages"] for u in s["unread"]] == ["3"]
