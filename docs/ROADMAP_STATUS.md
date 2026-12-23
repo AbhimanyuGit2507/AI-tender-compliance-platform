@@ -73,7 +73,8 @@ Rules only, no live AI. "Left open" means the app asks the user to check.
 |---|---|
 | Bid file, 4 tenders | 52 of 76 papers found (68%); 64 of 76 (84%) with the lines it lists for the user |
 | Bid file, 8 tenders, one version earlier | 106 of 158 papers found (67%), 112 of 130 made papers right (86%) |
-| Eligibility, 40 clauses marked by the author of the rules | 26 right, 13 left open, 1 wrong (fixed) |
+| Eligibility, 100 ordinary clauses, independent reviewer | 49 right, 50 left open, 1 wrong. None wrongly passed |
+| Eligibility, 50 trick clauses, same reviewer | 17 right, 31 left open, 2 wrong (both "not eligible" by mistake). None wrongly passed |
 | Tender header facts, 30 | 26 right, 4 left open, 0 wrong |
 
 Someone must still read the whole tender once before bidding.
