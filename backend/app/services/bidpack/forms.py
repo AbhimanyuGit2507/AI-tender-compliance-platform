@@ -1,0 +1,369 @@
+"""
+Our standard papers, used only when the tender asks for one and gives no format of its own.
+
+Each builder writes plain blocks through a Filler, so every missing fact becomes a marked blank. Nothing here says
+that a paper has been signed, stamped, notarised or certified: those parts are left for the people who do it.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Callable
+
+from app.services.bidpack.blocks import from_markdown, heading, para, run, table
+from app.services.bidpack.fields import fy_label, ist_today
+from app.services.bidpack.fill import Filler
+from app.services.bidpack.money import dec, group, rupees, rupees_words
+
+LINE = "______________________"
+
+
+@dataclass
+class FormContext:
+    """The tender facts a standard form prints."""
+    corrigenda: list[str] = field(default_factory=list)       # names of the corrigenda read with this tender
+    covers: int = 0
+    emd_line: str = ""                                        # how the EMD is given, from the instruments ledger
+    turnover_years: int = 3
+    closing_at: datetime | None = None
+    period_years: str | None = None
+    capacity: dict | None = None                              # {"multiplier": "2"} when the tender states the formula
+    asks_net_worth: bool = False
+    asks_solvency: bool = False
+    stamp_paper: bool = False
+    requirements: list[dict] = field(default_factory=list)    # [{"text", "ref"}] for the compliance sheet
+    narrative: str = ""                                       # markdown for an AI-drafted section
+    mse_quote: str = ""
+
+
+Builder = Callable[[Filler, FormContext], list[dict]]
+
+
+# ── shared pieces ────────────────────────────────────────────────────
+
+def _title(text: str, note: str = "") -> list[dict]:
+    out = [heading(text, 1, "c")]
+    if note:
+        out.append(para(run(note, i=True), align="c"))
+    return out
+
+
+def _to(f: Filler) -> list[dict]:
+    return [para("To,"), para([f.get("authority", multiline=True)])]
+
+
+def _subject(f: Filler, what: str) -> list[dict]:
+    return [para([run("Subject: ", b=True), run(what + " "), f.get("tender_title")]),
+            para([run("Reference: Tender No. ", b=True), f.get("tender_ref")])]
+
+
+def _sign(f: Filler, who: str = "Authorised signatory") -> list[dict]:
+    left = [[run("Place: "), f.get("place")], [run(f"Date: {LINE}")], [run("Company seal:")]]
+    right = [[run("For "), f.get("company_name", b=True)], [run("\n\n" + LINE)], [run(f"Signature of the {who.lower()}")],
+             [run("Name: "), f.get("signatory_name")], [run("Designation: "), f.get("signatory_designation")]]
+    rows = [[left[i] if i < len(left) else [], right[i]] for i in range(len(right))]
+    return [para(""), {"t": "sign", "rows": rows, "header": False, "borders": False, "widths": [46, 54]}]
+
+
+def _particulars(f: Filler) -> dict:
+    return table([[run("Name of the bidder", b=True), [f.get("company_name")]], [run("Name of work", b=True), [f.get("tender_title")]],
+                  [run("Tender No.", b=True), [f.get("tender_ref")]]], header=False, widths=[28, 72])
+
+
+def validity_phrase(f: Filler) -> list[dict]:
+    if f.value("bid_validity_days"):
+        return [run("a period of "), f.get("bid_validity_days"), run(" days from the date of opening of technical bids, as stipulated in the tender documents")]
+    return [run("the period stipulated in the tender documents")]
+
+
+# ── the forms ────────────────────────────────────────────────────────
+
+def cover_letter(f: Filler, c: FormContext) -> list[dict]:
+    points: list[list[dict]] = [
+        [run("We have read the tender documents for the above work and submit our bid in accordance with them"
+             + (f", in {c.covers} covers" if c.covers > 1 else "") + ".")],
+    ]
+    if c.corrigenda:
+        points.append([run("We have taken into account the following corrigenda / addenda issued for this tender, and our bid is based on them: "
+                           + "; ".join(c.corrigenda) + ".")])
+    points.append([run("Our bid is valid for acceptance for "), *validity_phrase(f), run(".")])
+    if c.emd_line:
+        points.append([run(c.emd_line)])
+    elif f.value("emd_amount"):
+        points.append([run("The Earnest Money Deposit of Rs. "), f.get("emd_amount"), run(" is furnished by instrument / transaction No. "), f.get("emd_ref"),
+                       run(" dated "), f.get("emd_date"), run(" of "), f.get("emd_bank"), run(".")])
+    points.append([run("The papers enclosed are listed in the index. The statements and copies in this bid are true and can be verified from the originals.")])
+    points.append([run("We authorise you to seek clarification on this bid from the undersigned.")])
+    contact = [run("Phone: "), f.get("phone"), run("    Email: "), f.get("email")]
+    return [*_title("COVERING LETTER"), para(f"Date: {LINE}", align="r"), *_to(f), *_subject(f, "Submission of bid for"), para("Dear Sir / Madam,"),
+            *[para([run(f"{i}.  "), *p], align="j") for i, p in enumerate(points, 1)], para("Yours faithfully,"), *_sign(f),
+            para([run("Address: "), f.get("registered_address")]), para(contact)]
+
+
+def non_blacklisting(f: Filler, c: FormContext) -> list[dict]:
+    note = "(On non-judicial stamp paper of the value applicable in your State, to be sworn before a Notary Public)" if c.stamp_paper else "(On the bidder's letterhead)"
+    who = [run("I, "), f.get("signatory_name"), run(", son / daughter / wife of "), f.get("signatory_father"), run(", aged "), f.get("signatory_age"),
+           run(" years, resident of "), f.get("signatory_address"), run(", do hereby solemnly affirm and state as follows:")]
+    points = [
+        [run("I am the authorised signatory of M/s "), f.get("company_name"), run(" (the \"Bidder\") and am competent to make this statement on its behalf.")],
+        [run("The Bidder has not been debarred, blacklisted, or suspended by any Central or State Government department, public sector undertaking, autonomous body or "
+             "local body as on the date of submission of the bid for Tender No. "), f.get("tender_ref"), run(".")],
+        [run("If this statement is found to be false, the tender inviting authority may reject the bid and take action as provided in the tender documents.")],
+    ]
+    out = [*_title("AFFIDAVIT / DECLARATION REGARDING NON-BLACKLISTING", note), _particulars(f), para(who, align="j"),
+           *[para([run(f"{i}.  "), *p], align="j") for i, p in enumerate(points, 1)]]
+    if not c.stamp_paper:
+        return [*out, *_sign(f)]
+    return [*out, para(run("DEPONENT", b=True), align="r"), para(run("VERIFICATION", b=True)),
+            para([run("Verified at "), f.get("place"), run(f" on {LINE} that the contents of paragraphs 1 to 3 above are true to my knowledge and belief and that nothing material has been concealed.")], align="j"),
+            para(run("DEPONENT", b=True), align="r"), para(run("(Space for the Notary's attestation, seal and register number)", i=True))]
+
+
+def no_deviation(f: Filler, c: FormContext) -> list[dict]:
+    points = [[run("We have read and understood the conditions of contract, the specifications, the drawings and every corrigendum / addendum published for this tender, and we accept them.")],
+              [run("Our bid contains NO DEVIATIONS and no conditions. Any deviation found in our papers may be treated as withdrawn.")],
+              [run("Our bid shall remain valid for acceptance for "), *validity_phrase(f), run(".")]]
+    return [*_title("DECLARATION OF ACCEPTANCE OF TENDER CONDITIONS", "(On the bidder's letterhead)"), *_to(f), *_subject(f, "No-deviation declaration for"),
+            *[para([run(f"{i}.  "), *p], align="j") for i, p in enumerate(points, 1)], *_sign(f)]
+
+
+def turnover_years(f: Filler, c: FormContext) -> list[int]:
+    """The financial years (by ending year) the certificate should cover: the last ones completed before the bid is due."""
+    due = c.closing_at or ist_today()
+    last = due.year if due.month >= 4 else due.year - 1
+    return [last - i for i in range(c.turnover_years)]
+
+
+def turnover(f: Filler, c: FormContext) -> list[dict]:
+    known = {int(t["year"]): t["value"] for t in f.profile.turnovers}
+    years = turnover_years(f, c)
+    values = [dec(f.answers.get(f"turnover.fy{y}")) or dec(known.get(y)) for y in years]
+    rows: list[list[Any]] = [["No.", "Financial year", "Annual turnover (Rs.)"]]
+    for i, y in enumerate(years, 1):
+        rows.append([str(i), fy_label(y), [f.amount(f"turnover.fy{y}", known.get(y), f"Turnover for {fy_label(y)}, in rupees")]])
+    if all(v is not None for v in values):
+        rows.append(["", run("Average annual turnover", b=True), run(group(sum(v for v in values if v is not None) / len(values)), b=True)])
+    out = [*_title("CERTIFICATE OF ANNUAL TURNOVER", "(To be issued on the letterhead of a practising Chartered Accountant, with UDIN)"),
+           para([run("This is to certify that, as per the audited books of account produced before us, the annual turnover of M/s "), f.get("company_name"),
+                 run(", having PAN "), f.get("pan"), run(" and its office at "), f.get("registered_address"), run(", is as follows:")], align="j"),
+           table(rows, widths=[10, 40, 50])]
+    extra = []
+    if c.asks_net_worth:
+        extra.append([run("Net worth as per the latest audited balance sheet: Rs. "), f.amount("net_worth", f.profile.net_worth, "Net worth, in rupees")])
+    if c.asks_solvency:
+        extra.append([run("Bank solvency (certificate enclosed separately): Rs. "), f.amount("solvency", f.profile.solvency, "Solvency amount, in rupees")])
+    return [*out, *[para(e) for e in extra], para([run("This certificate is issued at the request of the bidder for Tender No. "), f.get("tender_ref"), run(".")]),
+            para(""), {"t": "sign", "header": False, "borders": False, "widths": [46, 54], "rows": [
+                [[run(f"Place: {LINE}")], [run("\n\n" + LINE)]], [[run(f"Date: {LINE}")], [run("Signature and seal of the Chartered Accountant")]],
+                [[run(f"UDIN: {LINE}")], [run(f"Name: {LINE}")]], [[], [run(f"Membership No.: {LINE}")]], [[], [run(f"Firm Registration No.: {LINE}")]]]}]
+
+
+def similar_works(f: Filler, c: FormContext) -> list[dict]:
+    header = ["No.", "Name of work", "Client", "Agreement / work order no.", "Value of work done (Rs.)", "Date of completion"]
+    rows: list[list[Any]] = [header]
+    for i, p in enumerate(f.profile.projects, 1):
+        done = f.work_value(p, "completed_on")
+        if done.get("k") == "blank" and p.get("year"):
+            done = {**done, "x": f"{p['year']}  {done['x']}"}
+        rows.append([str(i), [f.work_value(p, "name")], [f.work_value(p, "client")], [f.work_value(p, "agreement_no")], [f.work_value(p, "value")], [done]])
+    b = table(rows if len(rows) > 1 else [header, ["1", "", "", "", "", ""]], widths=[7, 32, 19, 15, 14, 13])
+    return [*_title("STATEMENT OF SIMILAR WORKS COMPLETED"), _particulars(f), b if len(rows) > 1 else f.table(b),
+            para("Copies of the work orders and completion certificates for these works are enclosed with the bid."), *_sign(f)]
+
+
+def works_in_hand(f: Filler, c: FormContext) -> list[dict]:
+    header = ["No.", "Name of work", "Client", "Contract value (Rs.)", "Value still to be done (Rs.)", "Due date of completion"]
+    return [*_title("STATEMENT OF WORKS IN HAND"), _particulars(f), f.table(table([header, ["1", "", "", "", "", ""]], widths=[7, 31, 19, 15, 15, 13]), "works in hand"),
+            para([run("Total value of work still to be done: Rs. "), f.amount("commitments", f.profile.commitments, "Total value of works in hand still to be done, in rupees")]),
+            para("We certify that this list is complete as on the date of the bid."), *_sign(f)]
+
+
+def bid_capacity(f: Filler, c: FormContext) -> list[dict]:
+    known = [dec(t["value"]) for t in f.profile.turnovers[:5]]
+    a = dec(f.answers.get("capacity.a")) or max((x for x in known if x), default=None)
+    n = dec(f.answers.get("capacity.n")) or dec(c.period_years)
+    b = dec(f.answers.get("commitments")) if f.answers.get("commitments") not in (None, "") else dec(f.profile.commitments)
+    mult = dec((c.capacity or {}).get("multiplier"))
+    rows: list[list[Any]] = [["Item", "Description", "Value"],
+        ["A", "Highest annual turnover in civil works during the last five years (Rs.)", [f.amount("capacity.a", a, "Highest annual turnover of the last five years, in rupees")]],
+        ["N", "Period of completion of this work (years)", [run(f"{n.normalize():f}", k="fill") if n else f.get("capacity.n", "Period of completion of this work, in years")]],
+        ["B", "Value of works in hand to be done during the period of this work (Rs.)", [f.amount("commitments", b, "Total value of works in hand still to be done, in rupees")]]]
+    out = [*_title("BID CAPACITY STATEMENT"), _particulars(f)]
+    if mult is None:
+        return [*out, table(rows, widths=[10, 62, 28]), para([run("Available bid capacity, worked out as the tender states: Rs. "), f.get("capacity.total", "Available bid capacity, in rupees")]), *_sign(f)]
+    formula = f"{mult.normalize():f} x A x N - B"
+    if a is not None and n is not None and b is not None:
+        cap = (mult * a * n - b).quantize(Decimal(1))
+        rows.append(["", run(f"Available bid capacity = {formula} (Rs.)", b=True), run(group(cap), b=True)])
+    return [*out, para(f"Available bid capacity = {formula}, as stated in the tender."), table(rows, widths=[10, 62, 28]), *_sign(f)]
+
+
+def machinery(f: Filler, c: FormContext) -> list[dict]:
+    header = ["No.", "Equipment", "Capacity / make", "Quantity", "Owned / leased", "Condition"]
+    blanks = table([header, ["1", "", "", "", "", ""]], widths=[7, 33, 18, 12, 15, 15])
+    if f.profile.equipment and not isinstance(f.answers.get("machinery.t1"), list):
+        rows: list[list[Any]] = [header]
+        for i, e in enumerate(f.profile.equipment[:25], 1):
+            k = f"equipment.{re.sub(r'[^a-z0-9]+', '-', e.lower())[:30].strip('-')}"
+            rows.append([str(i), run(e, k="fill"), *[[f.get(f"{k}.{col}", f"{label} of {e[:40]}")] for col, label in
+                                                     (("capacity", "Capacity or make"), ("qty", "Quantity"), ("owned", "Owned or leased"), ("condition", "Condition"))]])
+        blanks = table(rows, widths=[7, 33, 18, 12, 15, 15])
+    else:
+        blanks = f.table(blanks)
+    return [*_title("LIST OF PLANT AND MACHINERY PROPOSED FOR THE WORK"), _particulars(f), blanks, *_sign(f)]
+
+
+def performance_report(f: Filler, c: FormContext) -> list[dict]:
+    out: list[dict] = []
+    works = f.profile.projects[:3] or [None]
+    for i, p in enumerate(works):
+        if i:
+            out.append({"t": "break"})
+        def v(attr: str, q: dict | None = p) -> list[dict]:
+            if q is None:
+                return [run(LINE)]
+            r = f.work_value(q, attr)
+            return [run(LINE)] if r.get("k") == "blank" else [r]
+        rows: list[list[Any]] = [
+            ["Name of work", v("name")], ["Agreement no.", v("agreement_no")], ["Client", v("client")], ["Estimated / tendered cost (Rs.)", run(LINE)],
+            ["Value of work done (Rs.)", v("value")], ["Date of start", v("start_date")], ["Stipulated date of completion", v("stipulated_completion")],
+            ["Actual date of completion", v("completed_on")], ["Compensation levied for delay, if any", run(LINE)], ["Quality of work", run(LINE)],
+            ["General behaviour and resourcefulness", run(LINE)]]
+        out += [*_title("PERFORMANCE REPORT OF A COMPLETED WORK", "(To be filled and signed by the client's officer, not by the bidder)"),
+                para([run("Name of the contractor: "), f.get("company_name")]), table(rows, header=False, widths=[42, 58]),
+                para(""), para("Signature, name, designation and office seal of the client's officer", align="r"), para(f"Date: {LINE}")]
+    return out
+
+
+def authorisation(f: Filler, c: FormContext) -> list[dict]:
+    if c.stamp_paper:
+        body = [run("Know all persons by these presents that we, M/s "), f.get("company_name"), run(", having our office at "), f.get("registered_address"),
+                run(", do hereby constitute and authorise "), f.get("signatory_name"), run(", "), f.get("signatory_designation"),
+                run(", as our attorney to do, in our name and on our behalf, all acts necessary for our bid for the work named below, including signing and submitting the bid, "
+                    "giving clarifications, and signing the contract if the work is awarded to us. We ratify all acts lawfully done by the attorney under this power.")]
+        return [*_title("POWER OF ATTORNEY FOR SIGNING THE BID", "(Draft. To be executed on non-judicial stamp paper of the value applicable in your State and notarised)"),
+                _particulars(f), para(body, align="j"),
+                {"t": "sign", "header": False, "borders": False, "widths": [50, 50], "rows": [
+                    [run("Given by"), run("Accepted by")], [run("\n\n" + LINE), run("\n\n" + LINE)],
+                    [[f.get("authorised_by")], [run("Signature of the attorney")]], [run(f"Date: {LINE}"), [f.get("signatory_name")]]]},
+                para(run("Witnesses", b=True)), para(f"1.  {LINE}{LINE}"), para(f"2.  {LINE}{LINE}"), para(run("(Space for the Notary's attestation)", i=True))]
+    body = [run("We, M/s "), f.get("company_name"), run(", authorise "), f.get("signatory_name"), run(", "), f.get("signatory_designation"),
+            run(", to sign and submit the bid for the above work, give clarifications and attend meetings on our behalf. The signature is attested below.")]
+    return [*_title("LETTER OF AUTHORISATION", "(On the bidder's letterhead)"), para(f"Date: {LINE}", align="r"), *_to(f), *_subject(f, "Authorisation to sign the bid for"),
+            para(body, align="j"), para([run("Specimen signature of "), f.get("signatory_name"), run(f": {LINE}")]), para(""), para("Yours faithfully,"),
+            para([run("For "), f.get("company_name", b=True)]), para("\n" + LINE), para([f.get("authorised_by")]), para("Company seal:")]
+
+
+def mse_claim(f: Filler, c: FormContext) -> list[dict]:
+    kind = (f.profile.msme_category or "").capitalize()
+    body = [run("We, M/s "), f.get("company_name"), run(f", are a {kind} enterprise registered under Udyam Registration No. " if kind in ("Micro", "Small") else ", hold Udyam Registration No. "),
+            f.get("udyam_no"), run(". We request exemption from payment of the Earnest Money Deposit as available to Micro and Small Enterprises for this tender.")]
+    out = [*_title("REQUEST FOR EMD EXEMPTION (MICRO / SMALL ENTERPRISE)", "(On the bidder's letterhead)"), para(f"Date: {LINE}", align="r"), *_to(f),
+           *_subject(f, "EMD exemption for"), para("Dear Sir / Madam,"), para(body, align="j")]
+    if c.mse_quote:
+        out += [para("The tender states:"), para(run(f"\"{c.mse_quote}\"", i=True), indent=1)]
+    return [*out, para("A copy of our Udyam registration certificate is enclosed."), *_sign(f)]
+
+
+def jv_letter(f: Filler, c: FormContext) -> list[dict]:
+    body = [run("We, M/s "), f.get("company_name"), run(" and M/s "), f.get("jv_partner"), run(" of "), f.get("jv_partner_address"),
+            run(", intend to bid for the above work as a joint venture, and will enter into a joint venture agreement in the form the tender requires.")]
+    rows = [["Member", "Role", "Share (%)"], [[f.get("company_name")], "Lead member", [f.get("jv_lead_share")]], [[f.get("jv_partner")], "Member", [f.get("jv_partner_share")]]]
+    return [*_title("LETTER OF INTENT TO FORM A JOINT VENTURE", "(Draft. Execute on stamp paper and notarise if the tender asks for it)"), *_to(f), *_subject(f, "Joint venture for"),
+            para(body, align="j"), table(rows, widths=[50, 28, 22]),
+            para("The lead member is authorised to receive instructions and act for the joint venture. All members will be jointly and severally liable for the work as the tender provides.", align="j"),
+            {"t": "sign", "header": False, "borders": False, "widths": [50, 50], "rows": [
+                [[run("For "), f.get("company_name", b=True)], [run("For "), f.get("jv_partner", b=True)]], [run("\n\n" + LINE), run("\n\n" + LINE)],
+                [run("Authorised signatory, with seal"), run("Authorised signatory, with seal")], [run(f"Date: {LINE}"), run(f"Date: {LINE}")]]}]
+
+
+def compliance_sheet(f: Filler, c: FormContext) -> list[dict]:
+    rows: list[list[Any]] = [["No.", "Tender requirement", "Tender reference", "Our response"]]
+    for i, r in enumerate(c.requirements[:60], 1):
+        rows.append([str(i), r["text"], r["ref"], [f.get("compliance.response", "Your response for every line, for example \"Complied\"")]])
+    return [*_title("STATEMENT OF COMPLIANCE"), _particulars(f), table(rows, widths=[7, 55, 16, 22]), *_sign(f)]
+
+
+def narrative(title: str) -> Builder:
+    def build(f: Filler, c: FormContext) -> list[dict]:
+        blocks = from_markdown(c.narrative, f.item)
+        # The AI marks what it does not know; the user's answers replace those marks.
+        for b in blocks:
+            for cell in ([b["runs"]] if "runs" in b else [x for r in b["rows"] for x in r]):
+                for r in cell:
+                    if r.get("k") == "blank" and f.value(r["key"]):
+                        r.update(x=f.value(r["key"]), k="fill")
+        return [*_title(title), _particulars(f), *blocks, *_sign(f)]
+    return build
+
+
+# ── catalogue ────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class FormSpec:
+    id: str
+    title: str
+    build: Builder
+    asks: str | None            # a tender sentence that asks for it; None = decided by the planner
+    kind: str = "technical"     # which cover
+    topic: str = ""             # the annexure topic that replaces it
+    third: str | None = None    # who fills it when not the bidder
+    letterhead: bool = True
+    ai: bool = False
+
+
+SPECS: list[FormSpec] = [
+    FormSpec("cover_letter", "Covering letter", cover_letter, None),
+    FormSpec("authorisation", "Authority to sign the bid", authorisation,
+             r"power\s+of\s+attorney|letter\s+of\s+authori[sz]ation|authori[sz]ation\s+(?:letter|for\s+signing)|board\s+resolution"),
+    FormSpec("no_deviation", "Acceptance of conditions, no deviation", no_deviation,
+             r"(?:no|nil|without\s+any|zero)[\s-]*deviation|unconditional\s+acceptance|accept(?:ance)?\s+(?:of\s+)?(?:all\s+)?(?:the\s+)?(?:tender\s+)?(?:terms|conditions)"),
+    FormSpec("non_blacklisting", "Non-blacklisting declaration", non_blacklisting, r"black\s*-?\s*list|debarred|ब्लैक\s*लिस्ट|काली\s+सूची"),
+    FormSpec("turnover", "Turnover certificate for your CA", turnover, r"turn\s*-?over|टर्नओवर", third="ca", letterhead=False),
+    FormSpec("similar_works", "Statement of similar works", similar_works, r"similar\s+(?:nature|works?|completed)|completed\s+(?:\w+\s+){0,2}works?|experience\s+(?:certificate|of\s+\w+\s+works?)|कार्य\s+अनुभव"),
+    FormSpec("performance_report", "Client's performance report", performance_report, r"performance\s+report|report\s+from\s+the\s+client", third="client", letterhead=False),
+    FormSpec("works_in_hand", "Works in hand", works_in_hand, r"works?\s+in\s+hand|on-?\s?going\s+works?|existing\s+commitment|current\s+commitment"),
+    FormSpec("bid_capacity", "Bid capacity statement", bid_capacity, r"bid(?:ding)?\s+capacity", topic="works_in_hand_capacity"),
+    FormSpec("machinery", "Plant and machinery", machinery,
+             r"(?:list|details?|statement|availability|deployment|owned|possess\w*)\b[^.]{0,50}(?:machinery|plant|equipment)|(?:machinery|equipment)[^.]{0,40}\b(?:list|details|proposed|deployed|owned)"),
+    FormSpec("compliance_sheet", "Statement of compliance", compliance_sheet, r"technical\s+compliance|compliance\s+(?:sheet|statement|matrix)"),
+    FormSpec("mse_claim", "EMD exemption request", mse_claim, None, kind="fee"),
+    FormSpec("jv", "Joint venture letter of intent", jv_letter, None, letterhead=False),
+    FormSpec("methodology", "Methodology and work plan", narrative("METHODOLOGY AND WORK PLAN"),
+             r"\bmethodology\b|method\s+statement|work\s+(?:programme|program|plan)\b|execution\s+plan", ai=True),
+    FormSpec("quality_safety", "Quality and safety plan", narrative("QUALITY ASSURANCE AND SAFETY PLAN"),
+             r"quality\s+(?:assurance|control)\s+(?:plan|programme|manual)|(?:health|safety)[^.]{0,30}\bplan\b|\bQA\s*/?\s*QC\s+plan", ai=True),
+]
+SPEC = {s.id: s for s in SPECS}
+
+
+@dataclass(frozen=True)
+class PaperSpec:
+    """A document the bidder already has and must enclose."""
+    id: str
+    title: str
+    asks: str
+    doc_types: tuple[str, ...] = ()
+    kind: str = "technical"
+    many: bool = False
+
+
+PAPERS: list[PaperSpec] = [
+    PaperSpec("pan", "PAN card", r"\bPAN\b|permanent\s+account\s+number|पैन\s*कार्ड", ("pan_card",)),
+    PaperSpec("gst", "GST registration certificate", r"\bGST(?:IN)?\b[^.;]{0,40}(?:certificate|regist|regn|copy)|(?:copy|certificate)[^.;]{0,30}\bGST|जीएसटी", ("gst_cert",)),
+    PaperSpec("constitution", "Firm registration, partnership deed or incorporation certificate",
+              r"certificate\s+of\s+incorporation|incorporation\s+certificate|partnership\s+deed|registration\s+of\s+(?:the\s+)?firm|firm\s+registration|memorandum\s+of\s+association", ("incorporation_cert",)),
+    PaperSpec("udyam", "Udyam (MSME) certificate", r"\budyam\b|MSME\s+(?:registration|certificate)|\bMSEs?\b[^.]{0,60}certificate", ("msme_udyam",), kind="fee"),
+    PaperSpec("balance_sheets", "Audited balance sheets and income tax returns", r"balance\s+sheet|income[\s-]*tax\s+return|\bITRs?\b|audited\s+(?:accounts|financial)", ("audited_balance_sheet",), many=True),
+    PaperSpec("solvency", "Bank solvency certificate", r"solvency", ("solvency_cert",)),
+    PaperSpec("net_worth", "Net worth certificate", r"net\s*-?\s*worth\s+certificate|certificate[^.]{0,40}net\s*-?\s*worth", ("net_worth_cert",)),
+    PaperSpec("completion", "Completion certificates of similar works", r"completion\s+certificate|certificate[^.]{0,40}(?:completed|completion|experience)|experience\s+certificate", ("completion_cert",), many=True),
+    PaperSpec("work_orders", "Work orders of similar works", r"cop(?:y|ies)\s+of\s+(?:the\s+)?(?:work\s+order|LOA|letter\s+of\s+award|agreement)|work\s+orders?\s+(?:and|along|with|/)", ("work_order",), many=True),
+    PaperSpec("licence", "Contractor registration or licence", r"(?:registered|enlisted|registration|enlistment|licen[cs]e)[^.;]{0,60}(?:contractor|class|PWD|CPWD|MES|electrical)|(?:contractor|electrical)[^.;]{0,30}(?:licen[cs]e|registration)", ("contractor_license",)),
+    PaperSpec("epf", "EPF and ESIC registration", r"\bEPF\b|\bESIC?\b|provident\s+fund", ("epf_esic",)),
+    PaperSpec("iso", "ISO certificate", r"\bISO\s*[-:]?\s*(?:9001|14001|45001|18001|27001)", ("iso_cert",)),
+    PaperSpec("signed_tender", "Tender document signed on every page",
+              r"(?:tender|bid|NIT)\s+documents?[^.]{0,60}(?:duly\s+)?(?:signed|sealed|stamped)|(?:sign|stamp|seal)\w*[^.]{0,40}(?:each|every|all)\s+pages?"),
+]

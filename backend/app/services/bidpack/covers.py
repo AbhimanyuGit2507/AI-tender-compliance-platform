@@ -1,0 +1,91 @@
+"""How the tender wants the bid split: which covers (envelopes, packets) there are and what goes in each."""
+from __future__ import annotations
+
+import re
+
+from app.services.bidpack.annexures import DocPages
+
+_COUNT_WORDS = {"single": 1, "one": 1, "two": 2, "double": 2, "three": 3, "four": 4}
+_COUNT_RES = [
+    re.compile(r"(?:no\.?|number)\s+of\s+(?:covers?|envelopes?|packets?|bids?)\s*[:\-–=]?\s*(?P<n>[1-5])\b", re.I),
+    re.compile(r"\b(?P<w>single|one|two|double|three|four)\s*(?:\(\s*\d\s*\)\s*)?[-\s]?(?:cover|envelope|packet|bid|part|stage)s?\b"
+               r"(?=[\s-]*(?:system|bid|basis|method|process|e-?tender|separate|:|\.|,|in\b))", re.I),
+    re.compile(r"\bin\s+(?P<w>two|three|four)\s*(?:\(\s*\d\s*\)\s*)?(?:separate\s+)?(?:covers|envelopes|packets|parts)\b", re.I),
+]
+_DEF = re.compile(r"\b(?:cover|envelope|packet)\s*[-–]?\s*(?:no\.?\s*)?[\"'“(]?\s*(?P<no>\d|I{1,3}|IV|[A-D])\b[\"'”)]*\s*[:\-–=(]*\s*(?=(?P<what>[^\n]{0,160}(?:\n[^\n]{0,120})?))", re.I)
+_ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "A": 1, "B": 2, "C": 3, "D": 4}
+_KINDS = [("financial", re.compile(r"financ|price|commercial|\bBOQ\b|rate|वित्तीय", re.I)),
+          ("prequal", re.compile(r"pre-?\s?qual|eligib|qualification", re.I)),
+          ("technical", re.compile(r"techn|तकनीकी", re.I)),
+          ("fee", re.compile(r"\bfees?\b|\bEMD\b|earnest|bid\s+security|बयाना", re.I))]
+_NAME = {"fee": "Fee and EMD", "prequal": "Eligibility", "technical": "Technical", "financial": "Financial"}
+_FOLDER = {"fee": "Fee_EMD", "prequal": "Eligibility", "technical": "Technical", "financial": "Financial"}
+_STANDARD = {1: [["fee", "prequal", "technical", "financial"]], 2: [["fee", "prequal", "technical"], ["financial"]],
+             3: [["fee"], ["prequal", "technical"], ["financial"]], 4: [["fee"], ["prequal"], ["technical"], ["financial"]]}
+
+
+def _cover(no: int, kinds: list[str]) -> dict:
+    main = [k for k in kinds if k in ("technical", "financial")] or kinds[:1]
+    if set(kinds) >= {"technical", "financial"}:
+        return {"no": no, "kinds": kinds, "name": "Complete bid (one cover)", "folder": f"{no:02d}_Bid"}
+    return {"no": no, "kinds": kinds, "name": _NAME[main[0]] if len(kinds) == 1 or "financial" in kinds else
+            ("Technical, with fee and EMD" if "fee" in kinds else "Technical"), "folder": f"{no:02d}_{_FOLDER[main[0]]}"}
+
+
+def _quote(text: str, start: int, end: int) -> str:
+    a = max(text.rfind("\n", 0, start), text.rfind(". ", 0, start)) + 1
+    ends = [x for x in (text.find("\n", end), text.find(". ", end)) if x != -1]
+    return re.sub(r"\s+", " ", text[a:min(ends, default=len(text))]).strip()[:300]
+
+
+def find_covers(docs: list[DocPages], evaluation_type: str | None = None) -> dict:
+    """{"covers": [...], "source": {...} | None, "assumed": bool}. The usual two-cover split is used, and said to be
+    assumed, when the tender text does not state one."""
+    defs: dict[int, tuple[list[str], dict]] = {}
+    count, source = None, None
+    for d in docs:
+        for pno, text in enumerate(d.texts, 1):
+            for m in _DEF.finditer(text or ""):
+                v = m["no"].upper()
+                no = int(v) if v.isdigit() else _ROMAN[v]
+                what = re.split(r"(?i)\b(?:cover|envelope|packet)\s*[-–]?\s*(?:no\.?\s*)?[\"'“(]?\s*(?:\d|I{1,3}|IV|[A-D])\b", m["what"])[0]
+                head = what[:70]
+                kinds = [k for k, rx in _KINDS if rx.search(head)] or [k for k, rx in _KINDS if rx.search(what)]
+                if "financial" in kinds and len(kinds) > 1 and re.match(r"\W*(?:the\s+)?(?:price|financ|commercial|BOQ)", what, re.I):
+                    kinds = ["financial"]
+                if kinds and 1 <= no <= 5 and no not in defs:
+                    defs[no] = (kinds, {"doc_id": d.doc_id, "page": pno, "quote": _quote(text, m.start(), m.end("what") - len(what) + min(len(what), 90))})
+            if count is None:
+                for rx in _COUNT_RES:
+                    if m := rx.search(text or ""):
+                        g = m.groupdict()
+                        count = int(g["n"]) if g.get("n") else _COUNT_WORDS[g["w"].lower()]
+                        source = {"doc_id": d.doc_id, "page": pno, "quote": _quote(text, m.start(), m.end())}
+                        break
+    if count is None and evaluation_type:
+        m = re.search(r"\b(single|two|three|four)[\s-]*(?:cover|envelope|packet|bid|stage)", evaluation_type, re.I)
+        count = _COUNT_WORDS[m.group(1).lower()] if m else None
+    numbers = sorted(defs)
+    if len(numbers) >= 2 and numbers == list(range(1, len(numbers) + 1)) and any("financial" in defs[n][0] for n in numbers):
+        kinds = {n: [k for k in ("fee", "prequal", "technical", "financial") if k in defs[n][0]] for n in numbers}
+        used = {k for v in kinds.values() for k in v}
+        # What no cover names goes where it usually does: eligibility papers with the technical bid.
+        host = next((n for n in numbers if "technical" in kinds[n]), next((n for n in numbers if "prequal" in kinds[n]), numbers[0]))
+        for k in ("fee", "prequal", "technical"):
+            if k not in used:
+                kinds[host].append(k)
+        return {"covers": [_cover(n, kinds[n]) for n in numbers], "source": source or defs[numbers[0]][1], "assumed": False}
+    if count in _STANDARD:
+        return {"covers": [_cover(i, k) for i, k in enumerate(_STANDARD[count], 1)], "source": source, "assumed": False}
+    return {"covers": [_cover(i, k) for i, k in enumerate(_STANDARD[2], 1)], "source": None, "assumed": True}
+
+
+def cover_for(covers: list[dict], kind: str, stated: str | None = None) -> int:
+    """The number of the cover a paper of this kind belongs in."""
+    if stated and stated.isdigit() and any(c["no"] == int(stated) for c in covers):
+        return int(stated)
+    for k in ([kind] if kind == "financial" else [kind, "technical", "prequal", "fee"]):
+        for c in covers:
+            if k in c["kinds"]:
+                return c["no"]
+    return covers[-1 if kind == "financial" else 0]["no"]
