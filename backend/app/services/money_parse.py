@@ -30,7 +30,7 @@ _NUM = r"\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _NUM_LOOSE = r"\d{1,3}(?:\s,\s\d{2,3})+|\d[\d,]*\d(?:\.\d+)?|\d+(?:\.\d+)?"
 _AFTER = r"(?!\d|,\d|\.\d)"
 _AMOUNT_RE = re.compile(
-    rf"(?:(?P<cur>{_CUR})\s*[.:=]?\s*(?P<num>{_NUM_LOOSE}){_AFTER}(?:\s*(?P<unit>{_UNIT}|l){_UNIT_END})?"
+    rf"(?:(?P<cur>{_CUR})\s*[.:=,]?\s*(?P<num>{_NUM_LOOSE}){_AFTER}(?:\s*(?P<unit>{_UNIT}|l){_UNIT_END})?"
     rf"|(?<![\w.,/:\-])(?P<num2>{_NUM}){_AFTER}(?:\s*(?P<unit2>{_UNIT}){_UNIT_END}"
     rf"|(?P<post>\s*/-|\s*/=|\s*(?:rupees?(?![a-z])|र[ुू]पये|र[ुू]पए))))",
     re.IGNORECASE,
@@ -42,7 +42,7 @@ _NOT_MONEY_AFTER = re.compile(
     r"sq\.?|cum\b|cu\.|persons?|people|population|bags?|met(?:re|er)s?|cubic|trees?|saplings?|लीटर|घन|वर्ग|जनसंख्या)", re.I)
 _PERCENT_AFTER = re.compile(r"\s*(?:%|per\s*cent|percent|प्रतिशत)", re.I)
 _BARE_RE = re.compile(rf"\s*(?P<num>{_NUM})\s*(?:/-|/=)?\s*")
-_HEADER_SCALE_RE = re.compile(rf"(?:\bin|में|\()\s*(?:rs\.?\s*|₹\s*|inr\s*)?(?:in\s*)?(?P<unit>{_UNIT}){_UNIT_END}|(?P<unit2>लाख|{_CRORE_HI})\s*में", re.I)
+_HEADER_SCALE_RE = re.compile(rf"(?:\b[il]n|में|\()\s*(?:rs\.?\s*|₹\s*|inr\s*)?(?:in\s*)?(?P<unit>{_UNIT}){_UNIT_END}|(?P<unit2>लाख|{_CRORE_HI})\s*में", re.I)
 
 _SMALL = {
     "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
