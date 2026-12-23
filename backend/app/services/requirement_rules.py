@@ -17,6 +17,7 @@ from typing import Any
 
 from app.services import clause_residue as residue
 from app.services import clause_roles as roles
+from app.services import clause_weight
 from app.services import compliance_rules as rules
 from app.services import credentials as creds
 from app.services import relief_fields, relief_sentences, work_nature, work_size
@@ -1763,9 +1764,18 @@ def _combine(rows: list[Evaluation]) -> Evaluation:
 _NO_FIGURE = {"profit", "certificate", "registration", "jv_terms", "mse_relief"}
 
 
-def _leftover(text: str, rows: list[Evaluation], kinds: list[str]) -> list[str]:
+def _used_dates(text: str, kinds: list[str], ctx: Context) -> set[date]:
+    """Dates that say nothing new: the closing date, and the first and last day of the years a money rule worked with."""
+    used = {ctx.tender.bid_date} if ctx.tender.bid_date else set()
+    if {"turnover", "profit"} & set(kinds) and (span := turnover_years(text, ctx.tender.bid_date)):
+        used |= {date(max(span.years), 3, 31), date(min(span.years) - 1, 4, 1)}
+    return used
+
+
+def _leftover(text: str, rows: list[Evaluation], kinds: list[str], used: set[date] = frozenset()) -> list[str]:
     left = residue.leftover(text, kinds, read=[p for r in rows for p in r.read], words=set().union(*(r.words for r in rows)))
     left += [p for r in rows for p in r.unread]
+    left = [p for p in left if clause_weight.carries(p, used)]
     money = [k for k in kinds if k in residue.MONEY_KINDS]
     if money and _NO_FIGURE & set(kinds) and "similar_work" not in kinds:
         figures = {a for a in rules.find_amounts(text) if a >= 1000}
@@ -1783,11 +1793,11 @@ def _attach(row: Evaluation, text: str, kinds: list[str]) -> Evaluation:
     return replace(row, rationale=f"{row.rationale} Attach what the clause asks for: " + "; ".join(f"“{p[:140]}”" for p in wanted[:2]) + ".") if wanted else row
 
 
-def _whole_clause(row: Evaluation, text: str, rows: list[Evaluation], kinds: list[str]) -> Evaluation:
+def _whole_clause(row: Evaluation, text: str, rows: list[Evaluation], kinds: list[str], ctx: Context) -> Evaluation:
     """Met only when the whole clause was understood; failed only when nothing left over could change that."""
     if row.status not in (*RESOLVED, "NON_COMPLIANT"):
         return row
-    left = _leftover(text, rows, kinds)
+    left = _leftover(text, rows, kinds, _used_dates(text, kinds, ctx))
     if row.status == "NON_COMPLIANT":
         # "No relaxation will be given to any bidder" takes nothing away from a failure.
         left = [p for p in left if not any(p in s and relief_sentences.refuses(s) for s in sentences(squash(text)))]
@@ -1863,7 +1873,7 @@ def _either(req: Any, parts: list[tuple[str, str]], ctx: Context) -> Evaluation:
         own = SimpleNamespace(**{**{k: getattr(req, k, None) for k in ("id", "category", "is_mandatory", "clause_ref", "page_number", "citation_status")},
                                  "title": "", "exact_snippet": part, "numeric_value": None, "unit": None})
         row = _evaluate_kind(kind, own, part, ctx, True)
-        rows.append(_whole_clause(row, part, [row], [kind]))
+        rows.append(_whole_clause(row, part, [row], [kind], ctx))
     lab = lambda r: KIND_LABEL.get(r.kind, "Other")  # noqa: E731
     met = next((r for r in rows if r.status == "COMPLIANT"), None)
     need = "; or ".join(f"{lab(r)}: {r.need}" for r in rows if r.need)
@@ -2014,7 +2024,7 @@ def evaluate_with(req: Any, ctx: Context) -> Evaluation:
     second = _secondary_kinds(kind, req, ctx)
     rows += [_evaluate_kind(k, req, t, ctx, False) for k, t in second]
     kinds = [kind, *(k for k, _ in second)]
-    return _whole_clause(_combine(rows), text, rows, kinds + ["emd_relief"] * (kind in ("emd", "tender_fee")))
+    return _whole_clause(_combine(rows), text, rows, kinds + ["emd_relief"] * (kind in ("emd", "tender_fee")), ctx)
 
 
 def evaluate(req: Any, ctx: Context, all_facts: CompanyProfile | None = None) -> Evaluation:
