@@ -24,6 +24,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | The morning saved-search digest runs only for tenants with a completed credit purchase (signup bonus and admin grants do not count) | Each saved search is a billed tender-feed call every day (about Rs 18 a month). Saving and browsing searches stays free. |
 | A question the tender does not answer is free, and so is one that fails | Nobody pays for "not found". |
 | Only facts the user typed or confirmed count, in matching, eligibility and forms. What the AI reads from a paper waits for confirmation | A guessed year or amount in a verdict or a form can lose a bid. |
+| After a paid eligibility check an AI may explain clause words our rules could not place. It is labelled as an AI reading, costs nothing extra and never changes a status, the verdict or credits (`services/clause_reader.py`) | Rules cannot cover all wording, but a guess must not decide a bid. |
 | A corrigendum changes nothing until the user accepts it. Accepting re-runs a paid eligibility check for free | The user must see what changed. |
 | A tender's closing time is Indian time (`app/core/deadlines.py`). A date without a time is open until the end of that day | Every other timestamp is UTC; mixing them moved deadlines by 5½ hours. |
 | Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |

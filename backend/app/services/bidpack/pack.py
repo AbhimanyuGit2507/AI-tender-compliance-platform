@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -35,7 +36,9 @@ CHECK_NEED = "check_need"  # the tender may not ask for it: the user says so, or
 NOT_IN_FILE = (AFTER_AWARD, LEFT_OUT, CHECK_NEED)
 SKIP_CATEGORIES = {"boq", "prebid", "company"}
 ANSWERS_FACT = "bid_pack_answers"
-READER = "7"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
+# The code that reads the tender for a bid file. When it changes, older bid files ask for a (free) update by themselves.
+_READING = ("annexures.py", "asking.py", "covers.py", "emd_payment.py", "exemption.py", "forms.py", "leftovers.py", "lists.py", "pack.py", "rules.py", "validity.py", "works.py")
+READER = hashlib.sha256(b"".join((Path(__file__).parent / name).read_bytes() for name in _READING)).hexdigest()[:12]
 _MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.(?:value|share_value)|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
 _REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
 

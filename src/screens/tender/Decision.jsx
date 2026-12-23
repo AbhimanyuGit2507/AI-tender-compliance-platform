@@ -4,6 +4,7 @@ import { AlertTriangle, BadgeCheck, Check, CircleHelp, X } from 'lucide-react';
 import { Badge, Button, Notice, Term, VerdictStamp, useToast } from '../../ui';
 import { useAnswerCondition, useWhatIf } from '../../data/verdict';
 import { formatDate, formatINRShort, parseINR, pluralize } from '../../lib/format';
+import { quickTogether } from '../../lib/verdict';
 import { amountError } from '../company/shared';
 import { MoneyField } from '../company/MoneyField';
 import { CitationChip } from './CitationChip';
@@ -110,6 +111,24 @@ export function ClauseText({ snippet, unread = [] }) {
   );
 }
 
+const ROLE = {
+  proof: 'These words look like they are about the proof to attach.',
+  same_condition: 'These words look like part of the same condition.',
+  extra_condition: 'These words look like a further condition.',
+  relief: 'These words look like they make the condition easier for some bidders.',
+};
+
+/** What the AI made of the marked words. It explains; the answer stays with the user. */
+export function ClauseReading({ reading }) {
+  if (!reading?.check) return null;
+  return (
+    <div className="vd-reading small stack-sm" role="note">
+      <p className="xsmall muted vd-reading-label"><CircleHelp aria-hidden="true" />AI reading. It can be wrong, so read the clause before you answer.</p>
+      <p>{ROLE[reading.role] && <>{ROLE[reading.role]} </>}{reading.check}</p>
+    </div>
+  );
+}
+
 /** Each condition still in the way, worst first, with what settles it. */
 export function PathToEligible({ tenderId, path, routes, sectionFor }) {
   const byKey = Object.fromEntries(routes.map((r) => [r.key, r]));
@@ -122,7 +141,7 @@ export function PathToEligible({ tenderId, path, routes, sectionFor }) {
         </div>
       </div>
       <ol className="vd-path ledger">
-        {path.map((p) => {
+        {quickTogether(path).map((p) => {
           const [tone, label] = STATUS[p.status] || ['warn', 'You need to check'];
           const [to, cta] = sectionFor(p.kind);
           const c = p.citation || {};
@@ -140,6 +159,7 @@ export function PathToEligible({ tenderId, path, routes, sectionFor }) {
                 </div>
               </dl>
               {p.confirmable && <ClauseText snippet={c.snippet} unread={p.unread} />}
+              {p.confirmable && <ClauseReading reading={p.reading} />}
               {p.how_to_fix && <p className="small">{p.how_to_fix}</p>}
               {p.routes.map((k) => byKey[k] && (
                 <p key={k} className="small vd-route">

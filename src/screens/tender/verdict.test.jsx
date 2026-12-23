@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ToastProvider } from '../../ui';
 import api from '../../services/api';
 import { ChangesTab } from './ChangesTab';
-import { ClauseText, WhatIf } from './Decision';
+import { ClauseText, PathToEligible, WhatIf } from './Decision';
 import { ConfirmList } from '../company/ConfirmList';
 
 const show = (ui) => render(
@@ -73,5 +73,28 @@ describe('the clause to check', () => {
     const { container } = show(<ClauseText snippet="The bidder shall own a plant." unread={['a second amount in the clause']} />);
     expect(container.querySelector('mark')).toBeNull();
     expect(screen.getByText('The bidder shall own a plant.')).toBeInTheDocument();
+  });
+});
+
+describe('the AI reading of a clause', () => {
+  const row = (id, extra) => ({
+    requirement_id: id, title: id, status: 'NEEDS_REVIEW', kind: 'turnover', need: '₹3 Cr', have: '₹3.6 Cr', confirmable: true, routes: [],
+    citation: { page: 4, snippet: 'Turnover of Rs. 3 Crore from road works.' }, unread: ['from road works'], reading: null, ...extra,
+  });
+  const path = [
+    row('Plain'), row('Extra', { reading: { role: 'extra_condition', check: 'Check that the turnover is from road works.', proof: 'from road works', quick: false } }),
+    row('Quick', { reading: { role: 'proof', check: 'Look for the certificate.', proof: 'x', quick: true } }), row('Short', { status: 'NON_COMPLIANT', confirmable: false }),
+  ];
+  const list = () => show(<PathToEligible tenderId="t1" path={path} routes={[]} sectionFor={() => ['/x', 'Update']} />);
+
+  it('says it is an AI reading and leaves the answer to the user', () => {
+    list();
+    expect(screen.getAllByText(/AI reading\. It can be wrong/)).toHaveLength(2);
+    expect(screen.getByText(/further condition.*Check that the turnover is from road works\./)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'We meet this' })).toHaveLength(3);
+  });
+  it('keeps failures first and puts the quick ones together', () => {
+    const { container } = list();
+    expect([...container.querySelectorAll('.vd-path .row-between > .strong')].map((x) => x.textContent)).toEqual(['Short', 'Quick', 'Plain', 'Extra']);
   });
 });
