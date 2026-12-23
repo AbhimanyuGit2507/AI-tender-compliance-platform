@@ -24,7 +24,7 @@ from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
 from app.services.clause_split import clause_at, norm_ref, refs_in
 from app.services.dates_parse import find_dates
 from app.services.llm_router import LLMResponse, LLMTier, LLMUnavailableError, get_llm_router
-from app.services.money_parse import find_money, fold_digits
+from app.services.money_parse import find_money, fold_digits, header_scale
 from app.services.rag_hybrid import HybridRAGService, RetrievedChunk
 from app.services.search_text import STOPWORDS, tokens
 
@@ -297,15 +297,20 @@ def _figures(value: str) -> tuple[list[int], set[str], set]:
             {d.value.date() for d in find_dates(t)})
 
 
+def _bare_numbers(value: str) -> set[float]:
+    return {float(n.replace(",", "")) for n in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", fold_digits(value)) if n.strip(",")}
+
+
 class _Grounds:
     """Every figure the model was shown. One it was not shown was made up (or worked out, which it must not do)."""
 
     def __init__(self, texts: list[str]):
         whole = "\n".join(texts)
         self.money, self.percents, self.dates = _figures(whole)
-        self.numbers = {float(n.replace(",", "")) for n in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", fold_digits(whole)) if n.strip(",")}
-        lakhs = {n * 100_000 for n in self.numbers} | {n * 10_000_000 for n in self.numbers}
-        self.known = self.numbers | set(map(float, self.money)) | lakhs
+        self.numbers = _bare_numbers(whole)
+        # A bare number counts as lakhs or crores only in a source whose table says so ("Rs. in Lakh").
+        scaled = {n * scale for t in texts if (scale := header_scale(fold_digits(t))) > 1 for n in _bare_numbers(t)}
+        self.known = self.numbers | set(map(float, self.money)) | scaled
 
     def hold(self, sentence: str) -> bool:
         money, percents, dates = _figures(sentence)

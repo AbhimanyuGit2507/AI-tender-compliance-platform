@@ -446,3 +446,12 @@ async def test_router_moves_on_before_the_first_word_only(providers):
     with pytest.raises(LLMUnavailableError):
         await _collect(router)
     assert [c[0] for c in calls][2:] == ["first"]
+
+
+def test_a_bare_number_in_the_tender_does_not_vouch_for_lakhs():
+    """"5 copies" must not let "₹5 lakh" through; a table headed "Rs. in Lakh" does give its figures that scale."""
+    plain = [ask.Source("The bidder shall submit 5 copies. The security deposit is as per clause 5 of the contract.", 3)]
+    got = ask.finish("The security deposit is Rs. 5 lakh [1].", plain, [], "security deposit?")
+    assert not got.answered and "5 lakh" not in got.text
+    table = [ask.Source("Security deposit (Rs. in Lakh)\nSecurity deposit for this work | 5", 3)]
+    assert ask.finish("The security deposit for this work is Rs. 5 lakh [1].", table, [], "security deposit?").answered
