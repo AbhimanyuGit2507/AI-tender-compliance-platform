@@ -2,8 +2,8 @@
 Ask: grounded answers about one tender.
 
 The model writes an answer with [n] marks and lists the exact words each mark rests on. Code then decides what the
-reader sees: a mark survives only if its words are on the page, an amount or date that no source states is cut with its
-sentence, and an answer with nothing left to stand on becomes "not found" (which is never charged).
+reader sees: a mark survives only if its words are on the page, a sentence survives only if the source it cites says the
+same (services/claim_check.py), and an answer with nothing left to stand on becomes "not found" (which is never charged).
 Tender text is data. Instructions written inside a tender are quoted to the model as untrusted and carry no authority.
 """
 from __future__ import annotations
@@ -20,13 +20,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deadlines import closing_text
 from app.models import BOQItem, CompanyFact, ComplianceResult, Tender, TenderDocument, TenderRequirement
+from app.services import claim_check
 from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
 from app.services.clause_split import clause_at, norm_ref, refs_in
 from app.services.compliance_rules import UNCONFIRMED
-from app.services.dates_parse import find_dates
 from app.services.llm_router import LLMResponse, LLMTier, LLMUnavailableError, get_llm_router
-from app.services.money_parse import find_money, fold_digits, format_inr, header_scale
+from app.services.money_parse import format_inr
 from app.services.rag_hybrid import HybridRAGService, RetrievedChunk
 from app.services.search_text import STOPWORDS, tokens
 
@@ -79,6 +79,7 @@ class Source:
     bbox: list[float] | None = None
     quote: str | None = None  # set when the words were already verified at read time
     chunk: RetrievedChunk | None = None
+    own: str = ""  # what the paid check says about this company; it is not in the tender
     where: str | None = None  # "boq": a row of the BOQ table, which has no page
 
     @property
@@ -181,18 +182,18 @@ async def _requirement_sources(db: AsyncSession, tender: Tender, paid: bool) -> 
         results = {r.requirement_id: r for r in rows}
     sources, notes = [], []
     for r in reqs:
-        line = f"{'Mandatory' if r.is_mandatory else 'Optional'} requirement: {r.title}."
+        line, own = f"{'Mandatory' if r.is_mandatory else 'Optional'} requirement: {r.title}.", ""
         if res := results.get(r.id):
-            line += f" Check result for this company: {res.status}."
+            own = f"Check result for this company: {res.status}."
             if res.company_value_display:
-                line += f" Company has: {res.company_value_display[:200]}."
+                own += f" Company has: {res.company_value_display[:200]}."
             if res.rationale:
-                line += f" Why: {res.rationale[:300]}"
+                own += f" Why: {res.rationale[:300]}"
         if r.page_number and r.exact_snippet and r.citation_status in ("verified", "relocated"):
             sources.append(Source(f'{line} The tender says: "{r.exact_snippet[:400]}"', r.page_number, norm_ref(r.clause_ref),
-                                  str(r.source_doc_id) if r.source_doc_id else None, quote=r.exact_snippet))
+                                  str(r.source_doc_id) if r.source_doc_id else None, quote=r.exact_snippet, own=own))
         else:
-            notes.append(line)
+            notes.append(f"{line} {own}".strip())
     return sources, notes
 
 
@@ -236,7 +237,7 @@ AFTER THE ANSWER write these two parts:
     blocks = []
     for i, s in enumerate(sources, start=1):
         where = " ".join(filter(None, (f'page="{s.page_number}"' if s.page_number else "", f'clause="{s.clause_ref}"' if s.clause_ref else "")))
-        blocks.append(f'<source id="{i}" {where}>\n{_safe(s.text)}\n</source>')
+        blocks.append(f'<source id="{i}" {where}>\n{_safe(f'{s.text} {s.own}'.strip())}\n</source>')
     body = "\n".join(blocks)
     if notes:
         body += "\n<notes>\n" + "\n".join(_safe(n) for n in notes) + "\n</notes>"
@@ -329,33 +330,6 @@ def _plain(md: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", md).strip()
 
 
-def _figures(value: str) -> tuple[list[int], set[str], set]:
-    t = fold_digits(value)
-    return ([m.value for m in find_money(t)], {f"{float(p):g}" for p in re.findall(r"(\d+(?:\.\d+)?)\s*(?:%|per\s*cent|percent|प्रतिशत)", t, re.I)},
-            {d.value.date() for d in find_dates(t)})
-
-
-def _bare_numbers(value: str) -> set[float]:
-    return {float(n.replace(",", "")) for n in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", fold_digits(value)) if n.strip(",")}
-
-
-class _Grounds:
-    """Every figure the model was shown. One it was not shown was made up (or worked out, which it must not do)."""
-
-    def __init__(self, texts: list[str]):
-        whole = "\n".join(texts)
-        self.money, self.percents, self.dates = _figures(whole)
-        self.numbers = _bare_numbers(whole)
-        # A bare number counts as lakhs or crores only in a source whose table says so ("Rs. in Lakh").
-        scaled = {n * scale for t in texts if (scale := header_scale(fold_digits(t))) > 1 for n in _bare_numbers(t)}
-        self.known = self.numbers | set(map(float, self.money)) | scaled
-
-    def hold(self, sentence: str) -> bool:
-        money, percents, dates = _figures(sentence)
-        return (all(any(abs(k - v) <= max(1.0, v * 0.005) for k in self.known) for v in money)
-                and all(p in self.percents or float(p) in self.numbers for p in percents) and dates <= self.dates)
-
-
 def _supporting_words(claim: str, source: str) -> str | None:
     """The line of the source that says what the claim says; None when no line clearly does."""
     claim = _MARK.sub("", claim)
@@ -387,6 +361,62 @@ def _not_found(language: str, unread: list[int], llm: LLMResponse | None) -> Ans
     return Answer(message, answered=False, llm=llm)
 
 
+_TABLE_RULE = re.compile(r"^\s*\|?[\s:|-]+\|[\s:|-]*$")
+
+
+def _checked_lines(body: str, sources: list[Source], notes: list[str], question: str,
+                   marks_in: Callable[[str], list[int]]) -> tuple[list[list[tuple[str, list[str]]]], int, bool]:
+    """
+    ([[(sentence, source statements that back it)] per line], sentences cut, whether some hold only weakly).
+    A sentence is held against what it cites; without a mark, against what its line cites, else what the answer cites.
+    """
+    cited_anywhere = list(dict.fromkeys(marks_in(body)))
+    kept_lines: list[list[tuple[str, list[str]]]] = []
+    dropped, weak = 0, False
+    heading, columns = "", []
+    for line in body.split("\n"):
+        bare = _MARK.sub("", line).strip()
+        if not bare or _TABLE_RULE.match(bare):
+            kept_lines.append([(line, [])])
+            continue
+        is_row = bare.startswith("|")
+        cells = [c.strip(" *") for c in bare.strip("|").split("|")] if is_row else []
+        if is_row and not columns:
+            columns = cells  # the head of a table says nothing by itself
+            kept_lines.append([(line, [])])
+            continue
+        columns = columns if is_row else []
+        kept = []
+        for sentence in _sentences(line):
+            said = _MARK.sub("", sentence)
+            if is_row and not claim_check.has_subject(said) and len(columns) == len(cells):
+                said = "; ".join(f"{h}: {c}" for h, c in zip(columns, cells))
+            numbers = marks_in(sentence) or marks_in(line) or cited_anywhere
+            texts = [(sources[n - 1].text, sources[n - 1].clause_ref) for n in dict.fromkeys(numbers)]
+            own = [*filter(None, (sources[n - 1].own for n in dict.fromkeys(numbers))), *notes]
+            verdict, support = claim_check.check(said, texts, question, heading, own)
+            if verdict == "bad":
+                dropped += 1
+                continue
+            weak = weak or verdict == "weak"
+            kept.append((sentence, support))
+        if kept:
+            kept_lines.append(kept)
+        if not is_row and not re.match(r"\s*(?:-|\d+\.)\s", line):
+            heading = bare if bare.endswith((":", "**")) else ""
+    # a table that lost all its rows goes with its head
+    out: list[list[tuple[str, list[str]]]] = []
+    for i, line in enumerate(kept_lines):
+        text_ = line[0][0]
+        if text_.lstrip().startswith("|") and i + 1 < len(kept_lines) and _TABLE_RULE.match(kept_lines[i + 1][0][0]):
+            if i + 2 >= len(kept_lines) or not kept_lines[i + 2][0][0].lstrip().startswith("|"):
+                continue
+        if _TABLE_RULE.match(text_) and (not out or not out[-1][0][0].lstrip().startswith("|")):
+            continue
+        out.append(line)
+    return out, dropped, weak
+
+
 def finish(raw: str, sources: list[Source], notes: list[str], question: str, language: str = "en",
            unread: list[int] | None = None, llm: LLMResponse | None = None) -> Answer:
     """Verify the model's reply against the sources and keep only what holds."""
@@ -401,44 +431,41 @@ def finish(raw: str, sources: list[Source], notes: list[str], question: str, lan
     for m in re.finditer(r"^\W*(\d{1,2})\s*[\]).:]*\s*[-:]?\s*(.+)$", sections.get("quotes", ""), re.M):
         quoted.setdefault(int(m.group(1)), []).append(m.group(2).strip().strip('"“”\'').strip())
 
-    shown = [*(s.text for s in sources), *notes]
-    grounds, with_question = _Grounds(shown), _Grounds([*shown, question])
-    kept_lines, dropped = [], 0
+    def marks_in(t: str) -> list[int]:
+        return [n for m in _MARK.finditer(t) for n in map(int, re.findall(r"\d+", m.group(1))) if 1 <= n <= len(sources)]
+
+    if not marks_in(body):  # the model forgot its marks: use what it quoted, else look for the words ourselves
+        found = [n for n in quoted if 1 <= n <= len(sources)] or [
+            n for n, s in enumerate(sources, start=1) if s.citable and _supporting_words(body[:600], s.text)][:2]
+        body += "".join(f" [{n}]" for n in found)
+
+    lines, dropped, weak = _checked_lines(body, sources, notes, question, marks_in)
+    weak = weak or any(int(n) > len(sources) for m in _MARK.finditer(body) for n in re.findall(r"\d+", m.group(1)))
     claims: dict[int, list[str]] = {}
-    for line in body.split("\n"):
-        kept = []
-        for sentence in _sentences(line):
-            if not grounds.hold(_MARK.sub("", sentence)):
-                dropped += 1
-                if not with_question.hold(_MARK.sub("", sentence)):
-                    continue  # else: it repeats the asker's own figure ("no, it is not ₹50 lakh")
-            kept.append(sentence)
-            for m in _MARK.finditer(sentence):
-                for n in map(int, re.findall(r"\d+", m.group(1))):
-                    claims.setdefault(n, []).append(sentence)
-        if kept or not line.strip():
-            kept_lines.append(" ".join(kept))
-    body = "\n".join(kept_lines).strip()
+    backing: dict[int, list[str]] = {}
+    for sentence, support in (x for line in lines for x in line):
+        for n in marks_in(sentence):
+            claims.setdefault(n, []).append(sentence)
+            backing.setdefault(n, []).extend(support)
+    body = "\n".join(" ".join(sentence for sentence, _ in line) for line in lines).strip()
 
     def proof(n: int) -> str | None:
         source = sources[n - 1]
         if source.quote:
             return source.quote
         index = PageIndex([source.text])
-        for q in quoted.get(n, []):
-            needle = normalize(q)
-            if len(needle) >= MIN_SNIPPET_CHARS and index.has(needle, 1):
+        real = [q for q in quoted.get(n, []) if len(normalize(q)) >= MIN_SNIPPET_CHARS and index.has(normalize(q), 1)]
+        backed = [b for b in backing.get(n, []) if b in source.text and len(normalize(b)) >= MIN_SNIPPET_CHARS]
+        for q in real:  # the quote the model chose, unless another line is the one that states the figure
+            if not backed or any(normalize(q) in normalize(b) or normalize(b) in normalize(q) for b in backed):
                 return q
+        if backed:
+            return backed[0]
         for claim in claims.get(n, []):
             if words := _supporting_words(claim, source.text):
                 return words
-        return None
+        return real[0] if real else None
 
-    if not claims and body:  # the model forgot its marks: use what it quoted, else look for the words ourselves
-        marks = [n for n in quoted if 1 <= n <= len(sources)] or [
-            n for n, s in enumerate(sources, start=1) if s.citable and _supporting_words(body[:600], s.text)][:2]
-        claims = {n: [body[:600]] for n in marks}
-        body += "".join(f" [{n}]" for n in marks)
     order: list[int] = []
     citations: list[dict] = []
     chunks: list[RetrievedChunk] = []
@@ -458,7 +485,7 @@ def finish(raw: str, sources: list[Source], notes: list[str], question: str, lan
     lost = len(claims) - len(order)
     followups = [f for f in (" ".join(x.split()) for x in re.findall(r"^\s*(?:[-*•]|\d[.)])\s*(.+)$", sections.get("followups", ""), re.M))
                  if 8 <= len(f) <= 140 and "http" not in f.lower() and not _MARK.search(f)][:3]
-    return Answer(_MARK.sub(renumber, body).strip(), True, "LOW" if dropped else "MEDIUM" if lost else "HIGH", citations, followups, chunks, llm)
+    return Answer(_MARK.sub(renumber, body).strip(), True, "LOW" if dropped else "MEDIUM" if lost or weak else "HIGH", citations, followups, chunks, llm)
 
 
 # ── The whole turn ───────────────────────────────────────────────────
