@@ -9,11 +9,10 @@ GET  /api/tenders/{id}/status — Poll ingestion status via SSE
 """
 from __future__ import annotations
 
-import asyncio
 import re
 import uuid
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
@@ -25,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deadlines import closing_iso
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user, get_registered_user
-from app.models import ComplianceResult, GeneratedDocument, KnowledgeChunk, ParsedArtifact, Tender, TenderDocument, TenderRequirement
+from app.models import BidPackFile, ComplianceResult, GeneratedDocument, KnowledgeChunk, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
 from app.services.emd_recovery import OVER_FOR_US, tender_over
@@ -650,6 +649,8 @@ async def process_tender(
         select(TenderDocument).where(TenderDocument.tender_id == tender_id)
     )
     docs = docs_res.scalars().all()
+    if not docs:
+        raise HTTPException(status_code=422, detail={"code": "no_documents", "message": "This tender has no files to read. Upload the notice first."})
     triggered = []
 
     # Re-analysis is a "read": free if this tender's read is still paid, charged again if it was refunded.
@@ -682,7 +683,7 @@ async def process_tender(
 
 async def _delete_with_files(db: AsyncSession, tender: Tender) -> None:
     """Delete a tender, its rows, then its files. Commits first: a file is removed only once nothing points to it."""
-    keys = [k for column in (TenderDocument.storage_key, GeneratedDocument.docx_storage_key)
+    keys = [k for column in (TenderDocument.storage_key, GeneratedDocument.docx_storage_key, BidPackFile.storage_key)
             for k in (await db.execute(select(column).where(column.class_.tender_id == tender.id))).scalars() if k]
     for model in (KnowledgeChunk, ComplianceResult, GeneratedDocument, TenderRequirement, TenderDocument):
         await db.execute(delete(model).where(model.tender_id == tender.id))  # children first: foreign keys
@@ -720,75 +721,6 @@ async def delete_tender(
 
     await _delete_with_files(db, tender)
     return {"ok": True, "message": "Tender deleted successfully"}
-
-
-@router.post("/{tender_id}/transfer-to-vault")
-async def transfer_tender_to_vault(
-    tender_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
-    """
-    Transfers a non-tender document (Aadhaar, PAN, GST, statutory KYC) from the
-    tender pipeline to the Company Vault under Director/Signatory KYC or Statutory evidence.
-    """
-    from datetime import datetime
-    from app.models import CompanyFact
-
-    t_res = await db.execute(
-        select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
-    )
-    tender = t_res.scalar_one_or_none()
-    if not tender:
-        raise HTTPException(status_code=404, detail="Tender not found")
-
-    summary = tender.summary_jsonb or {}
-    doc_type = summary.get("doc_type", "identity_other")
-    subject_name = summary.get("identified_subject") or "Authorized Signatory"
-    human_type = summary.get("human_readable_type") or "Statutory Identity Document"
-
-    # Add to CompanyFact
-    fact_key = "signatory_kyc" if "identity" in doc_type else "statutory_cert"
-    fact = CompanyFact(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        fact_category="statutory",
-        fact_key=fact_key,
-        raw_value=subject_name,
-        json_payload={
-            "document_type": human_type,
-            "issuing_entity": summary.get("issuing_entity", "Government Authority"),
-            "subject_name": subject_name,
-            "filename": summary.get("filename", tender.title),
-            "transferred_at": datetime.utcnow().isoformat(),
-        },
-        verification_status="verified",
-        confidence=1.0,
-    )
-    db.add(fact)
-
-    # If signatory name is identified, also update signatory_name fact
-    if subject_name and subject_name != "Authorized Signatory":
-        sig_fact = CompanyFact(
-            id=uuid.uuid4(),
-            tenant_id=user.tenant_id,
-            fact_category="statutory",
-            fact_key="signatory_name",
-            raw_value=subject_name,
-            verification_status="verified",
-            confidence=1.0,
-        )
-        db.add(sig_fact)
-
-    # Remove the tender from the active tender pipeline
-    await _delete_with_files(db, tender)
-
-    return {
-        "ok": True,
-        "message": f"Successfully transferred {human_type} to Company Vault.",
-        "fact_key": fact_key,
-        "subject_name": subject_name,
-    }
 
 
 @router.post("/{tender_id}/summary/translate")

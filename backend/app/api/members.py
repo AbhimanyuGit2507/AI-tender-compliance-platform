@@ -178,15 +178,25 @@ async def change_role(user_id: uuid.UUID, body: RoleChange, db: AsyncSession = D
         db.add(TenantMembership(user_id=user_id, tenant_id=user.tenant_id, role=body.role))
     else:
         row.role = body.role
+    if body.role != "admin":
+        await _revoke_invites_of(db, user_id, user.tenant_id)
     await log_audit_event(action="team.role_changed", tenant_id=user.tenant_id, user_id=user.user_id, resource_type="user",
                           resource_id=str(user_id), details={"from": old, "to": body.role}, db=db)
     await db.commit()
     return {"user_id": str(user_id), "role": body.role}
 
 
+async def _revoke_invites_of(db: AsyncSession, user_id, tenant_id) -> None:
+    """Someone who may no longer invite leaves no open invite behind (it could be to their own second address)."""
+    await db.execute(update(TenantInvite).where(
+        TenantInvite.tenant_id == tenant_id, TenantInvite.invited_by == user_id,
+        TenantInvite.accepted_at.is_(None), TenantInvite.revoked_at.is_(None)).values(revoked_at=datetime.utcnow()))
+
+
 async def _end_membership(db: AsyncSession, user_id, tenant_id, action: str, by) -> None:
     await db.execute(update(Tender).where(Tender.tenant_id == tenant_id, Tender.assigned_to_user_id == user_id)
                      .values(assigned_to_user_id=None))
+    await _revoke_invites_of(db, user_id, tenant_id)
     await memberships.leave_company(db, user_id, tenant_id)
     await log_audit_event(action=action, tenant_id=tenant_id, user_id=by, resource_type="user",
                           resource_id=str(user_id), details={}, db=db)

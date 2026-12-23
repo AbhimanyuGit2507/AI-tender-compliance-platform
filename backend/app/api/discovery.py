@@ -683,6 +683,11 @@ async def download_tender_documents(irn: str = IRN, partial: bool = False, db: A
                         background=BackgroundTask(os.unlink, path))
 
 
+def _already_imported(tender: Tender) -> dict[str, Any]:
+    return {"tender_id": str(tender.id), "title": tender.title, "status": tender.status,
+            "message": "Tender already in your workspace.", "redirect_url": f"/tenders/{tender.id}/overview"}
+
+
 @router.post("/{irn}/import", status_code=202)
 async def import_discovery_tender(
     irn: str = IRN,
@@ -695,13 +700,14 @@ async def import_discovery_tender(
     """
     _require_feed()
 
-    existing = await _workspace_tender(db, user.tenant_id, irn)
-    if existing:
-        return {"tender_id": str(existing.id), "title": existing.title, "status": existing.status,
-                "message": "Tender already in your workspace.", "redirect_url": f"/tenders/{existing.id}/overview"}
+    if existing := await _workspace_tender(db, user.tenant_id, irn):
+        return _already_imported(existing)
 
     await credits_svc.require_import_allowance(db, user.tenant_id, irn)
     _, t = await _listed_tender(db, user, irn)
+    await credits_svc.lock_tenant(db, user.tenant_id)  # a double click waits here and finds the first one's tender
+    if existing := await _workspace_tender(db, user.tenant_id, irn):
+        return _already_imported(existing)
 
     dates = t.get("dates") or {}
     buyer_chain = (t.get("buyer") or {}).get("chain") or []

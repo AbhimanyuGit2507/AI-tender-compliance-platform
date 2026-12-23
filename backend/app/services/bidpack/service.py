@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import uuid
 from datetime import datetime
 from typing import Any
@@ -11,6 +10,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.office_files import open_xlsx
 from app.models import (BidPack, BidPackFile, BOQItem, CompanyDocument, CompanyFact, CorrigendumChange, Instrument, ParsedArtifact, Tenant, Tender, TenderDocument,
                         TenderRequirement)
 from app.services import credits
@@ -293,11 +293,15 @@ def read_upload(filename: str, content: bytes) -> tuple[int | None, str]:
         except Exception:
             return 0, ""
     if name.endswith((".xlsx", ".xlsm")):
-        import openpyxl
-
         try:
-            wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-            lines = [" ".join(str(c) for c in r if c is not None) for ws in wb.worksheets[:10] for r in ws.iter_rows(max_row=2000, max_col=40, values_only=True)]
+            wb = open_xlsx(content, read_only=True, data_only=True)
+            lines, size = [], 0
+            for r in (r for ws in wb.worksheets[:10] for r in ws.iter_rows(max_row=2000, max_col=40, values_only=True)):
+                line = " ".join(str(c)[:2000] for c in r if c is not None)  # one long shared text can sit in every cell
+                lines.append(line)
+                size += len(line)
+                if size > 200_000:
+                    break
             return None, "\n".join(x for x in lines if x)[:200_000]
         except Exception:
             return None, ""

@@ -44,6 +44,7 @@ from app.services.document_classifier import classify_document
 from app.services.embeddings import get_embedding_service
 from app.services.docx_text import read_docx
 from app.services.lexical_sieve import score_page, sieve_pages
+from app.services.office_files import OfficeFileTooLarge
 from app.services.nit_facts import Fact, amount_on_pages, date_on_pages, find_facts
 from app.services.search_text import tsvector
 from app.services.extraction.schemas import ExtractionSchemaError, parse_header, parse_requirements
@@ -773,8 +774,12 @@ class IngestionEngine:
     # ── DOCX extraction ───────────────────────────────────────────────
 
     def _extract_docx(self, content: bytes) -> list[PageIR]:
+        try:
+            pages = read_docx(content)
+        except OfficeFileTooLarge as exc:
+            raise IngestionUserError(str(exc)) from exc
         return [PageIR(page_number=i, text=clean_text(text), char_count=len(text), tables=tables, extraction_method="docx")
-                for i, (text, tables) in enumerate(read_docx(content), start=1)]
+                for i, (text, tables) in enumerate(pages, start=1)]
 
     @staticmethod
     def _zip_kind(content: bytes) -> str | None:
@@ -799,7 +804,10 @@ class IngestionEngine:
         doc_id: uuid.UUID,
         legacy_xls: bool = False,
     ) -> int:
-        sheets = await asyncio.to_thread(read_workbook, content, legacy_xls)
+        try:
+            sheets = await asyncio.to_thread(read_workbook, content, legacy_xls)
+        except OfficeFileTooLarge as exc:
+            raise IngestionUserError(str(exc)) from exc
         return await self._store_boq(parse_workbook(sheets), tenant_id, tender_id, doc_id)
 
     async def _store_boq(self, boq, tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid.UUID) -> int:
@@ -1473,17 +1481,22 @@ async def fail_tender_and_refund(tenant_id: uuid.UUID, tender_id: uuid.UUID, mes
 
 async def fail_document(tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid.UUID, message: str,
                         reason: str) -> None:
-    """Mark one document errored; if it is the tender's primary document, fail the tender and refund "read"."""
+    """
+    Mark one document errored. The tender fails and its read is refunded only when no other notice was read or still
+    waits: a broken file beside a good one neither makes the read free nor hides it.
+    """
     from app.core.database import db_session
 
     async with db_session() as db:
-        await db.execute(
-            update(TenderDocument)
-            .where(TenderDocument.id == doc_id)
-            .values(processing_status="error", processing_error=message[:500])
-        )
-        primary = await _is_primary_doc(db, tender_id, doc_id)
-    if primary:
+        # Two files failing at once must not each count on the other.
+        await db.execute(select(Tender.id).where(Tender.id == tender_id).with_for_update(key_share=True))
+        category = (await db.execute(
+            update(TenderDocument).where(TenderDocument.id == doc_id)
+            .values(processing_status="error", processing_error=message[:500]).returning(TenderDocument.doc_category)
+        )).scalar_one_or_none()
+        stands_alone = category in PRIMARY_DOC_CATEGORIES or await _is_primary_doc(db, tender_id, doc_id)
+        failed = stands_alone and not await IngestionEngine(db)._other_primary_doc(tender_id, doc_id)
+    if failed:
         await fail_tender_and_refund(tenant_id, tender_id, message, reason)
 
 

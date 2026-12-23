@@ -577,12 +577,6 @@ class ApiService {
     return res;
   }
 
-  async transferTenderToVault(tenderId) {
-    return await this.request(`/api/tenders/${tenderId}/transfer-to-vault`, {
-      method: 'POST',
-    });
-  }
-
   async deleteTender(tenderId) {
     return await this.request(`/api/tenders/${tenderId}`, {
       method: 'DELETE',

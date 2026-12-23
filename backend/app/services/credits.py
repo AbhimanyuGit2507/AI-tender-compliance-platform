@@ -47,7 +47,7 @@ from app.models import (
     TenantEntitlement,
 )
 from app.services.credit_lots import Lot, replay
-from app.services.memberships import role_in, works_in
+from app.services.memberships import allowance_scope, role_in, works_in
 
 logger = structlog.get_logger(__name__)
 
@@ -101,12 +101,6 @@ def _debit_key(tenant_id, tender_id, stage: str) -> str:
 
 def _daily_key(scope_id) -> str:
     return f"daily-free:{scope_id}:{datetime.now(IST).strftime('%Y-%m-%d')}"
-
-
-async def allowance_scope(db: AsyncSession, tenant_id) -> uuid.UUID:
-    """The company whose free allowances (daily read, trial imports) this company uses: usually itself."""
-    return (await db.execute(select(func.coalesce(Tenant.allowance_tenant_id, Tenant.id))
-                             .where(Tenant.id == tenant_id))).scalar_one_or_none() or tenant_id
 
 
 def _allowance_family(scope_id):
@@ -567,6 +561,7 @@ async def settle_purchase(db: AsyncSession, order: PaymentOrder, payment_id: str
     await lock_tenant(db, order.tenant_id)
     if order.status == "paid" or await _ledger_by_key(db, key) is not None:
         return None
+    await _lock_payment(db, payment_id)
     now = datetime.utcnow()
     expires_at = now + timedelta(days=int(order.validity_days))
     credits = int(order.credits_to_grant)
@@ -600,11 +595,17 @@ async def entitled_until(db: AsyncSession, tenant_id, kind: str) -> datetime | N
 
 # ── Refunds and disputes of a payment ──
 
+async def _lock_payment(db: AsyncSession, payment_id: str) -> None:
+    """Crediting a payment and reversing it wait for each other, so a refund that arrives in between is not missed."""
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"payment:{payment_id}", 0))))
+
+
 async def reverse_payment(db: AsyncSession, ref: str, kind: str, payment_id: str, amount_paise: int) -> PaymentReversal:
     """
     Take back the credits of refunded or disputed money, in proportion, once per gateway id (`ref`). The balance
-    stops at zero; the rest is recorded as owed. Does NOT commit.
+    stops at zero; the rest is recorded as owed. Credits moved to another company are followed. Does NOT commit.
     """
+    await _lock_payment(db, payment_id)
     await db.execute(pg_insert(PaymentReversal).values(
         id=uuid.uuid4(), provider_ref=ref, kind=kind, payment_id=payment_id, amount_paise=int(amount_paise),
         status="pending").on_conflict_do_nothing(index_elements=["provider_ref"]))
@@ -622,60 +623,116 @@ async def _locked_reversal(db: AsyncSession, ref: str) -> PaymentReversal:
                              .execution_options(populate_existing=True))).scalar_one()
 
 
+async def _bought_lots(db: AsyncSession, payment_id: str) -> list[CreditLedgerEntry]:
+    """The credits of one payment wherever they are now: the purchase, then every company they were moved to."""
+    found = [x for x in [await _ledger_by_key(db, f"rzp-{payment_id}")] if x is not None]
+    for entry in found:  # grows while we follow the moves
+        found += (await db.execute(select(CreditLedgerEntry).where(
+            CreditLedgerEntry.operation_type == "credit_transfer_in",
+            CreditLedgerEntry.idempotency_key.like(f"transfer-in:%:{entry.id}")))).scalars().all()
+    return found
+
+
+async def _change(db: AsyncSession, tenant_id, delta: int, operation_type: str, key: str, reason: str, payment_id: str) -> None:
+    db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type=operation_type, credits_delta=delta, idempotency_key=key,
+                             reason=reason, model_id=payment_id))
+    await db.execute(update(Tenant).where(Tenant.id == tenant_id).values(credit_balance=Tenant.credit_balance + delta))
+    await db.flush()
+
+
+async def _applied(db: AsyncSession, payment_id: str) -> list[PaymentReversal]:
+    return list((await db.execute(select(PaymentReversal).where(
+        PaymentReversal.payment_id == payment_id, PaymentReversal.status == "applied"))).scalars().all())
+
+
+def _due(order: PaymentOrder, reversals: list[PaymentReversal]) -> int:
+    """Credits that this much refunded or disputed money stands for."""
+    paise = min(order.amount_paise, sum(r.amount_paise for r in reversals))
+    return round(int(order.credits_to_grant) * paise / order.amount_paise)
+
+
 async def _take_back(db: AsyncSession, reversal: PaymentReversal, order: PaymentOrder) -> None:
-    await lock_tenant(db, order.tenant_id)
-    earlier = (await db.execute(select(PaymentReversal).where(
-        PaymentReversal.payment_id == reversal.payment_id, PaymentReversal.status == "applied"))).scalars().all()
-    paise = min(order.amount_paise, sum(r.amount_paise for r in earlier) + reversal.amount_paise)
-    due = round(int(order.credits_to_grant) * paise / order.amount_paise)
-    due = max(0, due - sum(r.credits_taken + r.credits_owed for r in earlier))
+    lots = await _bought_lots(db, reversal.payment_id)
+    for tenant_id in sorted({order.tenant_id, *(x.tenant_id for x in lots)}, key=str):  # the order transfer() uses
+        await lock_tenant(db, tenant_id)
+    lots = await _bought_lots(db, reversal.payment_id)
+    earlier = await _applied(db, reversal.payment_id)
+    due = max(0, _due(order, [*earlier, reversal]) - sum(r.credits_taken + r.credits_owed for r in earlier))
+    why = "Payment refunded" if reversal.kind == "refund" else "Payment disputed"
+    key = f"reversal:{reversal.provider_ref}"
     taken = min(due, await _balance(db, order.tenant_id))
+    if taken:
+        await _change(db, order.tenant_id, -taken, "payment_reversal", key, why, reversal.payment_id)
+    for moved in lots[1:]:  # credits of this payment that were moved to another company of the same owner
+        if taken >= due:
+            break
+        await lock_tenant(db, moved.tenant_id)
+        left = next((x.remaining for x in await open_lots(db, moved.tenant_id) if x.id == moved.id), 0)
+        part = min(due - taken, left, await _balance(db, moved.tenant_id))
+        if part > 0:
+            await _change(db, moved.tenant_id, -part, "payment_reversal", f"{key}:{moved.id}", why, reversal.payment_id)
+            await notify(db, moved.tenant_id, "credits", f"{why}: {part} credits removed",
+                         f"They came from {order.plan_name}, invoice {order.invoice_no}.", "/billing", f"{key}:{moved.id}")
+            taken += part
     reversal.status, reversal.tenant_id = "applied", order.tenant_id
     reversal.credits_taken, reversal.credits_owed = taken, due - taken
-    why = "Payment refunded" if reversal.kind == "refund" else "Payment disputed"
-    if taken:
-        db.add(CreditLedgerEntry(tenant_id=order.tenant_id, operation_type="payment_reversal", credits_delta=-taken,
-                                 idempotency_key=f"reversal:{reversal.provider_ref}", reason=why,
-                                 model_id=reversal.payment_id))
-        await db.execute(update(Tenant).where(Tenant.id == order.tenant_id)
-                         .values(credit_balance=Tenant.credit_balance - taken))
-    if reversal.kind == "dispute" or paise >= order.amount_paise:
+    if reversal.kind == "dispute" or _due(order, [*earlier, reversal]) >= int(order.credits_to_grant):
         await db.execute(update(TenantEntitlement).where(TenantEntitlement.order_id == order.order_id,
                                                          TenantEntitlement.revoked_at.is_(None))
                          .values(revoked_at=datetime.utcnow()))
     await notify(db, order.tenant_id, "credits", f"{why}: {taken} credits removed",
-                 f"{order.plan_name}, invoice {order.invoice_no}.", "/billing", f"reversal:{reversal.provider_ref}")
+                 f"{order.plan_name}, invoice {order.invoice_no}.", "/billing", key)
     await db.flush()
     logger.warning("payment_reversed", tenant_id=str(order.tenant_id), ref=reversal.provider_ref, kind=reversal.kind,
                    taken=taken, owed=due - taken)
 
 
 async def return_reversal(db: AsyncSession, ref: str, kind: str, payment_id: str, amount_paise: int) -> PaymentReversal:
-    """The dispute was won (or the refund failed): give the credits back once. Does NOT commit."""
+    """
+    The dispute was won (or the refund failed): give the credits back once. Only what the other refunds and
+    disputes of this payment do not still claim: a dispute settled by a refund gives nothing back. Does NOT commit.
+    """
+    await _lock_payment(db, payment_id)
     await db.execute(pg_insert(PaymentReversal).values(
         id=uuid.uuid4(), provider_ref=ref, kind=kind, payment_id=payment_id, amount_paise=int(amount_paise),
         status="restored").on_conflict_do_nothing(index_elements=["provider_ref"]))
     reversal = await _locked_reversal(db, ref)
     if reversal.status == "applied":
-        await lock_tenant(db, reversal.tenant_id)
-        if reversal.credits_taken:
-            db.add(CreditLedgerEntry(
-                tenant_id=reversal.tenant_id, operation_type="payment_reversal_returned",
-                credits_delta=reversal.credits_taken, idempotency_key=f"reversal-returned:{ref}",
-                reason="Dispute closed in your favour" if kind == "dispute" else "Refund did not go through",
-                model_id=payment_id))
-            await db.execute(update(Tenant).where(Tenant.id == reversal.tenant_id)
-                             .values(credit_balance=Tenant.credit_balance + reversal.credits_taken))
-        still_reversed = (await db.execute(select(PaymentReversal.id).where(
-            PaymentReversal.payment_id == payment_id, PaymentReversal.status == "applied",
-            PaymentReversal.id != reversal.id).limit(1))).first()
-        if still_reversed is None:
-            order_id = select(PaymentOrder.order_id).where(PaymentOrder.payment_id == payment_id).scalar_subquery()
-            await db.execute(update(TenantEntitlement).where(TenantEntitlement.order_id == order_id)
+        order = (await db.execute(select(PaymentOrder).where(PaymentOrder.payment_id == payment_id))).scalars().first()
+        others = [r for r in await _applied(db, payment_id) if r.id != reversal.id]
+        claimed = _due(order, others) if order else 0
+        still = max(0, claimed - sum(r.credits_taken + r.credits_owed for r in others))
+        keep = min(still, reversal.credits_taken)
+        if others:  # what stays taken (or owed) now belongs to the refund that remains
+            others[0].credits_taken += keep
+            others[0].credits_owed += min(still - keep, reversal.credits_owed)
+        await _give_back(db, reversal, reversal.credits_taken - keep, payment_id)
+        if not others and order is not None:
+            await db.execute(update(TenantEntitlement).where(TenantEntitlement.order_id == order.order_id)
                              .values(revoked_at=None).execution_options(synchronize_session=False))
     reversal.status, reversal.credits_owed = "restored", 0
     await db.flush()
     return reversal
+
+
+async def _give_back(db: AsyncSession, reversal: PaymentReversal, amount: int, payment_id: str) -> None:
+    """Return credits to the companies they were taken from."""
+    rows = (await db.execute(select(CreditLedgerEntry).where(
+        CreditLedgerEntry.model_id == payment_id, CreditLedgerEntry.operation_type.in_(("payment_reversal", "payment_reversal_returned")))
+        .order_by(CreditLedgerEntry.created_at))).scalars().all()
+    held: dict[tuple, int] = {}
+    for r in rows:
+        place = (r.tenant_id, ":".join((r.idempotency_key or "").split(":")[2:]))  # the moved lot, or "" for the buyer
+        held[place] = held.get(place, 0) - int(r.credits_delta)
+    for tenant_id in sorted({t for t, _ in held}, key=str):
+        await lock_tenant(db, tenant_id)
+    reason = "Dispute closed in your favour" if reversal.kind == "dispute" else "Refund did not go through"
+    for (tenant_id, lot), had in held.items():
+        part = min(amount, had)
+        if part > 0:
+            await _change(db, tenant_id, part, "payment_reversal_returned",
+                          f"reversal-returned:{reversal.provider_ref}" + (f":{lot}" if lot else ""), reason, payment_id)
+            amount -= part
 
 
 async def credits_owed(db: AsyncSession, tenant_id) -> int:
@@ -740,7 +797,8 @@ async def transfer(db: AsyncSession, user_id, from_id: uuid.UUID, to_id: uuid.UU
             raise HTTPException(status_code=409, detail={"code": "idempotency_key_reused",
                                                          "message": "This transfer was already made with other values."})
     else:
-        lots = [x for x in await open_lots(db, from_id) if x.operation_type != "signup_bonus"]
+        lots = [x for x in await open_lots(db, from_id) if x.operation_type != "signup_bonus"
+                and (x.expires_at is None or x.expires_at > datetime.utcnow())]  # moving never extends an expired pack
         available = min(sum(x.remaining for x in lots), await _balance(db, from_id))
         if available < amount:
             raise HTTPException(status_code=409, detail={

@@ -746,7 +746,7 @@ async def razorpay_webhook(
     payment_method = payment_entity.get("method")
 
     if event == "payment.failed" and rzp_order_id:
-        order_res = await db.execute(select(PaymentOrder).where(PaymentOrder.order_id == rzp_order_id))
+        order_res = await db.execute(select(PaymentOrder).where(PaymentOrder.order_id == rzp_order_id).with_for_update())
         order = order_res.scalar_one_or_none()
         if order and order.status == "created":
             order.status = "failed"

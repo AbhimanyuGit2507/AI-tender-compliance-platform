@@ -6,13 +6,13 @@ invented page number would be shown to the bidder as a citation.
 """
 from __future__ import annotations
 
-import io
 import re
 
-from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+
+from app.services.office_files import open_docx
 
 
 def _roman(n: int) -> str:
@@ -119,7 +119,7 @@ def _page_breaks(element) -> int:
 
 def read_docx(content: bytes) -> list[tuple[str, list[dict]]]:
     """[(page text, tables)] for each page Word recorded, or a single page. Table rows read "a | b | c"."""
-    doc = Document(io.BytesIO(content))
+    doc = open_docx(content)
     numbering = _Numbering(doc)
     pages: list[tuple[list[str], list[dict]]] = [([], [])]
     for block in doc.element.body.iterchildren():

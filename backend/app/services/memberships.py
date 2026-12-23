@@ -93,6 +93,12 @@ async def session_company(db: AsyncSession, user: User) -> tuple[uuid.UUID, str]
     return user.tenant_id, await role_in(db, user.id, user.tenant_id) or "owner"
 
 
+async def allowance_scope(db: AsyncSession, tenant_id) -> uuid.UUID:
+    """The company whose free allowances (daily read, trial imports) this company uses: usually itself."""
+    return (await db.execute(select(func.coalesce(Tenant.allowance_tenant_id, Tenant.id))
+                             .where(Tenant.id == tenant_id))).scalar_one_or_none() or tenant_id
+
+
 async def create_company(db: AsyncSession, user_id, name: str) -> Tenant:
     """
     Another company for someone who already has one. It starts with no credits and no welcome bonus, and shares
@@ -105,7 +111,7 @@ async def create_company(db: AsyncSession, user_id, name: str) -> Tenant:
         raise HTTPException(status_code=422, detail={
             "code": "limit_reached", "limit": MAX_COMPANIES_PER_OWNER,
             "message": f"You can own up to {MAX_COMPANIES_PER_OWNER} companies. Write to support if you need more."})
-    tenant = Tenant(id=uuid.uuid4(), name=name, plan_tier="free", credit_balance=0, allowance_tenant_id=home_id)
+    tenant = Tenant(id=uuid.uuid4(), name=name, plan_tier="free", credit_balance=0, allowance_tenant_id=await allowance_scope(db, home_id))
     db.add(tenant)
     await db.flush()
     db.add(TenantMembership(user_id=user_id, tenant_id=tenant.id, role="owner"))
@@ -147,8 +153,10 @@ async def open_invite(db: AsyncSession, token: str, email: str | None) -> Tenant
 async def leave_company(db: AsyncSession, user_id, tenant_id) -> None:
     """
     End someone's access to a company. If it was their own (home) company, they get a new empty one, because every
-    account needs one; it brings no welcome credits. Does NOT commit.
+    account needs one; it brings no welcome credits. An owner's new company keeps sharing the free allowances of the
+    one left (else leaving would renew them); anyone else gets their own, not their employer's. Does NOT commit.
     """
+    owned = await role_in(db, user_id, tenant_id) == "owner"
     await db.execute(TenantMembership.__table__.delete().where(
         TenantMembership.user_id == user_id, TenantMembership.tenant_id == tenant_id))
     user = await db.get(User, user_id, with_for_update=True)
@@ -156,7 +164,7 @@ async def leave_company(db: AsyncSession, user_id, tenant_id) -> None:
         user.last_tenant_id = None
     if user.tenant_id == tenant_id:
         own = Tenant(id=uuid.uuid4(), name=f"{user.display_name or (user.email or 'My').split('@')[0]}'s company",
-                     plan_tier="free", credit_balance=0, allowance_tenant_id=tenant_id)
+                     plan_tier="free", credit_balance=0, allowance_tenant_id=await allowance_scope(db, tenant_id) if owned else None)
         db.add(own)
         await db.flush()
         user.tenant_id = own.id

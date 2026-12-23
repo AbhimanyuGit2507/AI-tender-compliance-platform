@@ -5,12 +5,12 @@ copy is checked against the page text; a copy that does not match is flagged for
 """
 from __future__ import annotations
 
-import io
 import re
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.services.office_files import open_docx
 from app.services.bidpack.blocks import blocks_text, para, run, table
 from app.services.citations import normalize
 
@@ -144,11 +144,10 @@ class Annexure:
 
 def read_docx_lines(content: bytes) -> list[str]:
     """Paragraph and table text of a Word file in document order."""
-    from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
-    doc = Document(io.BytesIO(content))
+    doc = open_docx(content)
     lines: list[str] = []
     for el in doc.element.body.iterchildren():
         if el.tag.endswith("}p"):
@@ -490,11 +489,10 @@ def _pdf_blocks(a: Annexure, pdf, furniture: set[str]) -> list[dict]:
 
 
 def _docx_blocks(a: Annexure, content: bytes) -> list[dict]:
-    from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
-    doc = Document(io.BytesIO(content))
+    doc = open_docx(content)
     out: list[dict] = []
     started = False
     for el in doc.element.body.iterchildren():

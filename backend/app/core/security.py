@@ -135,7 +135,7 @@ def role_forbidden(message: str) -> HTTPException:
 
 
 # What a viewer may still change: their own account, their own companies, and what they have read.
-_VIEWER_MAY = ("/api/auth/", "/api/workspaces", "/api/team/invites/accept", "/api/team/invites/preview", "/api/team/leave",
+_VIEWER_MAY = ("/api/auth/logout", "/api/auth/me", "/api/workspaces", "/api/team/invites/accept", "/api/team/invites/preview", "/api/team/leave",
                "/api/notifications/", "/api/newsletter/", "/api/whatsapp/preferences", "/api/admin/", "/api/trial/")
 # What a member may delete (their own notes and searches; each endpoint checks whose they are).
 _MEMBER_MAY_DELETE = re.compile(r"^/api/(tenders/[^/]+/comments/|alerts/searches/|admin/)")

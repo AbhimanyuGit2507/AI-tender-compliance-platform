@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.office_files import open_docx
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
@@ -915,8 +916,7 @@ def _extract_company_text_from_bytes(content: bytes, filename: str) -> str:
             pass
     elif ext in ("docx",):
         try:
-            from docx import Document
-            doc = Document(io.BytesIO(content))
+            doc = open_docx(content)
             return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
         except Exception:
             pass

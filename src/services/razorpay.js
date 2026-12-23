@@ -278,7 +278,7 @@ export async function startRazorpayCheckout({
               paymentId: response.razorpay_payment_id,
               signature: response.razorpay_signature,
               invoiceNo: verifyRes.invoice_no,
-              creditsAdded: verifyRes.credits_added || order.credits,
+              creditsAdded: verifyRes.status === 'pending' ? 0 : verifyRes.credits_added || order.credits, // pending: the bank has not confirmed yet
               planTitle: verifyRes.plan_title || order.plan_title,
               amountInr: verifyRes.amount_inr || order.amount_inr,
               newBalance: verifyRes.new_balance,

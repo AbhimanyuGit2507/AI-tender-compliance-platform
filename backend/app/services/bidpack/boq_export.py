@@ -10,6 +10,7 @@ import openpyxl
 import structlog
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
+from app.services.office_files import open_xlsx
 from app.services.bidpack.boq_pricing import is_heading, line_amount
 from app.services.bidpack.money import dec
 
@@ -36,7 +37,7 @@ def _norm(v: Any) -> str:
 
 def _open(filename: str, content: bytes) -> tuple[Any, bool]:
     if content[:4] == b"PK\x03\x04":
-        return openpyxl.load_workbook(io.BytesIO(content), keep_vba=filename.lower().endswith(".xlsm")), False
+        return open_xlsx(content, keep_vba=filename.lower().endswith(".xlsm")), False
     import xlrd
 
     old = xlrd.open_workbook(file_contents=content)
@@ -49,6 +50,8 @@ def _open(filename: str, content: bytes) -> tuple[Any, bool]:
                 v = sh.cell_value(r, c)
                 if v != "":
                     ws.cell(r + 1, c + 1, v)
+                    if isinstance(v, str):
+                        ws.cell(r + 1, c + 1).data_type = "s"  # text that starts with "=" stays text, never a live formula
                     if isinstance(v, str) and len(v) > 40:
                         ws.cell(r + 1, c + 1).alignment = Alignment(wrap_text=True, vertical="top")
         for r1, r2, c1, c2 in getattr(sh, "merged_cells", []):

@@ -28,6 +28,7 @@ class Lot:
 def _cancelled(rows: list[CreditLedgerEntry]) -> set[uuid.UUID]:
     """Ledger rows that undo each other: a refunded debit with its refund, a reversal with its return."""
     keys = {r.idempotency_key or "": r.id for r in rows}
+    amounts = {r.id: int(r.credits_delta) for r in rows}
     out: set[uuid.UUID] = set()
     for key, row_id in keys.items():
         if key.startswith("refund:"):
@@ -36,7 +37,7 @@ def _cancelled(rows: list[CreditLedgerEntry]) -> set[uuid.UUID]:
                 out |= {row_id, debit}
         elif key.startswith("reversal-returned:"):
             taken = keys.get(f"reversal:{key[len('reversal-returned:'):]}")
-            if taken:
+            if taken and amounts[taken] == -amounts[row_id]:  # a part return is put back in replay()
                 out |= {row_id, taken}
     return out
 
@@ -46,7 +47,10 @@ def _named_lot(row: CreditLedgerEntry, lots: list[Lot]) -> Lot | None:
     if key.startswith(("expiry:", "transfer-out:")):
         lot_id = key.rsplit(":", 1)[-1]
         return next((lot for lot in lots if str(lot.id) == lot_id), None)
-    if key.startswith("reversal:"):
+    if key.startswith(("reversal:", "reversal-returned:")):
+        moved = key.split(":")[2:]
+        if moved:  # taken from credits that had been moved to this company
+            return next((lot for lot in lots if str(lot.id) == moved[0]), None)
         return next((lot for lot in lots if lot.key == f"rzp-{row.model_id}"), None)
     return None
 
@@ -60,6 +64,12 @@ def replay(rows: Iterable[CreditLedgerEntry]) -> list[Lot]:
     for r in rows:
         delta = int(r.credits_delta)
         if delta == 0 or r.id in skip:
+            continue
+        if delta > 0 and (r.idempotency_key or "").startswith("reversal-returned:") and (home := _named_lot(r, lots)):
+            back = min(delta, home.amount - home.remaining)
+            home.remaining += back
+            if delta > back:
+                lots.append(Lot(r.id, r.operation_type, delta - back, delta - back, home.expires_at, r.idempotency_key or ""))
             continue
         if delta > 0:
             lots.append(Lot(r.id, r.operation_type, delta, delta, r.expires_at, r.idempotency_key or ""))

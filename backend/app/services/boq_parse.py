@@ -248,14 +248,13 @@ def parse_workbook(sheets: list[tuple[str, list[list[Any]]]]) -> BoqSheet:
 
 def read_workbook(content: bytes, legacy_xls: bool) -> list[tuple[str, list[list[Any]]]]:
     """(sheet name, rows) for every visible sheet, all rows included."""
-    import io
     if legacy_xls:
         import xlrd
         book = xlrd.open_workbook(file_contents=content, on_demand=True)
         return [(sh.name, [[v if v != "" else None for v in sh.row_values(r)] for r in range(sh.nrows)])
                 for sh in book.sheets() if not getattr(sh, "visibility", 0)]
-    from openpyxl import load_workbook
-    wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+    from app.services.office_files import open_xlsx
+    wb = open_xlsx(content, data_only=True, read_only=True)
     try:
         return [(ws.title, [list(row) for row in ws.iter_rows(values_only=True)])
                 for ws in wb.worksheets if ws.sheet_state == "visible"]

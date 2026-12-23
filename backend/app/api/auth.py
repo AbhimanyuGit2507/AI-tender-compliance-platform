@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import (
+    role_forbidden,
     CurrentUser,
     create_access_token,
     get_current_user,
@@ -939,6 +940,8 @@ async def get_audit_trail(
     Retrieve immutable enterprise audit trail for the current tenant.
     SOC 2 & ISO 27001 compliance export ready.
     """
+    if user.role not in ("owner", "admin"):  # it names invited people and colleagues' devices
+        raise role_forbidden("Only the owner or an admin of this company can see this.")
     logs, total = await get_tenant_audit_logs(
         tenant_id=user.tenant_id,
         db=db,
