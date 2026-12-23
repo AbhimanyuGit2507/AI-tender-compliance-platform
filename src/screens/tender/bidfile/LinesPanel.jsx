@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, Plus, Undo2 } from 'lucide-react';
 import { Badge, Button, Notice, useToast } from '../../../ui';
 import { useUpdatePack } from '../../../data/bidpack';
-import { byPage } from '../../../lib/bidpack';
+import { byPage, coverOf } from '../../../lib/bidpack';
 import { Source } from './Source';
 
 const SHORT = 8; // more lines than this start folded, with the first few open
@@ -19,7 +19,7 @@ export function LinesPanel({ tenderId, pack }) {
   if (!lines.length && !unread) return null;
 
   const busy = (id) => update.isPending && id in (update.variables?.lines || {});
-  const say = (id, choice, done) => update.mutate({ lines: { [id]: choice } }, { onSuccess: () => done && toast(done), onError: (e) => toast(e.message, 'error') });
+  const say = (id, choice, done) => update.mutate({ lines: { [id]: choice } }, { onSuccess: (next) => done && toast(done(next)), onError: (e) => toast(e.message, 'error') });
   const shown = all || open.length <= SHORT ? open : open.slice(0, 5);
 
   return (
@@ -44,7 +44,7 @@ export function LinesPanel({ tenderId, pack }) {
               <li key={x.id} className="line-row">
                 <div className="small"><p>{x.text}</p><Source cite={x.source} /></div>
                 <div className="pack-actions">
-                  <Button size="sm" icon={Plus} aria-label={`Add as a paper: ${x.title}`} loading={busy(x.id)} onClick={() => say(x.id, 'paper', 'Added to the technical cover. Upload it there.')}>Add as a paper</Button>
+                  <Button size="sm" icon={Plus} aria-label={`Add as a paper: ${x.title}`} loading={busy(x.id)} onClick={() => say(x.id, 'paper', (next) => `Added to ${coverOf(next, `line-${x.id}`) || 'your bid file'}. Upload it there.`)}>Add as a paper</Button>
                   <Button size="sm" variant="ghost" aria-label={`Not needed: ${x.title}`} disabled={busy(x.id)} onClick={() => say(x.id, 'not_needed')}>Not needed</Button>
                 </div>
               </li>

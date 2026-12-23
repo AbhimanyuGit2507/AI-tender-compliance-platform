@@ -45,6 +45,7 @@
 .shield-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: var(--s-3); align-items: start; padding: var(--s-3) var(--s-5); }
 .shield-row .badge { justify-self: start; }
 .shield-row p { overflow-wrap: anywhere; }
+.shield-row .pack-actions { margin-top: var(--s-2); }
 .shield-row + .shield-row { border-top: 1px solid var(--rule); }
 .shield-fine { border-top: 1px solid var(--rule); padding: var(--s-3) 0; }
 .shield-fine summary { padding: 0 var(--s-5); }

@@ -110,7 +110,6 @@ function Pack({ t, pack, onMake, making }) {
       </section>
 
       {pack.tender_readable === false && <Notice tone="warn">We could not read this tender’s text, so we could not find its forms. Add a clearer copy and update the bid file.</Notice>}
-      {pack.covers_assumed && <Notice>The tender does not clearly say how many covers to use, so we used {pluralize(pack.covers.length, 'cover')}. Check it on the portal.</Notice>}
 
       <ShieldPanel tenderId={t.id} pack={pack} />
       <LinesPanel tenderId={t.id} pack={pack} />

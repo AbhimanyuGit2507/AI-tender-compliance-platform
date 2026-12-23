@@ -123,8 +123,10 @@ def test_ready_when_everything_is_done(sources):
     _, items = run(i, sources)
     i.files = [upload(item=x.id, cover=x.cover) for x in items if x.state != "after_award"]
     c, items = run(i, sources)
-    assert shield.ready(list(c.values())), [x.title for x in c.values() if x.severity == "blocker"]
-    assert "dsc" in c, "what we cannot see is said, not assumed"
+    assert not any(x.severity == "blocker" for x in c.values())
+    assert not shield.ready(list(c.values())) and c["dsc"].holds, "what we cannot see is asked, not assumed"
+    c, items = run(i, sources, options={"checked": {x.id: {"mark": x.mark} for x in c.values() if x.settle}})
+    assert shield.ready(list(c.values())), [x.title for x in c.values() if x.holds]
     assert all(f["severity"] in ("critical", "warning") for f in shield.legacy_findings(list(c.values())))
 
 

@@ -106,6 +106,45 @@ it('does not say "Ready to submit" while lines are unread', async () => {
   expect(screen.queryByText(/Nothing we can check blocks/)).toBeNull();
 });
 
+const check = (x) => ({ severity: 'warning', title: 'Check', detail: '', how_to_fix: '', citation: null, item_ids: [], holds: true, settle: 'I have checked this', settled: false, mark: 'm1', ...x });
+
+it('holds "Ready to submit" until every open check is settled, and gives a way to settle each', async () => {
+  const emd = check({ id: 'emd', title: 'The amount of the EMD is not known', settle: 'I have arranged the EMD' });
+  const epf = check({ id: 'unsure.doc-epf', title: 'Check if this is needed: EPF', settle: '', item_ids: ['doc-epf'] });
+  const save = vi.spyOn(api, 'updateBidPack').mockResolvedValue(pack({ checks: [{ ...emd, holds: false, settled: true }, epf], ready: false }));
+  vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ checks: [emd, epf], ready: false }));
+  const user = userEvent.setup();
+  renderWithProviders(<BidFileTab t={t} />);
+  const panel = await screen.findByRole('region', { name: 'Rejection check' });
+  expect(within(panel).getByText('2 to check')).toBeInTheDocument();
+  await user.click(within(panel).getByRole('button', { name: /I have arranged the EMD/ }));
+  expect(save).toHaveBeenLastCalledWith('t1', { checked: { emd: 'm1' } });
+  expect(await within(panel).findByText('1 to check')).toBeInTheDocument();
+  await user.click(within(panel).getByRole('button', { name: /^It is needed/ }));
+  expect(save).toHaveBeenLastCalledWith('t1', { needed: { 'doc-epf': true } });
+  await user.click(within(panel).getByRole('button', { name: /^Not needed/ }));
+  expect(save).toHaveBeenLastCalledWith('t1', { left_out: { 'doc-epf': '' } });
+  await user.click(within(panel).getByText('1 point checked by you'));
+  await user.click(within(panel).getByRole('button', { name: /^Undo/ }));
+  expect(save).toHaveBeenLastCalledWith('t1', { checked: { emd: null } });
+  expect(screen.queryByText('Ready to submit')).toBeNull();
+});
+
+it('says "Ready to submit" when only settled checks are left', async () => {
+  vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ checks: [check({ id: 'dsc', holds: false, settled: true })], ready: true, reviewed: true }));
+  renderWithProviders(<BidFileTab t={t} />);
+  expect(await screen.findByText('Ready to submit')).toBeInTheDocument();
+});
+
+it('names the cover a line was really added to', async () => {
+  const covers = [{ no: 1, name: 'Technical', folder: '01' }, { no: 2, name: 'Financial', folder: '02' }];
+  vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ covers, lines: [line(1, 4)], reviewed: false }));
+  vi.spyOn(api, 'updateBidPack').mockResolvedValue(pack({ covers, items: [item({ id: 'line-l1', title: 'Rate break-up', cover: 2 })], lines: [line(1, 4, { choice: 'paper' })] }));
+  renderWithProviders(<BidFileTab t={t} />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Add as a paper: Ask 1' }));
+  expect(await screen.findByText('Added to Cover 2, Financial. Upload it there.')).toBeInTheDocument();
+});
+
 it('offers a free update when the tender changed', async () => {
   vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ stale: ['A corrigendum changed the tender'] }));
   const make = vi.spyOn(api, 'compileBid').mockResolvedValue({});

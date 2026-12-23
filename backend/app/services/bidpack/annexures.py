@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.services.office_files import open_docx
-from app.services.bidpack.blocks import blocks_text, para, run, table
+from app.services.bidpack.blocks import blocks_text, calm, para, run, table
 from app.services.citations import normalize
 
 MAX_FORM_PAGES = 12
@@ -55,7 +55,7 @@ _CHAPTER = re.compile(r"^\W*(?:chapter|section)\s*[-–—:.]?\s*(?:\d{1,2}|[IVX
 _SECTION = re.compile(r"^\W*(?:(?:SECTION|CHAPTER|VOLUME|PART)\s*[-–—:.]?\s*(?:[IVXL]{1,6}|\d{1,2}|[A-Z])\b(?!\s*[a-z])|"
                       r"(?:GENERAL|SPECIAL|PARTICULAR|ADDITIONAL)\s+(?:TERMS\s+(?:AND|&)\s+)?CONDITIONS\b|TECHNICAL\s+SPECIFICATIONS?\b|"
                       r"(?:SCHEDULE|BILL)\s+OF\s+QUANTIT|SCOPE\s+OF\s+WORK\b|अध्याय|खण्ड\s*[-–]?\s*\S{1,3}\s*$)")
-_TOC_LINE = re.compile(r"(?:\.{3,}|…|\s{3,}|\t|-{2,}|:)\s*(?:page\s*)?\d{1,3}(?:\s*(?:[-–]|to)\s*\d{1,3})?\s*$|\S\s+\d{1,3}\s*[-–]\s*\d{1,3}\s*$", re.I)
+_TOC_LINE = re.compile(r"(?:\.{3}|…|\s{3}|\t|--|:)\s{0,40}(?:page\s{0,9})?\d{1,3}(?:\s{0,9}(?:[-–]|to)\s{0,9}\d{1,3})?\s{0,40}$|\S\s{1,40}\d{1,3}\s{0,9}[-–]\s{0,9}\d{1,3}\s{0,40}$", re.I)
 # "(On non-judicial stamp paper of Rs. 500/-)" says how the form is made, not what it is.
 _ON_PAPER = re.compile(r"^\W*(?:to\s+be\s+(?:\w+\s+){0,3})?on\s+(?:\w+\W+){0,3}?(?:non|rs|stamp|₹)[^)]{0,60}(?:paper|/-)[^)]{0,20}\)?\W*$", re.I)
 _CONTD = re.compile(r"cont(?:d|inued)\b", re.I)
@@ -133,6 +133,9 @@ class DocPages:
     is_corrigendum: bool = False
     ocr_pages: set[int] = field(default_factory=set)
 
+    def __post_init__(self) -> None:
+        self.texts = [calm(t or "") for t in self.texts]
+
     @property
     def is_pdf(self) -> bool:
         return bool(self.content) and b"%PDF" in self.content[:1024]
@@ -178,7 +181,7 @@ def read_docx_lines(content: bytes) -> list[str]:
         elif el.tag.endswith("}tbl"):
             for row in Table(el, doc).rows:
                 lines.append("\t".join(c.text.replace("\n", " ") for c in row.cells))
-    return lines
+    return [calm(x) for x in lines]
 
 
 # ── Finding ──────────────────────────────────────────────────────────
@@ -537,7 +540,7 @@ _GARBLED = re.compile(r"[\u0180-\u02af\ufffd]|[\u0100-\u017f](?=[^\x00-\x7f])")
 def _tidy(runs: list[dict]) -> list[dict]:
     """Join neighbours of the same style; trim the ends."""
     out: list[dict] = []
-    for r in ({**r, "x": r["x"].translate(LIGATURES)} for r in runs):
+    for r in ({**r, "x": calm(r["x"].translate(LIGATURES))} for r in runs):
         same = out and {k: v for k, v in out[-1].items() if k != "x"} == {k: v for k, v in r.items() if k != "x"}
         if same or (out and not r["x"].strip()):
             out[-1] = {**out[-1], "x": out[-1]["x"] + r["x"]}
@@ -628,7 +631,7 @@ def _docx_blocks(a: Annexure, content: bytes) -> list[dict]:
             align = {1: "c", 2: "r", 3: "j"}.get(int(p.alignment) if p.alignment is not None else 0, "")
             out.append(para(_tidy([run(r.text, b=bool(r.bold), i=bool(r.italic), u=bool(r.underline)) for r in p.runs if r.text]) or p.text, align=align))
         elif el.tag.endswith("}tbl") and started:
-            rows = [[c.text.strip() for c in row.cells] for row in Table(el, doc).rows]
+            rows = [[calm(c.text.strip()) for c in row.cells] for row in Table(el, doc).rows]
             if rows:
                 out.append(table(rows, header=len(rows[0]) > 2))
     return out

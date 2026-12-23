@@ -13,7 +13,12 @@ export function useBidPack(id, enabled = true) {
 /** Every change answers with the whole pack: one answer can finish blanks in many papers and close checks. */
 function usePackChange(id, mutationFn) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn, scope: { id: `pack-${id}` }, onSuccess: (pack) => qc.setQueryData(packKey(id), pack) });
+  return useMutation({
+    mutationFn,
+    scope: { id: `pack-${id}` },
+    onSuccess: (pack) => qc.setQueryData(packKey(id), pack),
+    onError: (e) => { if (e.status === 409) qc.invalidateQueries({ queryKey: packKey(id), exact: true }); }, // what the user confirmed has changed: show it again
+  });
 }
 export const useUpdatePack = (id) => usePackChange(id, (patch) => api.updateBidPack(id, patch));
 export const useUploadPackFile = (id) => usePackChange(id, ({ file, itemId, cover }) => api.uploadPackFile(id, file, { itemId, cover }));

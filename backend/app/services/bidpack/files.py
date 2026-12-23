@@ -128,7 +128,7 @@ def cover_pdf(cover: dict, parts: list[Part], ref: str, company: str, work: str)
 def todo_paper(items: list[Item], checks: list[Check], ref: str, company: str) -> Paper:
     """What is still open, for the person finishing the bid."""
     blocks = [heading("STILL TO DO", 1, "c"), para(run("For your own use. Do not upload this page.", i=True), align="c")]
-    open_checks = [c for c in checks if c.severity != OK]
+    open_checks = [c for c in checks if c.severity != OK and not c.settled]
     if open_checks:
         rows: list[list] = [["", "What", "How to fix"]]
         rows += [["Must fix" if c.severity == BLOCKER else "Check", f"{c.title}. {c.detail}".strip(), c.how_to_fix] for c in open_checks]
