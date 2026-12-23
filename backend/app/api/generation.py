@@ -30,6 +30,7 @@ from app.models import (
     TenderRequirement,
 )
 from app.schemas.schemas import DocumentGenerateRequest, GeneratedDocumentRead
+from app.services.compliance_rules import UNCONFIRMED
 from app.services import credits as credits_svc
 from app.services.bid_compiler import BidCompilerService
 from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
@@ -80,7 +81,7 @@ async def _compile(tender_id: uuid.UUID, tender: Tender, body: DocumentGenerateR
 
     # Fetch company facts
     facts_res = await db.execute(
-        select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id)
+        select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id, CompanyFact.verification_status.notin_(UNCONFIRMED))
     )
     facts = facts_res.scalars().all()
 
@@ -341,7 +342,7 @@ async def run_pre_submission_audit(
 
     # Fetch company facts
     facts_res = await db.execute(
-        select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id)
+        select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id, CompanyFact.verification_status.notin_(UNCONFIRMED))
     )
     facts = facts_res.scalars().all()
 

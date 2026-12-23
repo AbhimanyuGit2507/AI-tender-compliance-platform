@@ -16,10 +16,9 @@ from __future__ import annotations
 import base64
 import io
 import json
-import re
 import uuid
-from datetime import datetime
-from typing import Any
+from datetime import date, datetime
+from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
@@ -32,7 +31,11 @@ from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
 from app.models import CompanyDocument, CompanyFact, CreditLedgerEntry, Tenant
 from app.schemas.schemas import CompanyFactCreate, CompanyFactRead
+from app.services import company_facts
 from app.services import credits as credits_svc
+from app.services.clause_text import fmt_inr
+from app.services.company_profile import PENDING, is_unconfirmed
+from app.services.compliance_rules import company_msme_activity, company_msme_category
 from app.services.llm_router import LLMTier, get_llm_router
 
 logger = structlog.get_logger(__name__)
@@ -104,6 +107,11 @@ class TurnoverItem(BaseModel):
     display: str | None = None
 
 
+class ProfitItem(BaseModel):
+    year: int = Field(..., ge=1980, le=2100)
+    result: Literal["profit", "loss"] | None = None
+
+
 class CompanyVaultUpdateRequest(BaseModel):
     company_name: str | None = None
     business_type: str | None = None
@@ -122,6 +130,8 @@ class CompanyVaultUpdateRequest(BaseModel):
     pan: str | None = None
     is_msme: bool | None = None
     msme_reg_no: str | None = None
+    msme_category: Literal["Micro", "Small", "Medium"] | None = None
+    msme_activity: Literal["manufacturing", "services", "trading"] | None = None
     is_startup: bool | None = None
     startup_reg_no: str | None = None
     registration_year: int | None = None
@@ -130,6 +140,9 @@ class CompanyVaultUpdateRequest(BaseModel):
     active_commitments_b: float | None = None
     net_worth: float | None = None
     solvency_inr: float | None = None
+    solvency_issued_on: date | None = None
+    working_capital: float | None = None
+    profits: list[ProfitItem] | None = None
 
 
 class LetterheadConfigRequest(BaseModel):
@@ -148,15 +161,19 @@ class ProjectCreateRequest(BaseModel):
     name: str = Field(..., min_length=2)
     client: str = Field(..., min_length=2)
     value_inr: float = Field(..., gt=0)
-    completion_year: int = Field(default=2024)
-    category: str | None = "Infrastructure & Civil"
+    completion_year: int | None = Field(default=None, ge=1950, le=2100)
+    completion_date: date | None = None
+    completion_status: Literal["completed", "substantial", "ongoing"] = "completed"
+    role: Literal["prime", "jv", "subcontract"] = "prime"
+    share_pct: float | None = Field(default=None, gt=0, le=100)
+    category: str | None = None
 
 
 class CertificateCreateRequest(BaseModel):
     name: str = Field(..., min_length=2)
     issuer: str | None = None
     valid_from: datetime | None = None
-    valid_until: datetime
+    valid_until: datetime | None = None
     doc_ref: str | None = None
 
 
@@ -199,9 +216,14 @@ async def get_company_vault(
     msme_reg_no = None
     is_startup = False
     startup_reg_no = None
-    registration_year = 2018
+    msme_category = None
+    msme_activity = None
+    registration_year = None
     max_turnover_a = 0.0
-    active_commitments_b = 0.0
+    active_commitments_b = None
+    solvency_issued_on = None
+    working_capital = None
+    profits: list[dict[str, Any]] = []
     net_worth = 0.0
     solvency_inr = 0.0
     onboarding_completed = False
@@ -210,7 +232,10 @@ async def get_company_vault(
     projects: list[dict[str, Any]] = []
     certificates: list[dict[str, Any]] = []
 
+    pending_count = len(company_facts.waiting(facts))
     for f in facts:
+        if f.fact_category == PENDING or is_unconfirmed(f):
+            continue    # listed at /api/company/pending until the user confirms it
         cat = f.fact_category.lower()
         key = f.fact_key.lower()
 
@@ -248,45 +273,59 @@ async def get_company_vault(
             signatory_kyc = f.json_payload or {"raw": f.raw_value}
         elif key in ("msme", "udyam"):
             is_msme = True
-            msme_reg_no = f.raw_value
+            msme_reg_no = f.raw_value if f.raw_value and f.raw_value != "UDYAM-VERIFIED" else None
+            category = company_msme_category([f])
+            msme_category = category.title() if category in ("micro", "small", "medium") else None
+            msme_activity = company_msme_activity([f])
         elif key in ("startup", "dpiit"):
             is_startup = True
-            startup_reg_no = f.raw_value
+            startup_reg_no = f.raw_value if f.raw_value and f.raw_value != "DPIIT-VERIFIED" else None
         elif key == "registration_year" and f.numeric_value:
             registration_year = int(f.numeric_value)
         elif key == "max_turnover_a" and f.numeric_value:
             max_turnover_a = float(f.numeric_value)
-        elif key == "active_commitments_b" and f.numeric_value:
-            active_commitments_b = float(f.numeric_value)
+        elif key == "active_commitments_b" and f.numeric_value is not None:
+            if f.numeric_value > 0 or (f.json_payload or {}).get("stated"):
+                active_commitments_b = float(f.numeric_value)
         elif key == "net_worth" and f.numeric_value:
             net_worth = float(f.numeric_value)
         elif key == "solvency_inr" and f.numeric_value:
             solvency_inr = float(f.numeric_value)
+            solvency_issued_on = (f.json_payload or {}).get("issued_on")
+        elif key == "working_capital" and f.numeric_value:
+            working_capital = float(f.numeric_value)
+        elif key.startswith("profit_fy") and f.json_payload:
+            profits.append({"year": f.json_payload.get("year"), "result": f.json_payload.get("result")})
         elif key == "onboarding_completed":
             onboarding_completed = True
         elif cat in ("financial", "turnover") and "turnover" in key and f.numeric_value:
-            year = f.json_payload.get("year", 2024) if f.json_payload else 2024
-            turnovers_dict[year] = float(f.numeric_value)
+            year = (f.json_payload or {}).get("year")
+            if year:
+                turnovers_dict[int(year)] = float(f.numeric_value)
         elif cat in ("experience", "project") and f.numeric_value:
             payload = f.json_payload or {}
             projects.append({
                 "id": str(f.id),
                 "name": payload.get("name") or f.fact_key,
-                "client": payload.get("client") or "Public Sector Client",
+                "client": payload.get("client"),
                 "value_inr": float(f.numeric_value),
-                "completion_year": payload.get("completion_year") or 2024,
-                "category": payload.get("category") or "Infrastructure",
+                "completion_year": payload.get("completion_year"),
+                "completion_date": payload.get("completion_date"),
+                "completion_status": payload.get("completion_status") or "completed",
+                "role": payload.get("role") or "prime",
+                "share_pct": payload.get("share_pct"),
+                "category": payload.get("category"),
                 "raw_value": f.raw_value,
             })
-        elif cat == "certification" and f.valid_until:
+        elif cat == "certification":
             payload = f.json_payload or {}
             certificates.append({
                 "id": str(f.id),
                 "name": f.fact_key,
-                "issuer": payload.get("issuer") or "Accredited Registrar",
+                "issuer": payload.get("issuer"),
                 "valid_from": f.valid_from.isoformat() if f.valid_from else None,
-                "expiry_date": f.valid_until.isoformat(),
-                "doc_ref": payload.get("doc_ref") or "CERT-VERIFIED",
+                "expiry_date": f.valid_until.isoformat() if f.valid_until else None,
+                "doc_ref": payload.get("doc_ref"),
             })
 
     # Fetch uploaded CompanyDocument records
@@ -369,6 +408,8 @@ async def get_company_vault(
         "letterhead": letterhead_cfg,
         "is_msme": is_msme,
         "msme_reg_no": msme_reg_no,
+        "msme_category": msme_category,
+        "msme_activity": msme_activity,
         "is_startup": is_startup,
         "startup_reg_no": startup_reg_no,
         "registration_year": registration_year,
@@ -377,6 +418,10 @@ async def get_company_vault(
         "active_commitments_b": active_commitments_b,
         "net_worth": net_worth,
         "solvency_inr": solvency_inr,
+        "solvency_issued_on": solvency_issued_on,
+        "working_capital": working_capital,
+        "profits": sorted(profits, key=lambda p: -(p["year"] or 0)),
+        "pending_count": pending_count,
         "projects": projects,
         "certificates": certificates,
         "documents": docs_list,
@@ -408,9 +453,9 @@ async def update_company_vault(
             select(CompanyFact).where(
                 CompanyFact.tenant_id == user.tenant_id,
                 CompanyFact.fact_key == key,
-            )
+            ).order_by(CompanyFact.created_at)
         )
-        fact = res.scalar_one_or_none()
+        fact = res.scalars().first()
         if fact:
             fact.fact_category = category
             fact.raw_value = raw
@@ -431,6 +476,11 @@ async def update_company_vault(
                 confidence=1.0,
             )
             db.add(fact)
+
+    sent = body.model_fields_set
+
+    async def _drop(*keys: str):
+        await db.execute(delete(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id, CompanyFact.fact_key.in_(keys)))
 
     if body.gstin is not None:
         await _upsert_fact("registration", "gstin", body.gstin.strip().upper())
@@ -465,8 +515,12 @@ async def update_company_vault(
 
     if body.is_msme is not None:
         if body.is_msme:
-            reg_val = body.msme_reg_no or "UDYAM-VERIFIED"
-            await _upsert_fact("registration", "udyam", reg_val)
+            old = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id, CompanyFact.fact_key == "udyam"))
+                   ).scalars().first()
+            before = (old.json_payload if old is not None else None) or {}
+            await _upsert_fact("registration", "udyam", (body.msme_reg_no or "").strip().upper() or None, payload={
+                "msme_category": body.msme_category if "msme_category" in sent else before.get("msme_category"),
+                "activity": body.msme_activity if "msme_activity" in sent else before.get("activity")})
         else:
             await db.execute(
                 delete(CompanyFact).where(
@@ -477,8 +531,7 @@ async def update_company_vault(
 
     if body.is_startup is not None:
         if body.is_startup:
-            s_val = body.startup_reg_no or "DPIIT-VERIFIED"
-            await _upsert_fact("registration", "startup", s_val)
+            await _upsert_fact("registration", "startup", (body.startup_reg_no or "").strip() or None)
         else:
             await db.execute(
                 delete(CompanyFact).where(
@@ -490,19 +543,28 @@ async def update_company_vault(
     if body.registration_year:
         await _upsert_fact("registration", "registration_year", str(body.registration_year), float(body.registration_year))
 
-    if body.max_turnover_a is not None:
-        await _upsert_fact("financial", "max_turnover_a", f"₹{body.max_turnover_a / 1e7:.2f} Cr", body.max_turnover_a)
-    if body.active_commitments_b is not None:
-        await _upsert_fact("financial", "active_commitments_b", f"₹{body.active_commitments_b / 1e7:.2f} Cr", body.active_commitments_b)
-    if body.net_worth is not None:
-        await _upsert_fact("financial", "net_worth", f"₹{body.net_worth / 1e7:.2f} Cr", body.net_worth)
-    if body.solvency_inr is not None:
-        await _upsert_fact("financial", "solvency_inr", f"₹{body.solvency_inr / 1e7:.2f} Cr", body.solvency_inr)
+    # A figure cleared by the user (sent as null) is removed: "not given" is never stored as zero.
+    issued = {"issued_on": body.solvency_issued_on.isoformat()} if body.solvency_issued_on else None
+    for field_name, extra in (("max_turnover_a", None), ("active_commitments_b", {"stated": True}), ("net_worth", None),
+                              ("solvency_inr", issued), ("working_capital", None)):
+        value = getattr(body, field_name)
+        if value is not None:
+            await _upsert_fact("financial", field_name, fmt_inr(value), value, extra)
+        elif field_name in sent:
+            await _drop(field_name)
+    for item in body.profits or []:
+        if item.result:
+            await _upsert_fact("financial", f"profit_fy{item.year}", item.result, None, {"year": item.year, "result": item.result})
+        else:
+            await _drop(f"profit_fy{item.year}")
 
     # Upsert turnovers
     if body.turnovers:
         for t in body.turnovers:
             key = f"turnover_fy{t.year}"
+            if t.value_inr <= 0:
+                await _drop(key)
+                continue
             raw = f"Turnover FY {t.year}: ₹{t.value_inr / 1_00_00_000:.2f} Cr"
             payload = {"year": t.year, "value_inr": t.value_inr}
             await _upsert_fact("financial", key, raw, t.value_inr, payload)
@@ -529,13 +591,17 @@ async def add_company_project(
         tenant_id=user.tenant_id,
         fact_category="project",
         fact_key=body.name.strip(),
-        raw_value=f"{body.name} for {body.client} (₹{body.value_inr / 1_00_00_000:.2f} Cr, {body.completion_year})",
+        raw_value=f"{body.name} for {body.client} ({fmt_inr(body.value_inr)})",
         numeric_value=body.value_inr,
         json_payload={
             "name": body.name.strip(),
             "client": body.client.strip(),
             "value_inr": body.value_inr,
-            "completion_year": body.completion_year,
+            "completion_year": body.completion_date.year if body.completion_date else body.completion_year,
+            "completion_date": body.completion_date.isoformat() if body.completion_date else None,
+            "completion_status": body.completion_status,
+            "role": body.role,
+            "share_pct": body.share_pct,
             "category": body.category,
         },
         verification_status="verified",
@@ -591,13 +657,13 @@ async def add_company_certificate(
         tenant_id=user.tenant_id,
         fact_category="certification",
         fact_key=body.name.strip(),
-        raw_value=f"{body.name} (Valid until {body.valid_until.strftime('%d-%b-%Y')})",
+        raw_value=body.name.strip() + (f" (valid until {body.valid_until:%d %b %Y})" if body.valid_until else ""),
         valid_from=body.valid_from,
         valid_until=body.valid_until,
         json_payload={
             "name": body.name.strip(),
-            "issuer": body.issuer or "Accredited Body",
-            "doc_ref": body.doc_ref or "CERT-VERIFIED",
+            "issuer": body.issuer,
+            "doc_ref": body.doc_ref,
         },
         verification_status="verified",
         confidence=1.0,
@@ -610,7 +676,7 @@ async def add_company_certificate(
         "id": str(fact.id),
         "name": body.name,
         "issuer": body.issuer,
-        "expiry_date": body.valid_until.isoformat(),
+        "expiry_date": body.valid_until.isoformat() if body.valid_until else None,
         "doc_ref": body.doc_ref,
     }
 
@@ -810,98 +876,22 @@ async def upload_old_bid_to_autofill(
     except Exception:
         text_excerpt = content[:50000].decode("utf-8", errors="ignore")
 
-    router_svc = get_llm_router()
-    prompt = f"""You are an Indian procurement data extraction specialist.
-Analyze this submitted bid document excerpt and extract structured company credentials.
-Format strictly as a JSON object with keys:
-- "company_name": string
-- "turnover": list of {{"year": int, "value_inr": float}}
-- "past_projects": list of {{"name": string, "client": string, "value_inr": float, "completion_year": int}}
-- "certificates": list of {{"name": string, "valid_until": "YYYY-MM-DD" or null}}
-- "registrations": list of {{"type": "GSTIN"|"PAN"|"UDYAM"|"CIN", "number": string}}
-
-Document text:
-{text_excerpt[:12000]}"""
-
-    extracted_facts = []
+    saved: list[CompanyFact] = []
     try:
-        resp = await router_svc.generate(
-            tier=LLMTier.TIER_1_FAST_TEXT,
-            prompt=prompt,
-            system_prompt="Return only valid parseable JSON. Do not hallucinate credentials not present in the document.",
-            response_json=True,
-            max_tokens=2000,
-        )
-
-        import json
-        clean_json_str = resp.text.strip()
-        if "```json" in clean_json_str:
-            clean_json_str = clean_json_str.split("```json")[1].split("```")[0].strip()
-        parsed = json.loads(clean_json_str)
-
-        for p in parsed.get("past_projects", []):
-            fact = CompanyFact(
-                id=uuid.uuid4(),
-                tenant_id=user.tenant_id,
-                fact_category="project",
-                fact_key=p.get("name", "Past Project"),
-                raw_value=f"{p.get('name')} for {p.get('client')} — ₹{p.get('value_inr', 0):,.2f}",
-                numeric_value=p.get("value_inr"),
-                json_payload=p,
-                source_type="old_bid_ai_extracted",
-                verification_status="unverified",
-                confidence=0.85,
-            )
-            db.add(fact)
-            extracted_facts.append(fact)
-
-        for t in parsed.get("turnover", []):
-            fact = CompanyFact(
-                id=uuid.uuid4(),
-                tenant_id=user.tenant_id,
-                fact_category="financial",
-                fact_key=f"turnover_fy{t.get('year')}",
-                raw_value=f"Annual Turnover FY{t.get('year')}: ₹{t.get('value_inr', 0):,.2f}",
-                numeric_value=t.get("value_inr"),
-                json_payload=t,
-                source_type="old_bid_ai_extracted",
-                verification_status="unverified",
-                confidence=0.90,
-            )
-            db.add(fact)
-            extracted_facts.append(fact)
-
-        for c in parsed.get("certificates", []):
-            exp_date = None
-            if c.get("valid_until"):
-                try:
-                    exp_date = datetime.strptime(c["valid_until"], "%Y-%m-%d")
-                except Exception:
-                    pass
-            fact = CompanyFact(
-                id=uuid.uuid4(),
-                tenant_id=user.tenant_id,
-                fact_category="certification",
-                fact_key=c.get("name", "Certification"),
-                raw_value=c.get("name", "Certification"),
-                valid_until=exp_date,
-                json_payload=c,
-                source_type="old_bid_ai_extracted",
-                verification_status="unverified",
-                confidence=0.88,
-            )
-            db.add(fact)
-            extracted_facts.append(fact)
-
+        found = await _read_company_text(text_excerpt[:12000], "old_bid", user.tenant_id)
+        items = company_facts.proposals(found, text_excerpt, category="old_bid", doc_type="old_bid")
+        saved = await company_facts.save_proposals(db, user.tenant_id, items, doc=None, filename=file.filename or "Old bid",
+                                                   source_type="old_bid_ai_extracted")
         await db.commit()
-
     except Exception as e:
-        logger.warning("old_bid_extraction_partial", error=str(e))
+        await db.rollback()
+        logger.warning("old_bid_extraction_failed", error=str(e)[:200])
+        raise HTTPException(status_code=503, detail="We could not read this file just now. Try again in a few minutes.") from e
 
     return {
         "status": "success",
-        "extracted_candidate_facts_count": len(extracted_facts),
-        "message": f"Successfully extracted {len(extracted_facts)} candidate facts. Please review and confirm in your Company Profile.",
+        "extracted_candidate_facts_count": len(saved),
+        "message": f"We found {len(saved)} details. Confirm them in Company to use them.",
     }
 
 
@@ -929,58 +919,20 @@ def _extract_company_text_from_bytes(content: bytes, filename: str) -> str:
             return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
         except Exception:
             pass
+    if content[:4] in (b"%PDF", b"PK\x03\x04") or b"\x00" in content[:2000]:
+        return ""       # a binary file that could not be opened has no text to read
     return content[:50000].decode("utf-8", errors="ignore")
 
 
-def _regex_extract_company_facts(text: str, doc_type: str, filename: str) -> dict[str, Any]:
-    """Deterministic Indian statutory & financial fallback extractor."""
-    out: dict[str, Any] = {}
-    if not text:
-        return out
-
-    # GSTIN pattern: 2 digits + 10 char PAN + 1 + Z + 1
-    m_gst = re.search(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", text)
-    if m_gst:
-        out["gstin"] = m_gst.group(1)
-
-    # PAN pattern
-    m_pan = re.search(r"\b([A-Z]{5}\d{4}[A-Z])\b", text)
-    if m_pan:
-        out["pan"] = m_pan.group(1)
-
-    # UDYAM pattern
-    m_udyam = re.search(r"\b(UDYAM-[A-Z]{2}-\d{2}-\d{7})\b", text, re.IGNORECASE)
-    if m_udyam:
-        out["msme_reg_no"] = m_udyam.group(1).upper()
-
-    # Turnover / Solvency / Net Worth amounts in Cr or Lakhs
-    m_turn = re.search(r"(?:turnover|gross\s*receipts)[^\d\n]{0,40}([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)", text, re.IGNORECASE)
-    if m_turn or doc_type in ("ca_turnover_cert", "audited_balance_sheet"):
-        if m_turn:
-            num = float(m_turn.group(1).replace(",", ""))
-            mul = 1e7 if "cr" in m_turn.group(2).lower() else 1e5
-            out["turnover_inr"] = num * mul
-
-    m_solv = re.search(r"solven(?:cy|t)[^\d\n]{0,40}([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)", text, re.IGNORECASE)
-    if m_solv:
-        num = float(m_solv.group(1).replace(",", ""))
-        mul = 1e7 if "cr" in m_solv.group(2).lower() else 1e5
-        out["solvency_inr"] = num * mul
-
-    m_nw = re.search(r"net\s*worth[^\d\n]{0,40}([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)", text, re.IGNORECASE)
-    if m_nw:
-        num = float(m_nw.group(1).replace(",", ""))
-        mul = 1e7 if "cr" in m_nw.group(2).lower() else 1e5
-        out["net_worth_inr"] = num * mul
-
-    if doc_type in ("work_order", "completion_cert", "similar_work_summary"):
-        m_val = re.search(r"(?:contract|work|completion|award|order)\s*(?:value|cost|amount)[^\d\n]{0,30}([\d\.,]+)\s*(Crore|Cr|Lakh|Lac)", text, re.IGNORECASE)
-        if m_val:
-            num = float(m_val.group(1).replace(",", ""))
-            mul = 1e7 if "cr" in m_val.group(2).lower() else 1e5
-            out["project_value_inr"] = num * mul
-
-    return out
+async def _read_company_text(text: str, doc_type: str, tenant_id: uuid.UUID) -> dict[str, Any]:
+    """The model's reading of a company document. Its values are checked against the text before they are proposed."""
+    resp = await get_llm_router().complete(
+        tier=LLMTier.FAST_TEXT,
+        messages=[{"role": "user", "content": company_facts.DOC_PROMPT.format(doc_type=doc_type.replace("_", " "), text=text)}],
+        tenant_id=tenant_id, operation_type="company_doc_extraction", max_tokens=1500, temperature=0.0)
+    raw = (resp.content or "").strip()
+    parsed = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
+    return parsed if isinstance(parsed, dict) else {}
 
 
 @router.get("/documents")
@@ -1047,61 +999,22 @@ async def upload_and_analyze_company_document(
                 prompt="Extract all text, registration numbers (GSTIN/PAN/Udyam), rupee amounts, dates, and company details from this document.",
             )
         except Exception as e:
-            logger.debug("company_doc_image_ocr_skipped", error=str(e))
-            text_content = f"Uploaded image credential: {filename}"
+            logger.warning("company_doc_image_ocr_failed", error=str(e)[:200])
     else:
         text_content = _extract_company_text_from_bytes(content, filename)
 
-    extracted: dict[str, Any] = _regex_extract_company_facts(text_content, doc_type, filename)
-    analysis_summary = f"Analyzed {filename} ({doc_type.replace('_', ' ').title()})"
-    expiry_dt: datetime | None = None
-
-    # Tier 1 LLM Structured Company Credential Extraction
-    if text_content and len(text_content.strip()) > 30:
+    text_content = (text_content or "").replace("\x00", "")
+    readable = len(text_content.strip()) > 30
+    extracted: dict[str, Any] = company_facts.read_plain(text_content, doc_type) if readable else {}
+    analysis_summary = "Stored. We could not read the text in this file." if not readable else "Stored and read."
+    if readable:
         try:
-            router_svc = get_llm_router()
-            prompt = f"""Extract structured Indian procurement credentials from this uploaded company document ({doc_type}).
-Return strictly JSON with optional keys:
-{{
-  "summary": "1 concise sentence summarizing what this document certifies",
-  "company_name": string or null,
-  "gstin": string or null,
-  "pan": string or null,
-  "msme_reg_no": string or null,
-  "signatory_name": string or null,
-  "turnover_years": [{{"year": 2025, "value_inr": 50000000}}],
-  "max_turnover_a_inr": float in Rupees or null,
-  "net_worth_inr": float in Rupees or null,
-  "solvency_inr": float in Rupees or null,
-  "projects": [{{"name": string, "client": string, "value_inr": float in Rupees, "completion_year": 2024}}],
-  "certificate_name": string or null,
-  "issuer": string or null,
-  "valid_until": "YYYY-MM-DD" or null
-}}
-
-TEXT:
-{text_content[:10000]}"""
-            resp = await router_svc.complete(
-                tier=LLMTier.FAST_TEXT,
-                messages=[{"role": "user", "content": prompt}],
-                tenant_id=user.tenant_id,
-                operation_type="company_doc_extraction",
-                max_tokens=1500,
-                temperature=0.0,
-            )
-            raw_txt = (resp.content or "").strip()
-            s_idx = raw_txt.find("{")
-            e_idx = raw_txt.rfind("}")
-            if s_idx != -1 and e_idx != -1:
-                parsed = json.loads(raw_txt[s_idx : e_idx + 1])
-                if isinstance(parsed, dict):
-                    for k, v in parsed.items():
-                        if v is not None and v != "":
-                            extracted[k] = v
-                    if parsed.get("summary"):
-                        analysis_summary = str(parsed["summary"])
+            parsed = await _read_company_text(text_content[:10000], doc_type, user.tenant_id)
+            extracted.update({k: v for k, v in parsed.items() if v not in (None, "", [])})
+            analysis_summary = str(parsed.get("summary") or analysis_summary)[:1000]
         except Exception as e:
-            logger.debug("company_doc_llm_fallback_used", error=str(e))
+            logger.warning("company_doc_llm_failed", error=str(e)[:200])
+    items = company_facts.proposals(extracted, text_content, category=category, doc_type=doc_type) if readable else []
 
     doc_record = CompanyDocument(
         id=uuid.uuid4(),
@@ -1111,148 +1024,20 @@ TEXT:
         filename=filename,
         mime_type=mime_type,
         file_size=len(content),
-        extracted_text=(text_content or "")[:20000],
+        extracted_text=text_content[:20000],
         extracted_facts_jsonb=extracted,
-        analysis_status="analyzed",
+        analysis_status="analyzed" if readable else "failed",
         analysis_summary=analysis_summary,
     )
 
-    if extracted.get("valid_until"):
-        try:
-            expiry_dt = datetime.strptime(str(extracted["valid_until"])[:10], "%Y-%m-%d")
-            doc_record.expiry_date = expiry_dt
-        except Exception:
-            pass
+    if expiry := company_facts.grounded_day(extracted.get("valid_until"), text_content):
+        doc_record.expiry_date = datetime.combine(expiry, datetime.min.time())
 
     db.add(doc_record)
     await db.flush()
 
-    async def _upsert_fact_from_doc(cat: str, key: str, raw: str, num: float | None = None, payload: dict | None = None, exp: datetime | None = None):
-        res = await db.execute(
-            select(CompanyFact).where(
-                CompanyFact.tenant_id == user.tenant_id,
-                CompanyFact.fact_key == key,
-            )
-        )
-        existing = res.scalar_one_or_none()
-        if existing:
-            existing.fact_category = cat
-            existing.raw_value = raw
-            if num is not None:
-                existing.numeric_value = num
-            if payload:
-                existing.json_payload = payload
-            if exp:
-                existing.valid_until = exp
-            existing.source_type = "document_ai_extracted"
-            existing.source_doc_id = doc_record.id
-            existing.verification_status = "verified"
-            existing.confidence = 0.95
-        else:
-            db.add(CompanyFact(
-                id=uuid.uuid4(),
-                tenant_id=user.tenant_id,
-                fact_category=cat,
-                fact_key=key,
-                raw_value=raw,
-                numeric_value=num,
-                json_payload=payload,
-                valid_until=exp,
-                source_type="document_ai_extracted",
-                source_doc_id=doc_record.id,
-                verification_status="verified",
-                confidence=0.95,
-            ))
-
-    # Sync extracted fields into CompanyFact automatically
-    if extracted.get("gstin"):
-        await _upsert_fact_from_doc("registration", "gstin", str(extracted["gstin"]).upper())
-    if extracted.get("pan"):
-        await _upsert_fact_from_doc("registration", "pan", str(extracted["pan"]).upper())
-    if extracted.get("msme_reg_no"):
-        await _upsert_fact_from_doc("registration", "udyam", str(extracted["msme_reg_no"]).upper())
-    if extracted.get("signatory_name"):
-        await _upsert_fact_from_doc("registration", "signatory_name", str(extracted["signatory_name"]))
-
-    # Turnovers
-    if isinstance(extracted.get("turnover_years"), list):
-        for ty in extracted["turnover_years"]:
-            if isinstance(ty, dict) and ty.get("value_inr"):
-                yr = int(ty.get("year") or 2025)
-                val = float(ty["value_inr"])
-                if 0 < val < 50000:
-                    val *= 1e7
-                await _upsert_fact_from_doc("financial", f"turnover_fy{yr}", f"Turnover FY{yr}: ₹{val / 1e7:.2f} Cr", val, {"year": yr, "value_inr": val})
-    elif extracted.get("turnover_inr"):
-        val = float(extracted["turnover_inr"])
-        if 0 < val < 50000:
-            val *= 1e7
-        await _upsert_fact_from_doc("financial", "turnover_fy2025", f"Turnover FY2025: ₹{val / 1e7:.2f} Cr", val, {"year": 2025, "value_inr": val})
-
-    if extracted.get("max_turnover_a_inr"):
-        val = float(extracted["max_turnover_a_inr"])
-        if 0 < val < 50000:
-            val *= 1e7
-        await _upsert_fact_from_doc("financial", "max_turnover_a", f"₹{val / 1e7:.2f} Cr", val)
-
-    if extracted.get("net_worth_inr"):
-        val = float(extracted["net_worth_inr"])
-        if 0 < val < 50000:
-            val *= 1e7
-        await _upsert_fact_from_doc("financial", "net_worth", f"₹{val / 1e7:.2f} Cr", val)
-
-    if extracted.get("solvency_inr"):
-        val = float(extracted["solvency_inr"])
-        if 0 < val < 50000:
-            val *= 1e7
-        await _upsert_fact_from_doc("financial", "solvency_inr", f"₹{val / 1e7:.2f} Cr", val)
-
-    # Past Projects
-    proj_list = extracted.get("projects") if isinstance(extracted.get("projects"), list) else []
-    if not proj_list and extracted.get("project_value_inr"):
-        proj_list = [{
-            "name": filename.rsplit(".", 1)[0].replace("_", " "),
-            "client": "Government / PSU Client",
-            "value_inr": float(extracted["project_value_inr"]),
-            "completion_year": 2024,
-        }]
-    for p in proj_list:
-        if isinstance(p, dict) and p.get("name") and p.get("value_inr"):
-            pval = float(p["value_inr"])
-            if 0 < pval < 50000:
-                pval *= 1e7
-            db.add(CompanyFact(
-                id=uuid.uuid4(),
-                tenant_id=user.tenant_id,
-                fact_category="project",
-                fact_key=str(p["name"])[:120],
-                raw_value=f"{p['name']} ({p.get('client', 'Client')}, ₹{pval / 1e7:.2f} Cr)",
-                numeric_value=pval,
-                json_payload={
-                    "name": p["name"],
-                    "client": p.get("client") or "Public Authority",
-                    "value_inr": pval,
-                    "completion_year": int(p.get("completion_year") or 2024),
-                    "category": "Executed Work",
-                },
-                source_type="document_ai_extracted",
-                source_doc_id=doc_record.id,
-                verification_status="verified",
-                confidence=0.92,
-            ))
-
-    # Certificates
-    if category == "certifications_licenses" or extracted.get("certificate_name"):
-        cert_name = str(extracted.get("certificate_name") or doc_type.replace("_", " ").title())[:120]
-        cert_exp = expiry_dt or datetime(2028, 3, 31)
-        await _upsert_fact_from_doc(
-            "certification",
-            cert_name,
-            f"{cert_name} (Valid until {cert_exp.strftime('%d-%b-%Y')})",
-            None,
-            {"name": cert_name, "issuer": extracted.get("issuer") or "Accredited Body", "doc_ref": filename},
-            cert_exp,
-        )
+    queued = await company_facts.save_proposals(db, user.tenant_id, items, doc=doc_record, filename=filename, source_type="document_ai_extracted")
+    to_confirm = sum(f.fact_category == PENDING for f in queued)
 
     await db.commit()
     await db.refresh(doc_record)
@@ -1265,9 +1050,51 @@ TEXT:
         "analysis_status": doc_record.analysis_status,
         "analysis_summary": doc_record.analysis_summary,
         "extracted_facts": doc_record.extracted_facts_jsonb,
+        "to_confirm": to_confirm,
         "expiry_date": doc_record.expiry_date.isoformat() if doc_record.expiry_date else None,
         "created_at": doc_record.created_at.isoformat(),
     }
+
+
+# ── 7. Details waiting for the user's confirmation ───────────────────
+
+class PendingConfirmRequest(BaseModel):
+    fields: dict[str, Any] = Field(default_factory=dict)
+
+
+async def _pending_fact(db: AsyncSession, tenant_id: uuid.UUID, fact_id: uuid.UUID) -> CompanyFact:
+    fact = (await db.execute(select(CompanyFact).where(CompanyFact.id == fact_id, CompanyFact.tenant_id == tenant_id).with_for_update()
+                             )).scalar_one_or_none()
+    if fact is None or fact.verification_status not in company_facts.READ_STATUSES:
+        raise HTTPException(status_code=404, detail="This detail is no longer waiting.")
+    return fact
+
+
+@router.get("/pending")
+async def list_pending_details(db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Details read from documents that the user has not confirmed. They are not used as proof until then."""
+    facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id).order_by(CompanyFact.created_at))).scalars().all()
+    names = dict((await db.execute(select(CompanyDocument.id, CompanyDocument.filename).where(CompanyDocument.tenant_id == user.tenant_id))).all())
+    return [{**v, "filename": names.get(f.source_doc_id) or v["filename"]} for f in company_facts.waiting(facts) for v in [company_facts.view(f)]]
+
+
+@router.post("/pending/{fact_id}/confirm")
+async def confirm_pending_detail(fact_id: uuid.UUID, body: PendingConfirmRequest, db: AsyncSession = Depends(get_db),
+                                 user: CurrentUser = Depends(get_current_user)):
+    fact = await _pending_fact(db, user.tenant_id, fact_id)
+    try:
+        row = await company_facts.confirm(db, fact, body.fields)
+    except company_facts.NotReady as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await db.commit()
+    return {"id": str(row.id), "status": "confirmed"}
+
+
+@router.post("/pending/{fact_id}/reject")
+async def reject_pending_detail(fact_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    await db.delete(await _pending_fact(db, user.tenant_id, fact_id))
+    await db.commit()
+    return {"id": str(fact_id), "status": "removed"}
 
 
 @router.delete("/documents/{doc_id}")
@@ -1276,7 +1103,7 @@ async def delete_company_document(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Remove an uploaded company profile document and its extracted facts."""
+    """Remove a document and the unconfirmed details read from it. What the user confirmed is theirs and stays."""
     res = await db.execute(
         select(CompanyDocument).where(
             CompanyDocument.id == doc_id,
@@ -1291,6 +1118,7 @@ async def delete_company_document(
         delete(CompanyFact).where(
             CompanyFact.tenant_id == user.tenant_id,
             CompanyFact.source_doc_id == doc_id,
+            CompanyFact.verification_status.in_(company_facts.READ_STATUSES),
         )
     )
     await db.delete(doc_rec)

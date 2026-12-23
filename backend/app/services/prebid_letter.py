@@ -180,6 +180,8 @@ def build_docx(tender: Any, sender: Sender, queries: list[dict], today: date | N
             put(row.cells[2], q["existing_provision"])
             put(row.cells[3], q["requested_relaxation"])
             put(row.cells[3], q["justification"])
+        for col, w in zip(table.columns, widths):
+            col.width = w
         for row in table.rows:
             for cell, w in zip(row.cells, widths):
                 cell.width = w

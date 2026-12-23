@@ -28,6 +28,7 @@ from app.models import (
     Tender,
     TenderRequirement,
 )
+from app.services.compliance_rules import UNCONFIRMED
 from app.services.llm_router import LLMTier, get_llm_router
 
 logger = structlog.get_logger(__name__)
@@ -112,7 +113,7 @@ class ParallelSwarmReviewBoard:
         corrigenda = corr_res.scalars().all()
 
         facts_res = await self.db.execute(
-            select(CompanyFact).where(CompanyFact.tenant_id == self.tenant_id)
+            select(CompanyFact).where(CompanyFact.tenant_id == self.tenant_id, CompanyFact.verification_status.notin_(UNCONFIRMED))
         )
         facts = facts_res.scalars().all()
 
