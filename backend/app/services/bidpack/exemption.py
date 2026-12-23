@@ -6,6 +6,7 @@ EMD to a firm like this one and nothing in the documents that limits it.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from app.services.bidpack.fields import real
@@ -31,6 +32,28 @@ _ELIGIBLE = re.compile(r"eligible|entitled|exempt|avail|छूट", re.I)
 
 
 _PROOF = re.compile(r"[^.;]{0,60}?\b(?:documents?|certificates?|proof|cop(?:y|ies)|evidence|declaration)\b", re.I)
+
+
+# "Udyam registration for the tendered item" says what every certificate must cover. It limits the relief to no kind of firm.
+_THE_ITEM = re.compile(r"(?<=registration)\s+(?:certificate\s+)?(?:for|of)\s+(?:the\s+)?(?:tendered|quoted|offered|relevant)\s+(?:items?|goods|products?|stores?|services?)\b", re.I)
+
+
+@dataclass
+class _ItemLess(Sentence):
+    said: str = ""
+
+    def cite(self) -> dict:
+        return {"doc_id": self.doc_id, "page": self.page, "quote": self.said[:400]}
+
+
+class _Row:
+    """A requirement with the words about the item left out."""
+    def __init__(self, r: Any):
+        self._r = r
+        self.exact_snippet = _THE_ITEM.sub("", getattr(r, "exact_snippet", None) or "") or None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._r, name)
 
 
 def _must_pay(text: str) -> bool:
@@ -71,7 +94,9 @@ def read(tender: Any, facts: list[Any], requirements: list[Any], corpus: Corpus)
     """
     from app.services.compliance_rules import company_msme_activity, company_msme_category, nit_mse_emd_relaxation, tender_procurement_kind
 
-    rows = [s for s in corpus.items if _EMD.search(s.context) or ((_MSE.search(s.text) or _STARTUP.search(s.text)) and _RELIEF.search(s.text))]
+    requirements = [_Row(r) for r in requirements]
+    items = [_ItemLess(s.doc_id, s.page, _THE_ITEM.sub("", s.text), s.lead, s.detail, s.text) if _THE_ITEM.search(s.text) else s for s in corpus.items]
+    rows = [s for s in items if _EMD.search(s.context) or ((_MSE.search(s.text) or _STARTUP.search(s.text)) and _RELIEF.search(s.text))]
     # The requirement rows can come from a page we could not read ourselves.
     seen = [*rows, *(Sentence(str(getattr(r, "source_doc_id", None) or ""), getattr(r, "page_number", None) or 0, r.exact_snippet) for r in requirements if getattr(r, "exact_snippet", None))]
     texts = [s.context for s in rows]
@@ -102,7 +127,8 @@ def read(tender: Any, facts: list[Any], requirements: list[Any], corpus: Corpus)
         if rank(own) > rank(mse) or not is_mse:
             best = {**own, "as": "startup"}
     said = best.pop("said", None)
-    return {"as": "mse", "why": "", "fix": "", **best, "mse": is_mse, "startup": startup_no is not None, "startup_no": startup_no or "", "quote": said.cite() if said and said.page else None}
+    return {"as": "mse", "why": "", "fix": "", **best, "mse": is_mse, "startup": startup_no is not None, "startup_no": startup_no or "", "quote": said.cite() if said and said.page else None,
+            "item": best.get("sure") == "clear" and isinstance(said, _ItemLess)}
 
 
 def _not_an_mse(category: str | None, facts: list[Any], startup: bool) -> dict:

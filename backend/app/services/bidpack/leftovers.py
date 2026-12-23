@@ -94,7 +94,7 @@ def _asks(s: Sentence, text: str, near: bool, listed: bool) -> bool:
     # "Submit an affidavit: I/We undertake that..." asks; the words of a form alone do not.
     if (words := _FORM_TALK.search(text)) and _GIVE.search(text[:words.start()]) and _STRONG.search(text[:words.start()]):
         text = text[:words.start()]
-    if len(text) < 6 or _BROKEN_HINDI.search(text) or _MONEY.search(text[:110]) and _INSTRUMENT.search(text) or _FORM_TALK.search(text) or _OTHERS.search(text) or asking.not_now(text):
+    if len(text) < 6 or _BROKEN_HINDI.search(text) or _MONEY.search(text[:110]) and _INSTRUMENT.search(text) or _FORM_TALK.search(text) or _OTHERS.search(text) or lists.FOLDER.search(text) or asking.not_now(text):
         return False
     if s.lead and lists.for_the_bid(s.lead) and not asking.of_conditions(s.lead):
         return not _LATER.search(text[:160])

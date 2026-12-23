@@ -37,7 +37,8 @@ class FormContext:
     mse_quote: str = ""                                       # the tender's own words giving the exemption, when they are plain
     relief_as: str = "mse"                                    # who claims it: "mse" | "startup"
     startup_no: str = ""
-    validity: dict | None = None                              # {"days", "since"} as read in the tender
+    validity: dict | None = None                              # {"days", "since", "months"} as read in the tender
+    debar_years: int | None = None                            # how far back the tender wants the statement on blacklisting
 
 
 Builder = Callable[[Filler, FormContext], list[dict]]
@@ -80,6 +81,9 @@ def validity_phrase(f: Filler, c: FormContext) -> list[dict]:
         stated = c.validity if c.validity and str(c.validity.get("days")) == f.value("bid_validity_days") else None
         since = f" from {stated['since']}" if stated and stated.get("since") else ""
         return [run("a period of "), f.get("bid_validity_days"), run(f" days{since}" + (", as stated in the tender" if stated else ""))]
+    if c.validity and c.validity.get("months") and not c.validity.get("conflict"):
+        since = f" from {c.validity['since']}" if c.validity.get("since") else ""
+        return [run(f"a period of {c.validity['months']}{since}, as stated in the tender")]
     return [run("the period stipulated in the tender documents")]
 
 
@@ -114,7 +118,8 @@ def non_blacklisting(f: Filler, c: FormContext) -> list[dict]:
     points = [
         [run("I am the authorised signatory of M/s "), f.get("company_name"), run(" (the \"Bidder\") and am competent to make this statement on its behalf.")],
         [run("The Bidder has not been debarred, blacklisted, or suspended by any Central or State Government department, public sector undertaking, autonomous body or "
-             "local body as on the date of submission of the bid for Tender No. "), f.get("tender_ref"), run(".")],
+             "local body " + (f"during the last {c.debar_years} year{'s' if c.debar_years > 1 else ''}, and no such order is in force" if c.debar_years else "") + (" " if c.debar_years else "")
+             + "as on the date of submission of the bid for Tender No. "), f.get("tender_ref"), run(".")],
         [run("If this statement is found to be false, the tender inviting authority may reject the bid and take action as provided in the tender documents.")],
     ]
     out = [*_title("AFFIDAVIT / DECLARATION REGARDING NON-BLACKLISTING", note), _particulars(f), para(who, align="j"),
@@ -124,6 +129,17 @@ def non_blacklisting(f: Filler, c: FormContext) -> list[dict]:
     return [*out, para(run("DEPONENT", b=True), align="r"), para(run("VERIFICATION", b=True)),
             para([run("Verified at "), f.get("place"), run(f" on {LINE} that the contents of paragraphs 1 to 3 above are true to my knowledge and belief and that nothing material has been concealed.")], align="j"),
             para(run("DEPONENT", b=True), align="r"), para(run("(Space for the Notary's attestation, seal and register number)", i=True))]
+
+
+def no_relative(f: Filler, c: FormContext) -> list[dict]:
+    note = "(On non-judicial stamp paper of the value applicable in your State, to be sworn before a Notary Public)" if c.stamp_paper else "(On the bidder's letterhead)"
+    points = [
+        [run("I, "), f.get("signatory_name"), run(", am the authorised signatory of M/s "), f.get("company_name"), run(" (the \"Bidder\").")],
+        [run("No near relative of the proprietor, any partner or any director of the Bidder is working in the office that invited this tender, in any post named in the tender conditions on near relatives.")],
+        [run("We will inform the tender inviting authority at once if this changes before the work is completed.")],
+    ]
+    return [*_title("DECLARATION: NO NEAR RELATIVE IN THE DEPARTMENT", note), *_to(f), *_subject(f, "Declaration on near relatives for"),
+            *[para([run(f"{i}.  "), *p], align="j") for i, p in enumerate(points, 1)], *_sign(f)]
 
 
 def no_deviation(f: Filler, c: FormContext) -> list[dict]:
@@ -349,6 +365,8 @@ SPECS: list[FormSpec] = [
     FormSpec("no_deviation", "Acceptance of conditions, no deviation", no_deviation,
              r"(?:no|nil|without\s+any|zero)[\s-]*deviation|unconditional\s+acceptance|accept(?:ance)?\s+(?:o[fn]\s+)?(?:all\s+)?(?:the\s+)?(?:(?:tender|commercial)\s+)?(?:terms|conditions)"),
     FormSpec("non_blacklisting", "Non-blacklisting declaration", non_blacklisting, r"(?:declar|undertak|affidavit|certif|self)[^.;]{0,160}(?:black\s*-?\s*list|debar)|\b(?:not|never|nor|no)\b[^.;]{0,60}(?:black\s*-?\s*list|debar)|(?:black\s*-?\s*list|debar)\w*[^.;]{0,80}(?:declaration|undertaking|affidavit|certificate)|ब्लैक\s*लिस्ट|काली\s+सूची"),
+    FormSpec("no_relative", "Declaration: no near relative in the department", no_relative,
+             r"(?:affidavit|declar\w+|undertak\w+|certificate|statement)[^.;]{0,140}(?:near\s+|close\s+|blood\s+)?relat(?:ives?|ions?)\b(?!\s+to\b)|no\s*-?\s*relation(?:ship)?\s+certificate|near\s+relat(?:ives?|ions?)[^.;]{0,120}(?:affidavit|declaration|undertaking|certificate)"),
     FormSpec("turnover", "Turnover certificate for your CA", turnover, r"turn\s*-?over|टर्नओवर|total\s+(?:\w+\s+)?value\s+of\s+(?:\w+\s+){0,4}works?\s+performed", third="ca", letterhead=False),
     FormSpec("similar_works", "Statement of similar works", similar_works, r"similar\s+(?:nature|works?|completed)|lists?\s+of\s+works?\s+executed|completed\s+(?:\w+\s+){0,2}works?|experience\s+(?:certificate|of\s+\w+\s+works?)|कार्य\s+(?:का\s+)?अनुभव|समान\s+(?:प्रकृति|कार्य)|समरूप\s+कार्य|पूर्ण\s+कि\S+\s+(?:गए\s+|गये\s+)?कार्य"),
     FormSpec("performance_report", "Client's performance report", performance_report, r"performance\s+report|report\s+from\s+the\s+client", third="client", letterhead=False),

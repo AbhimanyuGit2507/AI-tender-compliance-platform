@@ -38,10 +38,10 @@ class Sentence:
         return {"doc_id": self.doc_id, "page": self.page, "quote": self.text[:400]}
 
 
-_MARK = re.compile(r"\s*(?P<m>\(?(?:\d{1,2}(?:\.\d{1,2}){0,3}|[०-९]{1,2})[.)]|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)|(?:[ivx]{1,5}|[a-z]|[A-Z]|[IVX]{2,5}|[क-ह])\.|\d{1,2}(?:\.\d{1,2}){1,3}|[•●▪◦➢➤✓*–-]|\d{1,2})(?=\s)\s*")
+_MARK = re.compile(r"\s*(?P<m>[ivx]{1,8}(?=\s+[A-Z])|\(?(?:\d{1,2}(?:\.\d{1,2}){0,3}|[०-९]{1,2})[.)]|\(?(?:[ivx]{1,8}|[IVX]{1,8}|[a-zA-Z]|[क-ह])\)|(?:[ivx]{1,8}|[a-z]|[A-Z]|[IVX]{2,8}|[क-ह])\.|\d{1,2}(?:\.\d{1,2}){1,3}|[•●▪◦➢➤✓*–-]|\d{1,2})(?=\s)\s*")
 # A line that starts with one of the marks begins a new item. A bare number does so only before a capital, so that
 # "during the last" + "7 years" broken over two lines stays one sentence.
-_LINE_MARK = re.compile(r"\n(?=[ \t]*(?:\(?\d{1,2}(?:\.\d{1,2}){0,3}[.)]\s|\(?[०-९]{1,2}[.)]\s|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)\s|(?:[ivx]{1,5}|[a-z]|[A-Z]|[क-ह])\.\s|[•●▪◦➢➤✓*–-]\s|"
+_LINE_MARK = re.compile(r"\n(?=[ \t]*(?:\(?\d{1,2}(?:\.\d{1,2}){0,3}[.)]\s|\(?[०-९]{1,2}[.)]\s|\(?(?:[ivx]{1,8}|[IVX]{1,8}|[a-zA-Z]|[क-ह])\)\s|(?:[ivx]{1,8}|[a-z]|[A-Z]|[क-ह])\.\s|[ivx]{1,8}\s+[A-Z]|[•●▪◦➢➤✓*–-]\s|"
                         r"\d{1,2}(?:\.\d{1,2}){0,3}\s+(?!(?:Days?|Months?|Years?|Weeks?|Lakhs?|Lacs?|Crores?|Cr|Nos\b|No\.|Hours?|Hrs|MB|KM|Km|MT|DAYS|MONTHS|YEARS)\b)[A-Z\"“\u0900-\u097f]))")
 _LIST_INTRO = re.compile(r":\s*[-–]*\s*$|\bfollowings?\b|:\s*\(\s*please\s+(?:attach|enclose|upload|submit)|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|\blist\s+of\s+(?:\w+\s+){0,2}(?:documents?|papers|enclosures)|निम्न\S*|नीचे|अधोलिखित", re.I)
 # What makes the list one of papers for the bid: a verb of giving, a checklist, or "Cover 1 shall contain".
@@ -53,7 +53,7 @@ _NOT_PAPERS = re.compile(r"form(?:s|ing)?\s+(?:a\s+)?(?:part|integral)|deemed\s+
 _CONTENTS_LINE = re.compile(r"^[^:]{3,140}[a-z)]\s+(?:page\s+)?\d{1,3}(?:\s*[-–]\s*\d{1,3})?$|\.{5,}|(?:check\s*-?\s*list|documents)\s+\d{1,3}\b(?!\s*[.)/])", re.I)
 _PAPER_LINE = re.compile(r"\W*(?:\w+\s+){0,4}?(?:certificates?|cop(?:y|ies)|details|statement|affidavit|undertaking|declaration|list|proof|letter|licen[cs]e)\b(?!.*\b(?:shall|must|should|will)\b)", re.I)
 _HINDI = re.compile(r"[\u0900-\u097f]")
-_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10, "xi": 11, "xii": 12, "xiii": 13, "xiv": 14, "xv": 15}
+_ROMAN = {tens + ones: 10 * a + b for a, tens in enumerate(("", "x", "xx", "xxx")) for b, ones in enumerate(("", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix")) if tens + ones}
 _HINDI_LETTERS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"
 
 
@@ -123,12 +123,17 @@ class ListReader:
             lead = self._carry_on(_place(mark), said)
         elif self.levels and not opens:
             self.levels[-1].plain += 1
-            if self.levels[-1].plain > self.PLAIN:
+            if self.levels[-1].plain > (30 if self._roman() else self.PLAIN):
                 self.levels = []
         if opens and (not lead or re.search(r":\s*[-–]*\s*$|:\s*\(\s*please\b", said, re.I)):
             level = _Level(f"{lead} {said}".strip()[-300:])
             self.levels = [*self.levels, level] if lead else [level]
         return lead
+
+    def _roman(self) -> bool:
+        """The list has run to iii at least. "xviii" after "xvii" is no accident, whatever notes and clause numbers stand between."""
+        at = self.levels[0].at if self.levels else None
+        return bool(at and at[0].startswith("roman") and at[1] >= 3)
 
     def _carry_on(self, places: list[tuple[str, int]], said: str) -> str:
         for follows in (self._next, self._nearly_next):
@@ -143,7 +148,10 @@ class ListReader:
         top = self.levels[-1]
         inside = next((p for p in places if p[1] <= 1 and top.at and p[0] != top.at[0]), None)
         if inside is None or len(self.levels) > 3:
-            self.levels = []
+            if self._roman():
+                self.levels[-1].plain += 1
+            else:
+                self.levels = []
             return ""
         self.levels.append(_Level(top.lead, inside, detail=True))
         self.detail = True
@@ -296,6 +304,15 @@ def _hundreds(text: str) -> str:
     return re.sub(r"\b(?:(?P<a>[a-z]+)[\s-]+)?(?P<b>[a-z]+)\s+per\s*cent\b", words, t, flags=re.I)
 
 
+_NO_EMD = r"(?:EMD|earnest\s+money(?:\s+deposit)?|bid\s+security)\W{0,4}(?:\(EMD\)\W{0,4})?(?:amount\W{0,4})?(?:is\s+|shall\s+be\s+)?(?:nil\b|not\s+(?:applicable|required)|exempted\s+for\s+all)|\bno\s+(?:EMD|earnest\s+money|bid\s+security)\b[^.;]{0,30}\b(?:required|applicable|needed)|bid\s+secur\w+\s+declaration\s+(?:in\s+lieu|instead)"
+
+
+def _asks_emd(c: Corpus) -> Sentence | None:
+    """The line that asks for the EMD itself."""
+    return next((s for s in c.items if re.search(_EMD_WORD, s.text, re.I) and re.search(r"\b(?:shall|must|should|has\s+to|have\s+to|to\s+be|is\s+to|required)\b[^.;]{0,80}\b(?:deposit|submit|furnish|paid|pay\b|accompan|enclos|upload)|\baccompanied\s+(?:by|with)", s.text, re.I)
+                 and not re.search(r"successful|refund|return|forfeit|exempt|performance", s.text, re.I)), None)
+
+
 def emd_rules(c: Corpus) -> dict[str, Any]:
     """
     {"validity": {"days", "days_max", "from": "bid_validity" | "opening" | "date" | "unclear", ...cite}, "validities": [every period stated],
@@ -326,6 +343,10 @@ def emd_rules(c: Corpus) -> dict[str, Any]:
         out["ways"] = ways
     if split := emd_payment.parts(c.items):
         out["parts"] = split
+    if least := emd_payment.share(c.items):
+        out["share"] = least
+    if not re.search(_NO_EMD, c.text(), re.I) and (s := _asks_emd(c)):
+        out["asked"] = s.cite()
     if sums := emd_payment.amounts(c.items):
         out["amounts"] = sums
     return out

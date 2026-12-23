@@ -236,6 +236,8 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
     out: list[Check] = []
     if fee and fee.state == pk.NEEDS_YOU:
         out.append(Check("tender_fee", BLOCKER, f"{fee.title}: receipt missing", "", "Your papers", fee.note, item_ids=["tender-fee"]))
+    if item and not need and item.state == pk.NEEDS_YOU:
+        out.append(Check("emd", WARNING, "The amount of the EMD is not known", "The tender asks for an EMD, but we could not read one amount for it.", "Tender details", item.note, _cite(item.source), ["emd"]))
     if not need or not item:
         return out
     rules = (sources.get("rules") or {}).get("emd") or {}
@@ -245,7 +247,7 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
         said = sources.get("mse") or {}
         who = "startup" if said.get("as") == "startup" else "micro / small"
         if said.get("outcome") == "exempt" and said.get("sure") == "clear":
-            return [*out, Check("emd", OK, "EMD exemption claimed", "Your request and certificate go in the file.", citation=_cite(said.get("quote")))]
+            return [*out, Check("emd", OK, "EMD exemption claimed", "Your request and certificate go in the file." + (" Your certificate must cover this item." if said.get("item") else ""), citation=_cite(said.get("quote")))]
         maybe = said.get("outcome") == "exempt" or (said.get("outcome") == "unknown" and said.get("sure") != "denied" and (said.get("mse") or said.get("startup")))
         if maybe:
             return [*out, Check("emd_exemption", WARNING, "Check the EMD exemption", said.get("why") or "This tender does not give the exemption in clear words.", where,
@@ -274,9 +276,17 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
         out.append(Check("emd_amount", WARNING, "Check the parts of the EMD", f"{said}The tender asks for Rs. {group(need)}.", where, "Remove any part that was recorded twice.", item_ids=["emd"]))
     elif higher := next((x for x in rules.get("amounts") or [] if x["value"] > amount), None):
         out.append(Check("emd_amount", WARNING, "The tender also names a higher EMD", f"You recorded Rs. {group(amount)}. One line says Rs. {group(higher['value'])}.", where, "Read the line. It may be for another part of the tender.", _cite(higher), ["emd"]))
+    if least := rules.get("share"):
+        # "At least 50% in another form, the balance by bank guarantee."
+        other = need * least["percent"] / 100
+        other = min(other, least["cap"]) if least["cap"] else other
+        guaranteed = sum(a for a, x in zip(amounts, rows) if x.mode == "bg")
+        if guaranteed and amount >= need and amount - guaranteed < other:
+            out.append(Check("emd_mode", BLOCKER, "Too much of the EMD is a bank guarantee", f"At least Rs. {group(other)} must be given in another form. You recorded Rs. {group(amount - guaranteed)}.", where,
+                             "Give that part as the tender says, and only the balance as a bank guarantee.", _cite(least), ["emd"]))
     found: dict[str, Check] = {}   # one finding of a kind, the gravest of all parts
     for row in rows:
-        for check in [*_emd_way(rules.get("ways"), row.mode, where), *_emd_validity(i, sources, rules, row, now, where)]:
+        for check in [*_emd_way(rules.get("ways"), row.mode, where, bool(rules.get("share"))), *_emd_validity(i, sources, rules, row, now, where)]:
             if check.id not in found or check.severity == BLOCKER:
                 found[check.id] = check
     out += found.values()
@@ -315,7 +325,7 @@ def _emd_validity(i: pk.Inputs, sources: dict, rules: dict, row: Any, now: datet
     return out
 
 
-def _emd_way(ways: dict | None, mode: str, where: str) -> list[Check]:
+def _emd_way(ways: dict | None, mode: str, where: str, shared: bool = False) -> list[Check]:
     """The form in which the EMD was given against the forms the tender takes."""
     if not ways:
         return []
@@ -328,7 +338,7 @@ def _emd_way(ways: dict | None, mode: str, where: str) -> list[Check]:
         return [Check("emd_mode", BLOCKER, "The tender does not take this form of EMD", f"You recorded: {took}." + (f" The tender takes: {takes}." if takes else ""), where, fix, _cite(ways["no_cite"] if mode in ways["refused"] else ways["cite"]), ["emd"])]
     if given and mode not in given:
         return [Check("emd_mode", WARNING, "Check the form of the EMD", f"You recorded: {took}. The tender names: {takes}.", where, "Read the EMD clause. Some departments refuse any other form.", _cite(ways["cite"]), ["emd"])]
-    if mode in ways["part"]:
+    if mode in ways["part"] and not shared:
         return [Check("emd_mode", WARNING, "Only a part of the EMD may be a bank guarantee", "The tender takes it for a part of the amount, by our reading.", where, "Read the clause and check how much must be given in another form.", _cite(ways["cite"]), ["emd"])]
     return []
 

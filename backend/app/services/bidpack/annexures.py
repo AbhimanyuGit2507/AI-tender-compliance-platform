@@ -29,6 +29,13 @@ _SCHEDULE_FORM = re.compile(r"certificate|affidavit|declaration|under\s?taking|i
 # "(Proforma –V)." on a line of its own closes a clause; it heads nothing.
 _IN_BRACKETS = re.compile(r"^\([^()]*\)?\s*\.$")
 _NO_FORM = re.compile(r"^\W*(?:general\s+)?(?:instructions?|guidelines?|guidance|procedure)\b", re.I)
+_DELETED = re.compile(r"^\W*(?:deleted|not\s+(?:applicable|used)|omitted|void|हटाया\s+गया)\W*$", re.I | re.M)
+# A form to fill in by hand when we cannot copy it: a table or questions about the bidder, not a list, a rule or a schedule of the contract.
+_ABOUT_BIDDER = re.compile(r"\bdetails?\s+(?:of|about)|experience|turn\s*-?over|personnel|\bstaff\b|\bequipment|\bmachinery|\bplant\b|similar|works?\s+(?:in\s+hand|executed|completed|done)|commitments?|financial|\bnet\s*-?\s*worth|\bstatement\b|(?:bidder|tenderer|applicant|firm|party|contractor|company)'?s?\s+(?:\w+\s+)?(?:information|profile|particulars|name)|"
+                           r"general\s+information|capabilit|certificate|affidavit|declaration|undertaking|\bletter\b|\bresume|bio-?\s?data|\bCV\b|bid\s+details|bank\s+account|electronic\s+transfer|NEFT|RTGS|litigation|non[\s-]*performance|saleable\s+form|check\s*-?\s*list|organi[sz]ation|service\s+cent|शपथ|घोषणा|प्रमाण|विवरण|अनुभव", re.I)
+_NOT_ABOUT_BIDDER = re.compile(r"\bapproved\b|\bmakes?\s+of\b|abbreviat|terms\b|conditions|introduction|technical\s+param|spares?\b|accessor|labou?r\s+(?:camp|regulation|and\b)|regulations|rules\b|break\s*-?\s*up|schedule\s+for\s+pay|complaint|installation|progress|to\s+be\s+(?:filled\s+up\s+by\s+(?:the\s+)?(?:tender|depart|office)|executed\s+by\s+the\s+contractor)|"
+                               r"tender\s+issuing|instructions|works\s+and\s+prices|bill\s+of\s+quantit|price\s+schedule|cost\b|charges|recover|arbitrat|fitness|villages|removal\s+of\s+defects|disqualification|payment\s+disburs|evaluation\s+of|assessment|specification|drawings|data\s+by\s+purchaser|INR|agreement\s+to\s+be|water\s+demand|\bpumps?\b|treatment\s+plant|pro-?rata|equipments?\s+to\s+be\s+deployed|project\s+(?:capacity|location)", re.I)
+_BLANK_TABLE = re.compile(r"\bS(?:r|l)?\W{0,3}\s*N\W?\s*o?\b|name\s+(?:of|and|&)|\[\s*insert|signature|\bsign\b|\bseal\b|yes\s*/\s*no|_{4,}|\.{6,}|…{2,}", re.I)
 _UNLABELLED = re.compile(
     r"^\W*(?:(?:draft|model|sample|standard|specimen|prescribed)\s+)?(?:"
     r"(?:pro-?\s?forma|format|form|specimen|draft)\s+(?:of|for)\s+\w.*"
@@ -36,13 +43,15 @@ _UNLABELLED = re.compile(
     r"|(?:pre[\s-]*contract\s+)?integrity\s+pact\b.*|tender\s+acceptance\s+letter.*|(?:bid|tender)\s+(?:form|submission\s+(?:form|letter))\b.*"
     r"|letter\s+of\s+(?:transmittal|bid|tender|submission|authori[sz]ation|authority|undertaking)\b.*"
     r"|(?:bid|tender)[\s-]+secur\w+\s+declaration\b.*|(?:format\s+of\s+)?power\s+of\s+attorney\b.*"
-    r"|(?:price|financial|commercial)\s+bid(?:\s+(?:form|format|letter|undertaking))?|bank\s+guarantee\s+(?:form|format|pro-?forma)\b.*"
+    r"|(?:price|financial|commercial|technical)\s+bid(?:\s+(?:form|format|letter|undertaking))?|price\s+schedule\s+form|technical\s+compliance\s+(?:of|by|statement|sheet)\b.*|(?:\w+\s+){1,5}format|bank\s+guarantee\s+(?:form|format|pro-?forma)\b.*"
     r"|(?:शपथ\s*पत्र|घोषणा\s*पत्र|वचन\s*पत्र).*)$", re.I)
 # Words after the number that make the line a sentence about the form, not its heading.
 _REFERENCE = re.compile(r"^\s*(?:,|;|\)|and\b|or\b|&|to\s+(?:this|the)\b|of\s+(?:the|this)\b|shall\b|should\b|is\b|are\b|must\b|may\b|will\b|in\s+(?:the|this|cover|a)\b|"
                         r"as\b|above\b|below\b|enclosed\b|attached\b|given\b|which\b|with\b|duly\b|has\b|have\b|for\s+(?:details|reference)\b|"
                         r"के\s+अनुसार|में\b|पर\b)", re.I)
 _DANGLING = re.compile(r"(?:\b(?:in|per|at|vide|see|the|and|with|to|of|as|or|by|under|refer|enclosed|prescribed|given|format|proforma|for|on)|,|के|में)\s*$", re.I)
+# A chapter number alone on its line: the name of the chapter stands below it, in any type.
+_CHAPTER = re.compile(r"^\W*(?:chapter|section)\s*[-–—:.]?\s*(?:\d{1,2}|[IVXL]{1,6})\W*$", re.I)
 _SECTION = re.compile(r"^\W*(?:(?:SECTION|CHAPTER|VOLUME|PART)\s*[-–—:.]?\s*(?:[IVXL]{1,6}|\d{1,2}|[A-Z])\b(?!\s*[a-z])|"
                       r"(?:GENERAL|SPECIAL|PARTICULAR|ADDITIONAL)\s+(?:TERMS\s+(?:AND|&)\s+)?CONDITIONS\b|TECHNICAL\s+SPECIFICATIONS?\b|"
                       r"(?:SCHEDULE|BILL)\s+OF\s+QUANTIT|SCOPE\s+OF\s+WORK\b|अध्याय|खण्ड\s*[-–]?\s*\S{1,3}\s*$)")
@@ -65,6 +74,7 @@ _AFTER_AWARD = re.compile(
 _NOT_AFTER_AWARD = re.compile(r"form\s+of\s+(?:tender|bid)|integrity|joint\s+venture|\bJV\b|consorti|non[\s-]*disclosure|earnest|bid\s+security|\bEMD\b|undertak|declar|willing", re.I)
 _FINANCIAL = re.compile(r"(?:price|financial|commercial)\s+(?:bid|offer|proposal|schedule|part)|schedule\s+of\s+(?:rates|prices)|\bBOQ\b|bill\s+of\s+quantit|"
                         r"(?:rate|price)\s+(?:quoted|quotation)|quoted\s+(?:rate|price|percentage)|\b(?:rate|price|cost)\s+(?:analysis|break\s*-?\s*(?:up|down))|analysis\s+of\s+rates?|वित्तीय\s+(?:बोली|निविदा)", re.I)
+_MONEY_HEAD = re.compile(r"^\W*(?:PRICE|FINANCIAL|COMMERCIAL|Price|Financial|Commercial)\s+(?:BID|Bid|PART|Part|OFFER|Offer|PROPOSAL|Proposal)\b[^\n.]{0,30}$", re.M)
 _FEE = re.compile(r"earnest\s+money|bid[\s-]*secur|\bEMD\b|tender\s+fee|cost\s+of\s+tender|बयाना", re.I)
 
 # What a form is about. Used to avoid making our own version of a form the tender already prescribes.
@@ -148,6 +158,7 @@ class Annexure:
     check_original: bool = False  # the copy may differ from the page: the user should compare
     start_line: str = ""
     stop_line: str = ""
+    top: bool = False             # its heading opens a page
 
     @property
     def name(self) -> str:
@@ -229,6 +240,7 @@ class _Mark:
     key: str
     title: str
     raw: str
+    top: bool = False
 
 
 def _schedule(lines: list[str], real: list[int], pos: int) -> tuple[int, str, str, str] | None:
@@ -291,18 +303,30 @@ def _marks(texts: list[str], furniture: set[str]) -> tuple[list[_Mark], list[tup
                         break
                     title = f"{title} {nxt}".strip()
                     j += 1
-                page_marks.append(_Mark(pno, i, label, key, re.sub(r"\s+", " ", title).strip(" :-–"), s))
+                # "TECHNICAL BID" above "Annexure-I" is the name of the form.
+                if re.fullmatch(r"\W*(?:technical|financial|price|commercial)\s+bid\W*", prev, re.I) and _caps(prev):
+                    title = f"{prev.strip(' :-–')} {title}".strip()
+                page_marks.append(_Mark(pno, i, label, key, re.sub(r"\s+", " ", title).strip(" :-–"), s, pos <= 2))
                 continue
-            if pos <= 4 and _UNLABELLED.match(s) and (_caps(s) or re.match(r"(?i)\W*(?:pro-?\s?forma|format|form)\s+(?:of|for)", s)) \
+            if _CHAPTER.match(s):
+                stops.append((pno, i, s))
+                continue
+            if pos <= 4 and _UNLABELLED.match(s) and (_caps(s) or _CHAPTER.match(prev) or re.match(r"(?i)\W*(?:pro-?\s?forma|format|form)\s+(?:of|for)", s)) \
                     and not s.endswith((".", ",", ";")) and len(s) <= 120 and not _TOC_LINE.search(s) and not (prev and _DANGLING.search(prev)):
                 if not (page_marks and page_marks[-1].page == pno):
-                    page_marks.append(_Mark(pno, i, "", "", re.sub(r"\s+", " ", s).strip(" :-–*"), s))
+                    # "AFFIDAVIT", "UNDERTAKING": what it is about stands in brackets below.
+                    below = lines[real[pos + 1]].strip() if pos + 1 < len(real) else ""
+                    about = f" {below}" if re.fullmatch(r"\W*(?:affidavit|undertaking|declaration)\W*", s, re.I) and re.fullmatch(r"\([^()]{5,80}\)", below) and not _ON_PAPER.match(below) and not re.search(r"letter\s*-?\s*head|stamp", below, re.I) else ""
+                    page_marks.append(_Mark(pno, i, "", "", re.sub(r"\s+", " ", s + about).strip(" :-–*"), s, pos <= 2))
                 continue
             if _SECTION.match(s) and _caps(s) and len(s) < 110 and not _TOC_LINE.search(s):
                 stops.append((pno, i, s))
         # A page that lists many forms and shows none is a contents page.
         if len(page_marks) >= 3 and len(real) < len(page_marks) * 5:
-            continue
+            # Unless its own heading comes back in the list: "Form 15: Bid Details" names Forms 1 to 15.
+            if not (page_marks[0].top and sum(x.key == page_marks[0].key for x in page_marks) > 1):
+                continue
+            page_marks = page_marks[:1]
         marks.extend(page_marks)
     return marks, stops
 
@@ -337,6 +361,8 @@ def find_annexures(docs: list[DocPages]) -> list[Annexure]:
                 body.extend(part)
             text = "\n".join(body).strip()
             rest = text[len(m.raw):].strip()
+            if _DELETED.match(m.title) or _DELETED.search(rest[:200]) and len(rest) < 1500 or re.search(r"\bdeleted\b", m.title, re.I):
+                continue
             if len(rest) < 60:
                 continue
             hits = sum(bool(rx.search(line)) for rx in _SIGNALS for line in [text])
@@ -354,12 +380,12 @@ def find_annexures(docs: list[DocPages]) -> list[Annexure]:
                 continue
             a = Annexure(id=key, label=m.label, title=title[:180], doc_id=d.doc_id, filename=d.filename, page_start=m.page,
                          page_end=page_end, text=text, fillable=fillable, is_corrigendum=d.is_corrigendum,
-                         start_line=m.raw, stop_line=end[2] if end and end[0] <= last else "")
+                         start_line=m.raw, stop_line=end[2] if end and end[0] <= last else "", top=m.top)
             old = found.get(key)
             if old and not d.is_corrigendum:
                 if old.doc_id == d.doc_id and old.title and a.title and normalize(old.title) != normalize(a.title) and a.fillable and old.fillable:
                     a.id = key = f"{key}-p{m.page}"  # two different forms with the same number: keep both
-                elif (old.fillable, len(old.text)) >= (a.fillable, len(a.text)):
+                elif (old.fillable, old.top, len(old.text)) >= (a.fillable, a.top, len(a.text)):
                     continue
             elif old:
                 a.fillable = a.fillable or old.fillable
@@ -369,15 +395,51 @@ def find_annexures(docs: list[DocPages]) -> list[Annexure]:
 
 # ── What kind of paper it is ─────────────────────────────────────────
 
+def by_hand(a: Annexure) -> bool:
+    """A form for the bidder that we cannot fill or copy safely, but which still belongs in the bid."""
+    if a.fillable or cover_kind(a) != "technical" or a.page_end - a.page_start > 4:
+        return False
+    head = f"{a.title} {a.text[len(a.start_line):][:160]}"
+    if _NOT_ABOUT_BIDDER.search(a.title) or _NOT_ABOUT_BIDDER.search(head) and not _ABOUT_BIDDER.search(a.title):
+        return False
+    form = a.id.startswith(("form-", "proforma-"))
+    return bool((_ABOUT_BIDDER.search(head) or form and re.search(r"\bT-?\d", a.label)) and _BLANK_TABLE.search(a.text) or form and re.search(r"-{12,}", a.text))
+
+
 def topics(a: Annexure) -> list[str]:
     """What the form is about: from its title, else from the first lines of its text."""
     by_title = [k for k, rx in TOPICS.items() if rx.search(a.title)]
-    return by_title or [k for k, rx in TOPICS.items() if rx.search(a.text[:600])][:2]
+    # A technical bid form asks for many papers in rows; its first row is not what it is about.
+    if not by_title and re.search(r"technical\s+bid", a.title, re.I):
+        return []
+    return by_title or [k for k, rx in TOPICS.items() if k != "jv" and rx.search(a.text[:600])][:2]   # any form may say "in case of a JV"
+
+
+def shown_name(a: Annexure) -> str:
+    """The name of a form we could not copy. Its heading is often only half there: "Proforma I – Name"."""
+    if _ABOUT_BIDDER.search(a.title):
+        return a.name
+    lines = [re.sub(r"\s+", " ", x).strip(" ()\t") for x in a.text[len(a.start_line):].splitlines()[:8]]
+    said = next((x for x in lines if 12 < len(x) < 140 and _ABOUT_BIDDER.search(x)), None)
+    return f"{_readable(a.label)} – {said[:120]}" if said else a.name
+
+
+def only_for(a: Annexure) -> str | None:
+    """Who needs the form at all: "bg" (EMD by bank guarantee), "jv", or "query" (questions put before the bid)."""
+    if re.search(r"clarification|pre-?\s?bid\s+(?:quer|question|meeting)|\bquer(?:y|ies)\b", a.title, re.I):
+        return "query"
+    if TOPICS["jv"].search(a.title):
+        return "jv"
+    guarantee = re.search(r"guarantee", a.title, re.I) or re.search(r"\bbank\s+guarantee|\bguarantee\s+bond", a.text[:300], re.I)
+    return "bg" if guarantee and cover_kind(a) == "fee" else None
 
 
 def cover_kind(a: Annexure) -> str:
     """'fee' | 'technical' | 'financial' | 'after_award'."""
     head = f"{a.title} {a.text[:250]}" if not a.title else a.title
+    # "Form of Bid for Part II" and below it "Financial Part II of Bid": the line under the heading names the cover.
+    if _MONEY_HEAD.search("\n".join(x.strip() for x in a.text.splitlines()[:6] if x.strip())) and not re.search(r"technical|turn\s*-?over|capacity|information|standing", a.title, re.I):
+        return "financial"
     if _AFTER_AWARD.search(head) and not _NOT_AFTER_AWARD.search(head):
         return "after_award"
     # A bank guarantee "for compliance of his obligations under the agreement" is the performance guarantee.
