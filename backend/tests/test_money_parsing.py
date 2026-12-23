@@ -26,6 +26,33 @@ def test_parse_inr_returns_none_without_an_amount(text):
     assert parse_inr(text) is None
 
 
+@pytest.mark.parametrize("text,inr", [
+    ("Rs.1.35 Crore", 13500000), ("Rs.83.20 Lakh", 8320000), ("Rs.2,08,000/-", 208000), ("₹1.35Cr", 13500000),
+    ("INR1,00,000", 100000), ("2,08,000/-", 208000), ("Rs. 45,000, payable online", 45000),
+    ("रु. २,०८,०००/-", 208000), ("१.५ करोड़", 15000000), ("2,50,000 रुपये", 250000), ("रुपये दो लाख आठ हजार मात्र", 208000),
+    ("एक करोड़ पैंतीस लाख रुपये", 13500000), ("Rs. 1 crore 35 lakh", 13500000), ("Rs 1,350000", 1350000),
+    ("Rupees One Crore Thirty Five Lakh only", 13500000), ("245.67 (Rs. in Lakhs)", 24567000),
+    ("EMD (clause 5): Rupees Two Lakh only", 200000), ("37 Lakh (s)", 3700000),
+])
+def test_formats_seen_in_real_notices(text, inr):
+    assert parse_inr(text) == inr
+
+
+@pytest.mark.parametrize("text", [
+    "12.03.2026", "15/03/2027 at 15:00 hrs", "2% of the estimated cost", "Clause 4.2.1", "Phone 9876543210",
+    "0135-2712345", "Two cover system", "within 15 days", "Section 144 Cr.P.C.", "5 lakh litres per day",
+    "40 percent", "3 similar works", "GSTIN 05ABCDE1234F1Z5", "FY 2024-25", "Rs. in lakhs", "10%", "Rs. 2%",
+    "NIT No. 42/EE/2026-27",
+])
+def test_other_numbers_are_never_money(text):
+    assert find_amounts(text) == []
+    assert parse_inr(text) is None
+
+
+def test_amount_repeated_in_words_is_one_amount():
+    assert find_amounts("Rs. 2,00,000/- (Rupees Two Lakh only) and Rs.500") == [200000, 500]
+
+
 def test_find_amounts():
     assert find_amounts("EMD of Rs. 2,00,000 and tender fee ₹ 1,000 + GST; work of 1.5 crore") == [200000, 1000, 15000000]
     assert find_amounts("Clause 4.1.2 dated 12.03.2026") == []
