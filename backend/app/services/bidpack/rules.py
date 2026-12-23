@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Iterable
 
+from app.services.bidpack import validity
 from app.services.bidpack.annexures import LIGATURES, DocPages
+from app.services.bidpack.validity import count_of
+from app.services.bidpack.works import last_years
+from app.services.money_parse import fold_digits
 
 _SPLIT = re.compile(r"(?<=[.;।])\s+(?=[A-Z0-9(\"'“\u0900-\u097f])|(?<!\bNo\.)\s(?=\d{1,2}(?:\.\d{1,2})?[.)]\s+[A-Z])")
 _ABBREV = re.compile(r"\b(?:No|Nos|Rs|Sr|Dr|Mr|Ms|Smt|viz|i\.e|e\.g|etc|dt|Ltd|Pvt|Co|vs|approx|Cl|Fig|Regd|Govt)\.$", re.I)
@@ -56,48 +60,117 @@ class Corpus:
         return "\n".join(s.text for s in self.items)
 
 
-def _days(text: str) -> int | None:
-    m = re.search(r"\b(\d{2,3})\s*(?:\([^)]{0,30}\)\s*)?(?:calendar\s+)?days\b", text, re.I)
-    return int(m.group(1)) if m else None
+_EMD_WORD = r"\bE\.?M\.?D\b|earnest\s+money|bid[\s-]*security|बयाना|धरोहर|अमानत"
+
+
+def _hundreds(text: str) -> str:
+    """Percentages in one form: "ten per cent", "10 (ten) per cent" and "10%" all read "10%"."""
+    t = re.sub(r"(\d)\s*\([^)\d]{2,30}\)\s*(?=%|per\s*cent)", r"\1", fold_digits(text), flags=re.I)
+    t = re.sub(r"(\d(?:\.\d+)?)\s*(?:%|per\s*cent(?:age)?\b|प्रतिशत)(?:\s*\([^)\d]{2,40}\))?", r"\1%", t, flags=re.I)
+
+    def words(m: re.Match) -> str:
+        first, last = count_of(m["a"] or ""), count_of(m["b"])
+        if not last:
+            return m[0]
+        return f"{first + last}%" if first and first >= 20 > last else f"{m['a'] or ''} {last}%"
+    return re.sub(r"\b(?:(?P<a>[a-z]+)[\s-]+)?(?P<b>[a-z]+)\s+per\s*cent\b", words, t, flags=re.I)
 
 
 def emd_rules(c: Corpus) -> dict[str, Any]:
-    """{"validity": {"days", "from": "bid_validity" | "opening", ...cite}, "beneficiary": {"name", ...cite}}"""
+    """
+    {"validity": {"days", "days_max", "from": "bid_validity" | "opening" | "date" | "unclear", ...cite}, "validities": [every period stated],
+     "validity_unread": cite of a validity sentence we could not read, "beneficiary": {"name", ...cite}}
+    """
     out: dict[str, Any] = {}
-    emd = r"\bEMD\b|earnest\s+money|bid\s+security"
-    s = c.find(emd, r"valid(?:ity)?\b[^.]{0,120}\b\d{2,3}\s*(?:\([^)]{0,30}\)\s*)?(?:calendar\s+)?days")
-    if s and (days := _days(s.text)):
-        beyond = re.search(r"beyond|after\s+the\s+(?:expiry|end|validity|bid\s+validity|final)|over\s+and\s+above", s.text, re.I)
-        out["validity"] = {"days": days, "from": "bid_validity" if beyond else "opening", **s.cite()}
+    if stated := validity.emd_validity(c.items):
+        out["validity"], out["validities"] = stated[0], stated[:6]
+    elif s := c.find(_EMD_WORD, r"valid|वैध"):
+        out["validity_unread"] = s.cite()
     rx = re.compile(r"in\s+favou?r\s+of\s+(?:the\s+)?[\"'“]?(?P<n>[A-Z][^;\"”]{4,140}?)[\"'”]?(?=\s*(?:,?\s*payable|\bpayable\b|;|(?<!\bNo)\.\s|\.$|\"|”|$|,?\s+(?:from|issued|valid|drawn|and\s+shall|as\s+per)\b))")
     for s in c.items:
-        if re.search(emd + r"|demand\s+draft|\bDD\b|\bFDR\b", s.text, re.I) and not re.search(r"performance", s.text, re.I) and (m := rx.search(s.text)):
+        if re.search(_EMD_WORD + r"|demand\s+draft|\bDD\b|\bFDR\b", s.text, re.I) and not re.search(r"performance", s.text, re.I) and (m := rx.search(s.text)):
             out["beneficiary"] = {"name": m["n"].strip(" ,."), **s.cite()}
             break
     return out
 
 
+_SIZE = re.compile(r"(?<![\w.])(?P<n>\d+(?:\.\d+)?)\s*(?P<u>MB|KB|GB|(?:mega|kilo|giga)\s*bytes?)\b", re.I)
+_WHOLE = re.compile(r"\btotal\b|\baggregate\b|\boverall\b|\bcombined\b|\btogether\b|\bentire\b|\bcumulative\b|\ball\s+(?:the\s+)?(?:files|documents|uploads)|(?:each|per|a|one|single|whole|complete)\s+(?:cover|packet|envelope|bid)\b", re.I)
+_EACH = re.compile(r"\b(?:each|every|per|single|individual|any|one|a)\s+(?:\w+\s+){0,2}?(?:file|document|pdf|scan|upload|attachment)|\beach\b|\bindividual", re.I)
+_FORMAT = re.compile(r"\b(?:jpe?g|png|tiff?|gif|xlsx?|excel|docx?|ms[\s-]*word|rar|zip|dwfx?|dwg|autocad)\b", re.I)
+_PRICE_PART = re.compile(r"\bBOQ\b|bill\s+of\s+quantit|\bprice\b|financial|commercial|rate\s+sheet", re.I)
+
+
+def _sizes(c: Corpus) -> list[tuple[str, float, Sentence]]:
+    """("file" | "total", MB, sentence) for each upload limit; each size is read with the words around it only."""
+    out: list[tuple[str, float, Sentence]] = []
+    for s in c.items:
+        text = fold_digits(s.text)
+        found = list(_SIZE.finditer(text))
+        if not found or not re.search(r"file|document|upload|pdf|scan|size|attachment|cover|फाइल", text, re.I):
+            continue
+        for n, m in enumerate(found):
+            before = text[found[n - 1].end() if n else 0:m.start()]
+            after = re.split(r"[,;.]|\band\b", text[m.end():found[n + 1].start() if n + 1 < len(found) else len(text)])[0]
+            if re.search(r"\b(?:minimum|at\s+least|not\s+(?:be\s+)?less\s+than|between|from)\s*$|\bminimum\b[^,;.]{0,25}$|photo(?:graph)?s?\b|signature|bandwidth|\bRAM\b|speed|browser|\bJRE\b|version", before[-70:], re.I):
+                continue
+            if not re.search(r"size|exceed|more\s+than|maximum|\bmax\b|up\s*to|less\s+than|limit|within|below|under|above|beyond|larger|bigger|\btotal\b|aggregate|overall|combined|\beach\b|\bper\b|अधिक", before + after, re.I):
+                continue
+            unit = m["u"][0].upper()
+            mb = float(m["n"]) * (1024 if unit == "G" else 1) / (1024 if unit == "K" else 1)
+            each = _EACH.search(after) or _EACH.search(before)
+            whole = _WHOLE.search(after) or _WHOLE.search(before)
+            # Words after the size decide first: "5 MB each and 20 MB in total".
+            scope = "file" if _EACH.search(after) and not _WHOLE.search(after) else "total" if _WHOLE.search(after) else "total" if whole and not each else "file" if each and not whole else \
+                    ("total" if whole.start() > each.start() else "file") if whole and each else "file"
+            out.append((scope, round(mb, 3), s))
+    return out
+
+
 def file_rules(c: Corpus) -> dict[str, Any]:
-    """The upload limits the tender states: {"max_mb": 5, "cite": {...}, "pdf_only": bool, "pdf_cite"}."""
+    """
+    The upload limits the tender states: {"max_mb": 5, "scope": "file" | "total", "cite", "total_mb", "total_cite", "strict_mb", "strict_cite",
+    "pdf_only": bool, "pdf_cite", "formats": [other types it names]}. `strict_mb`: a smaller limit stated somewhere else.
+    """
     out: dict[str, Any] = {}
-    s = c.find(r"\b(?:file|document|upload|pdf|scan)", r"(?:size|not\s+(?:exceed|more\s+than)|maximum|max\.?|up\s*to|less\s+than|limit)[^.]{0,80}?\b\d+(?:\.\d+)?\s*(?:MB|KB|megabytes?)\b")
-    if s and (m := re.search(r"\b(\d+(?:\.\d+)?)\s*(MB|KB|megabyte)", s.text, re.I)):
-        mb = float(m.group(1)) / (1024 if m.group(2).upper() == "KB" else 1)
-        out["max_mb"], out["cite"] = round(mb, 3), s.cite()
-        out["scope"] = "total" if re.search(r"\btotal\b|all\s+(?:files|documents)|each\s+cover|per\s+cover|in\s+(?:a|one)\s+cover", s.text, re.I) else "file"
-    s = c.find(r"\bPDF\b", r"only|format|shall\s+be\s+in|should\s+be\s+in")
-    if s:
-        out["pdf_only"], out["pdf_cite"] = bool(re.search(r"only", s.text, re.I)), s.cite()
+    sizes = _sizes(c)
+    for scope, key, cite in (("total", "total_mb", "total_cite"), ("file", "max_mb", "cite")):
+        rows = [(mb, s) for k, mb, s in sizes if k == scope]
+        if rows:
+            mb, s = max(rows, key=lambda x: x[0])
+            out[key], out[cite] = mb, s.cite()
+            low, at = min(rows, key=lambda x: x[0])
+            if scope == "file" and low < mb:
+                out["strict_mb"], out["strict_cite"] = low, at.cite()
+    if "max_mb" in out:
+        out["scope"] = "file"
+    elif "total_mb" in out:
+        out["max_mb"], out["cite"], out["scope"] = out.pop("total_mb"), out.pop("total_cite"), "total"
+
+    formats: set[str] = set()
+    only = named = None
+    for s in c.items:
+        t = s.text
+        if not re.search(r"\bPDF\b|format|upload|scan|file", t, re.I):
+            continue
+        for part in re.split(r"[;,]|\band\b|\bwhile\b|\bwhereas\b|\bbut\b", t):
+            if not _PRICE_PART.search(part):
+                formats |= {x.lower() for x in _FORMAT.findall(part)}
+        if re.search(r"\bPDF\b", t, re.I) and re.search(r"format|only|shall|should|must|may\b|upload|scan|convert|accept|allow|reject|\bin\s+\.?PDF", t, re.I):
+            named = named or s
+            # "only" must belong to PDF: "only in PDF", "PDF format only", "no other format", "other than PDF ... rejected".
+            tied = re.search(r"\b(?:only|exclusively|solely)\b(?:(?!\b(?:xlsx?|excel|BOQ|jpe?g|docx?)\b)[^;.,]){0,35}?\bPDF\b|\bPDF\b(?:(?!\b(?:xlsx?|excel|BOQ|jpe?g|docx?|price)\b)[^;.,]){0,30}?\b(?:only|alone|exclusively)\b|"
+                             r"\b(?:other\s+than|except)\s+(?:in\s+)?PDF\b|\bPDF\b[^;]{0,60}\bno\s+other\s+format", t, re.I)
+            if tied and not re.search(r"not\s+(?:necessarily\s+)?(?:only|limited)", t, re.I):
+                only = only or s
+    if named:
+        out["pdf_only"], out["pdf_cite"], out["formats"] = bool(only) and not formats, (only or named).cite(), sorted(formats)
     return out
 
 
 def validity_days(c: Corpus) -> dict | None:
-    valid = re.compile(r"\b(?:bids?|tenders?|offers?|quotations?|rates?)\b[^.]{0,80}\b(?:valid|open\s+for\s+acceptance)|validity\s+(?:period\s+)?of\s+(?:the\s+)?(?:bid|tender|offer)|(?:bid|tender|offer)\s+validity",
-                       re.I)
-    for s in c.items:
-        if valid.search(s.text) and not re.search(r"\bEMD\b|earnest|bid\s+security|guarantee", s.text, re.I) and (d := _days(s.text)):
-            return {"days": d, **s.cite()}
-    return None
+    """{"days", "days_max", "conflict"?, ...cite}: how long the bid must stay open."""
+    return validity.bid_validity(c.items)
 
 
 def bid_capacity_formula(c: Corpus) -> dict | None:
@@ -107,7 +180,61 @@ def bid_capacity_formula(c: Corpus) -> dict | None:
     if not s:
         return None
     m = re.search(rf"(\d(?:\.\d+)?){x}\(?\s*A{x}N|A{x}N{x}(\d(?:\.\d+)?)", s.text, re.I)
-    return {"multiplier": m.group(1) or m.group(2), **s.cite()} if m else None
+    if not m:
+        return None
+    a = c.find(r"\bA\s*[=:–-]|(?:maximum|highest|max\.?)\s+(?:annual\s+)?(?:value|turn)", r"(?:last|past|previous|preceding)\s+\S+")
+    return {"multiplier": m.group(1) or m.group(2), "years": last_years(a.text) if a else None, **s.cite()}
+
+
+_GST = r"(?:\bGST\b|goods\s+(?:and|&)\s+services?\s+tax|जीएसटी)"
+_NOT_THE_RATE = re.compile(r"\bTDS\b|\bTCS\b|deduct|withh[eo]ld|at\s+source|\bcess\b|recover|penalt|interest|works\s+contract\s+tax|income\s+tax", re.I)
+_ABOUT_PRICE = re.compile(r"\brates?\b|\bpric(?:e|es|ing)\b|quot|\boffer|(?:bid|tendered|contract)\s+(?:amount|value|sum)|\bcost\b|\bamount\b|\bbids?\b|दर", re.I)
+_OTHER_SUM = re.compile(r"turn\s*-?over|(?:tender|document|processing|bid)\s+(?:document\s+)?fee|cost\s+of\s+(?:tender|bid|document)|similar\s+works?|work\s+done|completed|experience|estimated\s+cost|\bPAC\b|put\s+to\s+tender", re.I)
+_SLABS = {"3", "5", "12", "18", "28", "40"}
+
+
+def _gst_mode(text: str) -> str | None:
+    out = re.search(rf"(?:exclu(?:ding|sive\s+of|des?)|except(?:ing)?|without|other\s+than|\bplus|not\s+(?:be\s+)?includ(?:e|ing|ed)|net\s+of)\s+(?:the\s+)?(?:applicable\s+)?{_GST}|"
+                    rf"{_GST}[^.;]{{0,60}}?(?:\bextra\b|separately|in\s+addition|over\s+and\s+above|reimburs|not\s+(?:be\s+)?includ|\bexclu)", text, re.I)
+    inside = re.search(rf"(?<!not )(?<!not be )\binclu(?:ding|sive\s+of|de[sd]?)\b[^.;]{{0,80}}?(?:{_GST}|all\s+(?:\w+\s+)?taxes)|{_GST}[^.;]{{0,40}}?(?:is|are|shall\s+be|be|deemed)\s+(?:deemed\s+)?(?:to\s+be\s+)?(?:included|inclusive)|"
+                       rf"{_GST}[^.;]{{0,60}}?\b(?:no(?:t|thing)?|never)\b[^.;]{{0,25}}?(?:\bextra\b|separately|in\s+addition|over\s+and\s+above|reimburs)|\bno(?:thing)?\s+(?:extra|separate|additional)\b[^.;]{{0,40}}?{_GST}|"
+                       rf"{_GST}[^.;]{{0,40}}?borne\s+by\s+the\s+(?:contractor|bidder|tenderer|agency)", text, re.I)
+    if out and re.search(r"\b(?:no|not|nothing|never)\b(?!\s+(?:be\s+)?inclu)[^.;]{0,25}(?:\bextra\b|separately|in\s+addition|over\s+and\s+above|reimburs)", out.group(), re.I):
+        out = None
+    return "extra" if out else "included" if inside else None
+
+
+def _gst_percent(items: list[Sentence]) -> str | None:
+    """The rate of GST itself, when the page gives one and only one. The 2% deducted at source is not it."""
+    found: set[str] = set()
+    for s in items:
+        for part in re.split(r"[;,](?!\d)|\.\s", _hundreds(s.text)):
+            for m in re.finditer(rf"{_GST}[^%\d]{{0,40}}?(\d{{1,2}}(?:\.\d+)?)%|(\d{{1,2}}(?:\.\d+)?)%\s*(?:of\s+|as\s+|towards\s+)?{_GST}", part, re.I):
+                n = (m[1] or m[2])
+                if n in _SLABS and not _NOT_THE_RATE.search(part):
+                    found.add(n)
+                    found |= set(re.findall(r"(\d{1,2})%", part)) & _SLABS  # "12% or 18% as the case may be"
+    return found.pop() if len(found) == 1 else None
+
+
+def _low_threshold(text: str) -> str | None:
+    """How far below the estimate the tender's rule starts, in percent. "Below 80% of the estimate" is 20; "below 10% of the estimate" is 10."""
+    t = _hundreds(text)
+    est = r"(?:the\s+)?(?:\w+\s+){0,3}?(?:estimat\w*|project|tender\w*|departmental|\bPAC\b|\bNIT\b|put\s+to|amount|cost|schedule|value)"
+    n = r"(\d{1,2}(?:\.\d+)?)%"
+    found: list[Decimal] = []
+    for m in re.finditer(rf"\b(?:below|less\s+than|lower\s+than|under|up\s*to|less|lower)\s+(?:by\s+)?(?:more\s+than\s+)?{n}\s*(?:of|from)?\s*{est}|{n}\s+or\s+(?:less|lower)\s+(?:of|than)\s+{est}", t, re.I):
+        v = Decimal(m[1] or m[2])
+        # A share of the estimate from 60% up can only be the price itself; up to 40% it can only be the gap.
+        if v >= 60:
+            found.append(100 - v)
+        elif v <= 40 and not re.match(r"up\s*to", m.group(), re.I):
+            found.append(v)
+    for m in re.finditer(rf"{n}(?:\s+or\s+more)?\s*(?:and\s+(?:up\s*to|above)\s+[\d.]+%\s*)?(?:below|less\b|lower\b)|\b(?:below|less|lower)\b[^.;%\d]{{0,60}}?\b(?:by|beyond|exceeding|over)\s+(?:more\s+than\s+|over\s+)?{n}|\b(?:below|less|lower)\s+(?:by\s+)?(?:more\s+than\s+|over\s+)?{n}(?!\s*(?:of|from)\b)", t, re.I):
+        v = Decimal(next(x for x in m.groups() if x))
+        if v <= 40:
+            found.append(v)
+    return f"{min(found).normalize():f}" if found else None
 
 
 def price_rules(c: Corpus) -> dict[str, Any]:
@@ -118,28 +245,25 @@ def price_rules(c: Corpus) -> dict[str, Any]:
         if s := c.find(rx):
             out["basis"] = {"value": basis, **s.cite()}
             break
+    modes: list[tuple[str, Sentence]] = []
     for s in c.items:
-        if not re.search(r"\bGST\b|goods\s+(?:and|&)\s+services?\s+tax|\btax(?:es)?\b", s.text, re.I) or not re.search(r"\brates?\b|price|quote|amount|cost|bid", s.text, re.I):
-            continue
-        gst = r"(?:\bGST\b|goods\s+(?:and|&)\s+services?\s+tax)"
-        extra = re.search(rf"(?:exclu(?:ding|sive\s+of)|except(?:ing)?|without|other\s+than)\s+(?:the\s+)?{gst}|{gst}[^.]{{0,40}}(?:\bextra\b|separately|in\s+addition|over\s+and\s+above|not\s+(?:be\s+)?includ)", s.text, re.I)
-        incl = re.search(rf"inclu(?:ding|sive\s+of|de)[^.]{{0,60}}(?:{gst}|all\s+taxes)|{gst}[^.]{{0,30}}(?:is|are|shall\s+be)\s+(?:deemed\s+)?(?:included|inclusive)", s.text, re.I)
-        if extra or incl:
-            near = [x for x in c.items if x.doc_id == s.doc_id and x.page == s.page]
-            pct = next((m for x in [s, *near] if (m := re.search(rf"{gst}[^.%]{{0,40}}?(\d{{1,2}}(?:\.\d+)?)\s*%|(\d{{1,2}}(?:\.\d+)?)\s*%\s*{gst}", x.text, re.I))), None)
-            out["gst"] = {"mode": "extra" if extra else "included", "percent": (pct.group(1) or pct.group(2)) if pct else None, **s.cite()}
-            break
+        if _ABOUT_PRICE.search(s.text) and (mode := _gst_mode(s.text)) and (not _OTHER_SUM.search(s.text) or re.search(r"\bquot|\brates?\b", s.text, re.I)):
+            modes.append((mode, s))
+    if modes and len({m for m, _ in modes}) == 1:
+        mode, s = modes[0]
+        near = [x for x in c.items if x.doc_id == s.doc_id and x.page == s.page]
+        out["gst"] = {"mode": mode, "percent": _gst_percent(near), **s.cite()}
+    elif modes:
+        out["gst_unclear"] = next(s for m, s in modes if m != modes[0][0]).cite()  # the tender says both
     low = (r"abnormally\s+low|unbalanced\s+(?:bid|tender|rate)|(?:additional|extra|differential)\s+(?:performance\s+)?(?:security|guarantee)|"
-           r"(?:below|less\s+than)\s+[^.]{0,40}estimated|\d+\s*%\s*(?:or\s+more\s+)?below")
-    s = c.find(low, r"\d+(?:\.\d+)?\s*%|abnormally")
-    if s:
+           r"(?:below|less\s+than|lower\s+than)\s+[^.]{0,40}(?:estimat|tender|departmental)|\d+\s*(?:%|per\s*cent)\s*(?:or\s+more\s+)?(?:below|less|lower)")
+    rows = [s for s in c.items if re.search(low, s.text, re.I) and re.search(r"%|per\s*cent|abnormally", s.text, re.I)]
+    if rows:
+        s, limit = next(((x, v) for x in rows if (v := _low_threshold(x.text))), (rows[0], None))
         rule: dict[str, Any] = {**s.cite()}
-        t = s.text
-        if m := re.search(r"(?:more\s+than\s+)?(\d{1,2}(?:\.\d+)?)\s*%\s*(?:or\s+more\s+)?(?:below|less\s+than|lower)", t, re.I) or \
-                re.search(r"(?:below|less|lower)\s+(?:by\s+)?(?:more\s+than\s+)?(\d{1,2}(?:\.\d+)?)\s*%(?!\s+of)", t, re.I):
-            rule["below_percent"] = m.group(1)
-        elif m := re.search(r"(?:below|less\s+than)\s+(\d{2}(?:\.\d+)?)\s*%\s+of\s+(?:the\s+)?(?:estimated|project|tender|departmental)", t, re.I):
-            rule["below_percent"] = str(Decimal(100) - Decimal(m.group(1)))
+        t = _hundreds(s.text)
+        if limit:
+            rule["below_percent"] = limit
         if re.search(r"(?:additional|extra|differential)\s+(?:performance\s+)?(?:security|guarantee)", t, re.I) and (
                 m := re.search(r"difference\s+between\s+(?:the\s+)?(\d{2}(?:\.\d+)?)\s*%\s+of\s+(?:the\s+)?(?:estimated|project|tender|departmental)[^.]{0,60}\band\s+(?:the\s+)?(?:quoted|tendered|bid|offered|contract)", t, re.I)):
             rule["security_from_percent"] = m.group(1)

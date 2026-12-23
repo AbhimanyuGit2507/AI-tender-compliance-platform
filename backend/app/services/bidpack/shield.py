@@ -17,6 +17,7 @@ from app.services.bidpack.blocks import blocks_text
 from app.services.bidpack.fields import real
 from app.services.bidpack.money import dec, group
 from app.services.bidpack.price_leak import find_leaks, leaks_added
+from app.services.bidpack.works import own_value, sort_works
 
 BLOCKER, WARNING, OK = "blocker", "warning", "ok"
 _PAN = re.compile(r"\b[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]\b")
@@ -73,12 +74,13 @@ def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, a
     out += _deadline(i, now)
     out += _eligibility(i)
     out += _papers(live, items)
-    out += _leaks(i, live, covers, price)
+    out += _works(i, sources, live)
+    out += _leaks(i, sources, answers, live, covers, price)
     out += _emd(i, sources, live, now)
     out += _expiry(i, sources, answers, live)
     out += _identity(i, sources, answers, live)
     out += _corrigenda(i, sources, live, stale)
-    out += _price(price, live)
+    out += _price(sources, price, live)
     out += _portal(sources, live, covers)
     out += _signing(live)
     rank = {BLOCKER: 0, WARNING: 1, OK: 2}
@@ -144,22 +146,63 @@ def _papers(live: list[pk.Item], items: list[pk.Item]) -> list[Check]:
     return out
 
 
-def _leaks(i: pk.Inputs, live: list[pk.Item], covers: dict, price: dict) -> list[Check]:
+def _works(i: pk.Inputs, sources: dict, live: list[pk.Item]) -> list[Check]:
+    """What we printed about past and running works, and what we left out."""
+    projects = (sources.get("profile") or {}).get("projects") or []
+    lists = [x for x in live if not x.files and x.blocks and (x.id in ("similar_works", "performance_report") or "similar_works" in x.topics)]
+    running = [x for x in live if not x.files and x.blocks and (x.id in ("works_in_hand", "bid_capacity") or "works_in_hand" in x.topics)]
+    if not projects or not (lists or running):
+        return []
+    years = sources.get("work_years")
+    w = sort_works(projects, i.tender.closing_at, years)
+    out: list[Check] = []
+    if lists and w.left_out:
+        said = "" if years else " The tender states no period that we could read, so we used seven years."
+        out.append(Check("works_left_out", WARNING, "Works we did not list as completed", _list([f"{p['name'][:60]}: {why}" for p, why in w.left_out]) + "." + said, lists[0].title,
+                         "If the tender counts one of them, correct it in Company, Completed works, or upload your own list.", item_ids=[x.id for x in lists]))
+    if lists and w.unsure:
+        out.append(Check("works_check", WARNING, "Check these works before you sign", _list([f"{p['name'][:60]} {why}" for p, why in w.unsure]) + ".", lists[0].title,
+                         "Complete the details in Company, Completed works. Read how the tender counts such works.", item_ids=[x.id for x in lists]))
+    if running:
+        n = len(w.in_hand)
+        out.append(Check("works_running", WARNING, "Check your works in hand", f"Your profile has {n} running work{'' if n == 1 else 's'}.", running[0].title,
+                         "List every running work and the value still to be done. A work left out is treated as a false statement.", item_ids=[x.id for x in running]))
+    return out
+
+
+def _known_amounts(i: pk.Inputs, sources: dict, answers: dict) -> list[Any]:
+    """Amounts that may stand in the technical part because they are something else than the price."""
+    s, prof = i.tender.summary_jsonb or {}, sources.get("profile") or {}
+    out = [i.tender.emd_inr, i.tender.estimated_value_inr, s.get("tender_fee_inr"), *(prof.get(k) for k in ("net_worth", "solvency", "commitments"))]
+    out += [t.get("value") for t in prof.get("turnovers") or []]
+    out += [x for p in prof.get("projects") or [] for x in (p.get("value"), own_value(p)[1])]
+    out += [x.amount_inr for x in i.instruments]
+    return [*out, *(v for k, v in answers.items() if pk.is_money(k))]
+
+
+def _leaks(i: pk.Inputs, sources: dict, answers: dict, live: list[pk.Item], covers: dict, price: dict) -> list[Check]:
     early = {no for no, c in covers.items() if "financial" not in c["kinds"]}
     if not early:
         return []  # one cover: the price belongs with everything else
     totals = [price.get("quoted"), (price.get("gst") or {}).get("total")]
     texts = {str(f.id): f.text_content or "" for f in i.files}
+    known = _known_amounts(i, sources, answers)
     out: list[Check] = []
+    doubts: list[tuple[pk.Item, str]] = []
     for x in (x for x in live if x.cover in early):
-        found = leaks_added(blocks_text(x.blocks), x.raw_text, totals) if x.blocks and not x.files else []
+        found = leaks_added(blocks_text(x.blocks), x.raw_text, totals, known) if x.blocks and not x.files else []
         for f in x.files:
-            found += find_leaks(texts.get(f["id"], ""), totals)
+            found += find_leaks(texts.get(f["id"], ""), totals, known)
             if re.search(r"\b(?:boq|price\s*bid|financial\s*bid|rate\s*analysis)\b", re.sub(r"[_\-.]+", " ", f["filename"]), re.I):
                 out.append(Check(f"price_file.{f['id']}", BLOCKER, "A price file is in the wrong cover", f["filename"], covers[x.cover]["name"], "Remove it from this cover. It belongs in the financial cover only.", item_ids=[x.id]))
+        doubts += [(x, leak.snippet) for leak in found if leak.doubt]
+        found = [leak for leak in found if not leak.doubt]
         if found:
             out.append(Check(f"price_leak.{x.id}", BLOCKER, "Your price is visible in the technical part", f"\"{found[0].snippet}\" {found[0].why}", x.title,
                              "Take the amount out. A price seen before the financial cover is opened gets the bid rejected.", item_ids=[x.id]))
+    if doubts:
+        out.append(Check("price_check", WARNING, "Make sure these amounts are not your price", _list([f'"{text}" in {x.title}' for x, text in doubts], 3), "Technical part",
+                         "We cannot tell what they are. A price seen before the financial cover is opened gets the bid rejected.", item_ids=list(dict.fromkeys(x.id for x, _ in doubts))))
     unread = [f["filename"] for x in live if x.cover in early for f in x.files if not texts.get(f["id"], "").strip()]
     if unread:
         out.append(Check("price_unread", WARNING, "Look through these scans yourself", _list(unread), "Technical part", "We cannot read scanned pages here. Make sure none of them shows your price."))
@@ -179,7 +222,11 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
     inst = pk.emd_instrument(i)
     where = "EMD tracker"
     if any(x.id == "mse_claim" for x in live) or (inst is not None and inst.mode == "exempt"):
-        if (sources.get("mse") or {}).get("outcome") != "exempt":
+        said = sources.get("mse") or {}
+        if said.get("outcome") == "exempt" and said.get("sure") != "clear":
+            return [*out, Check("emd_exemption", WARNING, "Check the EMD exemption", "By the general rule your firm need not pay it, but this tender does not give the exemption in clear words.", where,
+                                "Ask the department in writing, or deposit the EMD to be safe. A bid without EMD is rejected if the exemption is refused.", _cite(said.get("quote")), ["emd"])]
+        if said.get("outcome") != "exempt":
             return [*out, Check("emd_exemption", BLOCKER, "EMD exemption is not confirmed", "Either the tender does not give it, or your micro / small status is not in your company profile.", where,
                                 "Deposit the EMD, or add your Udyam certificate and check that the tender allows the exemption.", _cite((sources.get("mse") or {}).get("quote")), ["emd"])]
         return [*out, Check("emd", OK, "EMD exemption claimed", "Your request and Udyam certificate go in the file.", citation=_cite((sources.get("mse") or {}).get("quote")))]
@@ -194,11 +241,15 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
     if inst.expires_on is None and inst.mode == "bg":
         out.append(Check("emd_validity", WARNING, "EMD validity not recorded", "A bank guarantee must stay valid for the period the tender states.", where, "Enter the expiry date from the guarantee.", _cite(rules.get("validity")), ["emd"]))
     elif inst.expires_on:
-        until, reason = _emd_until(i, sources)
+        until, surely, reason = _emd_until(i, sources)
         if inst.expires_on < (i.tender.closing_at or now).date():
             out.append(Check("emd_validity", BLOCKER, "EMD expires before the tender closes", f"It expires on {_day(inst.expires_on)}.", where, "Get it extended by the bank.", _cite(rules.get("validity")), ["emd"]))
-        elif until and inst.expires_on < until:
-            out.append(Check("emd_validity", BLOCKER, "EMD validity is too short", f"It expires on {_day(inst.expires_on)}. It must be valid till {_day(until)} ({reason}).", where, "Get it extended by the bank before you submit.", _cite(rules.get("validity")), ["emd"]))
+        elif surely and inst.expires_on < surely:
+            out.append(Check("emd_validity", BLOCKER, "EMD validity is too short", f"It expires on {_day(inst.expires_on)}. It must be valid till {_day(surely)} ({reason}).", where, "Get it extended by the bank before you submit.", _cite(rules.get("validity")), ["emd"]))
+        elif until is None or inst.expires_on < until:
+            detail = f"It expires on {_day(inst.expires_on)}. " + (f"By one reading of the tender it must be valid till {_day(until)}." if until else "We could not work out from the tender how long it must be valid.")
+            out.append(Check("emd_validity", WARNING, "Check the EMD validity yourself", detail, where, "Read the EMD clause and count the days. Many tenders ask for 45 days beyond the bid validity.",
+                             _cite(rules.get("validity") or rules.get("validity_unread")), ["emd"]))
     if item.state == pk.NEEDS_YOU:
         out.append(Check("emd_scan", BLOCKER, "Scan of the EMD missing", "", "Your papers", item.note, item_ids=["emd"]))
     if rules.get("beneficiary") and inst.mode in ("dd", "bg", "fdr"):
@@ -208,33 +259,49 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
     return out
 
 
-def _emd_until(i: pk.Inputs, sources: dict) -> tuple[Any, str]:
-    """The date the EMD must stay valid to. Counted from the closing date, since bids are opened on or after it."""
-    rule = ((sources.get("rules") or {}).get("emd") or {}).get("validity")
-    if not rule or not i.tender.closing_at:
-        return None, ""
-    days, reason = rule["days"], f"{rule['days']} days from opening"
-    if rule["from"] == "bid_validity":
-        bid = _validity_days(i, sources)
-        if not bid:
-            return None, ""
-        days, reason = rule["days"] + bid, f"{rule['days']} days after the bid validity of {bid} days"
-    return (i.tender.closing_at + timedelta(days=days)).date(), reason
-
-
-def _validity_days(i: pk.Inputs, sources: dict) -> int | None:
-    stated = (sources.get("rules") or {}).get("validity")
-    d = dec((stated or {}).get("days") or (i.tender.summary_jsonb or {}).get("bid_validity_days"))
-    return int(d) if d else None
+def _emd_until(i: pk.Inputs, sources: dict) -> tuple[Any, Any, str]:
+    """
+    (the latest date any reading of the tender asks for, the date it asks for beyond doubt, how that is counted).
+    None where we cannot say. Counted from the closing date, since bids are opened on or after it.
+    """
+    emd = (sources.get("rules") or {}).get("emd") or {}
+    stated = emd.get("validities") or ([emd["validity"]] if emd.get("validity") else [])
+    closing = i.tender.closing_at
+    if not stated or not closing:
+        return None, None, ""
+    low, high = pk.bid_validity_range(i.tender, sources)
+    dates: list[tuple[Any, Any, str]] = []
+    unclear = False
+    for r in stated:
+        days, most = r["days"], r.get("days_max") or r["days"]
+        if r["from"] == "date":
+            on = datetime.fromisoformat(r["until"]).date()
+            dates.append((on, on, "the date the tender names"))
+        elif r["from"] == "bid_validity" and low and high:
+            dates.append(((closing + timedelta(days=days + low)).date(), (closing + timedelta(days=most + high)).date(), f"{days} days after the bid validity of {low} days"))
+        elif r["from"] == "bid_validity":
+            unclear = True  # how long the bid is open is not known, but the EMD must last at least this long
+            dates.append(((closing + timedelta(days=days)).date(), (closing + timedelta(days=most)).date(), f"at least {days} days after the bid validity ends"))
+        elif r["from"] == "opening":
+            dates.append(((closing + timedelta(days=days)).date(), (closing + timedelta(days=most)).date(), f"{days} days from opening"))
+        else:
+            unclear = True
+    if not dates:
+        return None, None, ""
+    sure = min(dates, key=lambda x: x[0])
+    return None if unclear else max(x[1] for x in dates), sure[0], sure[2]
 
 
 def _expiry(i: pk.Inputs, sources: dict, answers: dict, live: list[pk.Item]) -> list[Check]:
     out: list[Check] = []
     closing = i.tender.closing_at
-    days = _validity_days(i, sources)
+    low, days = pk.bid_validity_range(i.tender, sources)
     typed = dec(answers.get("bid_validity_days"))
-    if days and typed and typed < days:
-        out.append(Check("bid_validity", BLOCKER, "Bid validity is too short", f"Your papers say {typed} days. The tender asks for {days}.", "Covering letter", f"Change it to {days} days.", _cite((sources.get("rules") or {}).get("validity"))))
+    if days and low and typed and low <= typed < days:
+        out.append(Check("bid_validity", WARNING, "Check the bid validity", f"Your papers say {typed} days. One reading of the tender asks for {days}.", "Covering letter", "Read the validity clause and use the longer period if in doubt.",
+                         _cite((sources.get("rules") or {}).get("validity"))))
+    if low and typed and typed < low:
+        out.append(Check("bid_validity", BLOCKER, "Bid validity is too short", f"Your papers say {typed} days. The tender asks for {low}.", "Covering letter", f"Change it to {low} days.", _cite((sources.get("rules") or {}).get("validity"))))
     if not closing:
         return out
     until = closing + timedelta(days=days or 0)
@@ -305,7 +372,7 @@ def _corrigenda(i: pk.Inputs, sources: dict, live: list[pk.Item], stale: list[st
     return out
 
 
-def _price(price: dict, live: list[pk.Item]) -> list[Check]:
+def _price(sources: dict, price: dict, live: list[pk.Item]) -> list[Check]:
     item = next((x for x in live if x.kind == "price"), None)
     if item is None or item.files or item.signed_off:
         return []
@@ -319,9 +386,17 @@ def _price(price: dict, live: list[pk.Item]) -> list[Check]:
     low = price.get("low_bid")
     if low:
         out.append(Check("low_bid", WARNING, "Your price is low", low["message"], "BOQ tab", "Keep your rate analysis ready." if low["level"] == "note" else "Read the tender's rule and arrange what it asks.", _cite(low.get("rule"))))
+    unclear = pk.price_rules(sources).get("gst_unclear")
+    if unclear:
+        out.append(Check("gst", WARNING, "Check whether your rates include GST", "The tender says both.", "BOQ tab", "Read the clauses and ask the department if they do not agree.", _cite(unclear), ["price-bid"]))
     if price["complete"] and not out:
         out.append(Check("price", OK, "Price complete"))
     return out
+
+
+def _allowed(ext: str, formats: list[str]) -> bool:
+    same = {"jpeg": "jpg", "tiff": "tif", "xlsx": "xls", "docx": "doc"}
+    return same.get(ext, ext) in {same.get(x, "doc" if "word" in x else "xls" if x == "excel" else x) for x in formats}
 
 
 def _portal(sources: dict, live: list[pk.Item], covers: dict) -> list[Check]:
@@ -335,19 +410,24 @@ def _portal(sources: dict, live: list[pk.Item], covers: dict) -> list[Check]:
         ext = f["filename"].rsplit(".", 1)[-1].lower() if "." in f["filename"] else ""
         if big and rules.get("scope") == "file" and mb > big:
             out.append(Check(f"file_size.{f['id']}", BLOCKER, "File too large", f"{f['filename']} is {mb:.1f} MB. The tender allows {big:g} MB.", x.title, "Scan at 100 to 150 dpi in black and white, or split it.", _cite(rules.get("cite")), [x.id]))
+        elif rules.get("strict_mb") and mb > rules["strict_mb"]:
+            out.append(Check(f"file_size.{f['id']}", WARNING, "File may be too large", f"{f['filename']} is {mb:.1f} MB. One line of the tender allows only {rules['strict_mb']:g} MB.", x.title, "Read which files that limit is for.", _cite(rules.get("strict_cite")), [x.id]))
         elif not big and mb > 20:
             out.append(Check(f"file_size.{f['id']}", WARNING, "Very large file", f"{f['filename']} is {mb:.1f} MB. The tender states no limit that we could find.", x.title, "Check the limit shown on the portal before you upload.", item_ids=[x.id]))
         if rules.get("pdf_only") and ext != "pdf" and x.kind != "price":
             out.append(Check(f"file_type.{f['id']}", BLOCKER, "File must be a PDF", f["filename"], x.title, "Save it as PDF and upload it again.", _cite(rules.get("pdf_cite")), [x.id]))
+        elif rules.get("pdf_cite") and ext != "pdf" and x.kind != "price" and not _allowed(ext, rules.get("formats") or []):
+            out.append(Check(f"file_type.{f['id']}", WARNING, "Check the file type", f"{f['filename']} is not a PDF. The tender speaks of PDF files.", x.title, "Save it as PDF to be safe.", _cite(rules.get("pdf_cite")), [x.id]))
         elif ext not in _PORTAL_TYPES:
             out.append(Check(f"file_type.{f['id']}", WARNING, "The portal may refuse this file type", f["filename"], x.title, "Government portals usually take PDF, XLS, JPG and RAR.", item_ids=[x.id]))
         if ext == "pdf" and f.get("pages") == 0:
             out.append(Check(f"file_unreadable.{f['id']}", BLOCKER, "File cannot be opened", f["filename"], x.title, "It is damaged or has a password. Save a clean copy and upload it again.", item_ids=[x.id]))
-    if big and rules.get("scope") == "total":
+    whole, cite = (big, rules.get("cite")) if rules.get("scope") == "total" else (rules.get("total_mb"), rules.get("total_cite"))
+    if whole:
         for no, c in covers.items():
             total = sum((f["size"] or 0) for x, f in files if x.cover == no) / 1048576
-            if total > big:
-                out.append(Check(f"cover_size.{no}", BLOCKER, f"{c['name']}: files too large together", f"{total:.1f} MB. The tender allows {big:g} MB.", c["name"], "Reduce the scan quality.", _cite(rules.get("cite"))))
+            if total > whole:
+                out.append(Check(f"cover_size.{no}", BLOCKER, f"{c['name']}: files too large together", f"{total:.1f} MB. The tender allows {whole:g} MB.", c["name"], "Reduce the scan quality.", _cite(cite)))
     if files and not out:
         out.append(Check("files", OK, "Uploaded files are within the limits"))
     return out

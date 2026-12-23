@@ -544,7 +544,7 @@ def audit_cover1_commercial_leak(sections: "list[NarrativeSection] | str") -> Co
         if (section.kind or "").lower() in NON_NARRATIVE_KINDS:
             continue
         text = "\n".join(line for line in (section.text or "").splitlines() if not _STAMP_PAPER_RE.search(line))
-        flagged.extend(f"...{leak.snippet}..." for leak in find_leaks(text))
+        flagged.extend(f"...{leak.snippet}..." for leak in find_leaks(text) if not leak.doubt)
 
     has_leak = len(flagged) > 0
     return CommercialLeakResult(
