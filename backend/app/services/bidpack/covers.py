@@ -13,6 +13,8 @@ _COUNT_RES = [
     re.compile(r"\bin\s+(?P<w>two|three|four)\s*(?:\(\s*\d\s*\)\s*)?(?:separate\s+)?(?:covers|envelopes|packets|parts)\b", re.I),
 ]
 _DEF = re.compile(r"\b(?:cover|envelope|packet)\s*[-–]?\s*(?:no\.?\s*)?[\"'“(]?\s*(?P<no>\d|I{1,3}|IV|[A-D])\b[\"'”)]*\s*[:\-–=(]*\s*(?=(?P<what>[^\n]{0,160}(?:\n[^\n]{0,120})?))", re.I)
+# "PACKET - A" on a line of its own, or "The Packet 'A' shall contain": a packet the tender really has.
+_HEADED = re.compile(r"(?m)(?:^[ \t]*(?:cover|envelope|packet)\s*[-–:]*\s*(?:no\.?\s*)?[\"'“‘(]?\s*(?P<a>\d|I{1,3}|IV|[A-D])\b[\"'”’)]*\s*:?[ \t]*$|\b(?:cover|envelope|packet)\s*[-–]?\s*(?:no\.?\s*)?[\"'“‘(]?\s*(?P<b>\d|I{1,3}|IV|[A-D])\b[\"'”’)]*\s*(?:shall|should|must|will)\s+(?:contain|compris|includ|consist))", re.I)
 _ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "A": 1, "B": 2, "C": 3, "D": 4}
 _KINDS = [("financial", re.compile(r"financ|price|commercial|\bBOQ\b|rate|वित्तीय", re.I)),
           ("prequal", re.compile(r"pre-?\s?qual|eligib|qualification", re.I)),
@@ -43,8 +45,10 @@ def find_covers(docs: list[DocPages], evaluation_type: str | None = None) -> dic
     assumed, when the tender text does not state one."""
     defs: dict[int, tuple[list[str], dict]] = {}
     count, source = None, None
+    headed: set[int] = set()
     for d in docs:
         for pno, text in enumerate(d.texts, 1):
+            headed |= {int(v) if v.isdigit() else _ROMAN[v] for m in _HEADED.finditer(text or "") for v in [(m["a"] or m["b"]).upper()]}
             for m in _DEF.finditer(text or ""):
                 v = m["no"].upper()
                 no = int(v) if v.isdigit() else _ROMAN[v]
@@ -65,6 +69,13 @@ def find_covers(docs: list[DocPages], evaluation_type: str | None = None) -> dic
     if count is None and evaluation_type:
         m = re.search(r"\b(single|two|three|four)[\s-]*(?:cover|envelope|packet|bid|stage)", evaluation_type, re.I)
         count = _COUNT_WORDS[m.group(1).lower()] if m else None
+    last = max((n for n in defs if defs[n][0] == ["financial"]), default=0)
+    if last in _STANDARD and last > 1 and last == max(headed | set(defs)) and count in (None, last) and headed | set(defs) == set(range(1, last + 1)):
+        # "Packet A shall contain the following documents" does not say what kind they are: the usual kind for that place.
+        for n in range(1, last):
+            # "Packet B" printed on a rate form does not make it a price packet.
+            if n not in defs or defs[n][0] == ["financial"] and not re.search(r"financ|price|commercial|BOQ", defs[n][1]["quote"], re.I):
+                defs[n] = (list(_STANDARD[last][n - 1]), defs[last][1])
     numbers = sorted(defs)
     if len(numbers) >= 2 and numbers == list(range(1, len(numbers) + 1)) and any("financial" in defs[n][0] for n in numbers):
         kinds = {n: [k for k in ("fee", "prequal", "technical", "financial") if k in defs[n][0]] for n in numbers}

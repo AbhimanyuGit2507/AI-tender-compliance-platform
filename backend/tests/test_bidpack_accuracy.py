@@ -497,3 +497,87 @@ def test_an_emd_that_is_no_stated_part_is_still_short():
     assert checks["emd_amount"].severity == "blocker"
     checks, _ = in_parts(emd(amount_inr=100000, mode="dd"), emd(amount_inr=50000, mode="online"))
     assert checks["emd_amount"].severity == "blocker" and "1,50,000" in checks["emd_amount"].detail
+
+
+# ── Forms for after the award, and what never goes in the technical cover ──
+
+def forms_of(*pages: str) -> dict[str, dict]:
+    i = inputs()
+    return {f["id"]: f for f in pack.build_sources(i, [DocPages("d", "nit.pdf", list(pages))])["forms"]}
+
+
+def test_a_numbered_heading_names_the_form_and_the_stamp_paper_line_does_not():
+    blank = "\nThis agreement made on this ____ day of ____ between M/s. __________ and the Institute.\nSignature of the Contractor ________\nSeal ________\nWitness ________\n"
+    found = forms_of("ANNEXURE- II\n9.10. ARTICLES OF AGREEMENT\n(ON NON-JUDICIAL STAMP PAPER OF RS. 500/-)" + blank,
+                     "ANNEXURE- I\n9.9.\nFORM OF BANK GUARANTEE\nIn consideration of the Director having agreed to the bank guarantee of Rs. ______ as security from the contractor(s) for compliance of his obligations under the said agreement ______\n"
+                     "Signature ________\nSeal ________\nWitness ________\n")
+    assert "Agreement" in found["annexure-ii"]["title"] and found["annexure-ii"]["kind"] == "after_award"
+    assert found["annexure-i"]["kind"] == "after_award"
+
+
+THREE = ("PACKET – A\nThe Packet ‘A’ shall contain scanned certified copies of the following documents\n a) Valid Bank Solvency Certificate.\n b) A document in support of Registration under GST Act 2017.\n"
+         " c) Certified copies of valid ‘PAN’ documents.\nPACKET – ‘B’\nThe Packet ‘B’ shall contain the following technical documents-\n a) Annual financial turnover certified by a Chartered Accountant.\n"
+         " b) Drawings of the pump house in triplicate.\n c) Rate analysis of major items.\nPACKET – C\n Financial bid. Percentage quoted by the bidder.\n")
+
+
+def test_the_packet_list_decides_the_cover_but_never_for_a_price():
+    i = inputs()
+    src = pack.build_sources(i, [DocPages("d", "nit.pdf", [THREE])])
+    items, _ = pack.assemble(i, src, {}, {}, {})
+    cover = {x.id: x.cover for x in items}
+    assert [cover[k] for k in ("doc-solvency", "doc-gst", "doc-pan")] == [1, 1, 1]
+    assert cover["turnover"] == 2 and cover["price-bid"] == 3
+    assert next(x for x in items if x.title.startswith("Drawings of the pump house")).cover == 2
+    assert next(x for x in items if x.title.startswith("Rate analysis")).cover == 3
+
+
+def test_a_rate_analysis_form_goes_with_the_price():
+    form = "ANNEXURE - D\nRATE ANALYSIS\nPacket B\nItem ______ Material Rs. ______ Labour Rs. ______ Total rate Rs. ______\nSignature of the bidder ________\nSeal ________\n"
+    i = inputs()
+    src = pack.build_sources(i, [DocPages("d", "nit.pdf", [THREE, form])])
+    items, _ = pack.assemble(i, src, {}, {}, {})
+    assert next(x for x in items if x.id == "annexure-d").cover == 3
+
+
+# ── Every item of a list of papers appears ───────────────────────────
+
+def papers_for(*pages: str) -> dict[str, dict]:
+    src = pack.build_sources(inputs(), [DocPages("d", "nit.pdf", list(pages))])
+    return {**{p["title"]: p["source"] or {} for p in src["papers"]}, **{k: v or {} for k, v in src["asked"].items()}}
+
+
+def test_an_unknown_item_of_a_list_keeps_the_tenders_words():
+    got = papers_for("The bidder shall upload the following documents:\n1. PAN Card\n2. Structure and Organization of the\nAgency\n3. CPWD - 7\n4. TIN Registration Certificate\n5. Accreditation certificate, if any\n6. Any other documents\n")
+    assert {"PAN card", "Structure and Organization of the Agency", "CPWD - 7", "TIN Registration Certificate"} <= set(got)
+    assert got["Accreditation certificate, if any"]["unsure"] and not got["CPWD - 7"]["unsure"]
+    assert not any("ny other" in t for t in got)
+
+
+@pytest.mark.parametrize("text", [
+    "The Contractor must submit the following to Engineer-In-Charge before commencement of work:\n1. Safety plan\n2. List of workers\n",
+    "The bid submitted shall become invalid if:\n1. The bidder does not upload all the documents\n2. Copies of certificates are not legible\n",
+    "The contractor shall submit the following documents with each running bill:\n1. Test report\n2. Measurement sheet copy\n",
+    "Bidder shall meet the following eligibility criteria:\n1. The firm should not have a loss in two years\n2. Tipper 02\n",
+])
+def test_other_lists_add_no_paper(text):
+    assert not [t for t in papers_for(text) if t != "cover_letter"]
+
+
+def test_work_orders_as_proof_are_not_a_statement_to_write():
+    got = papers_for("निविदाकर्ताओं को निम्नलिखित दस्तावेज जमा करने चाहिए:\n1. कार्य अनुभव के लिए कार्य आदेश और पूर्णता प्रमाणपत्र।\n2. पैन कार्ड\n")
+    assert "similar_works" not in got and "Completion certificates of similar works" in got
+
+
+@pytest.mark.parametrize("text,absent", [
+    ("No power of attorney need be uploaded with the bid; the lowest bidder shall produce it before signing the agreement.", "authorisation"),
+    ("Bidder shall procure equipment from the approved vendor list of the company for individual items.", "machinery"),
+    ("Data in Formats Form A to F (Section VII of Tender Document) are to be filled, signed, scanned and uploaded.", "Tender document signed on every page"),
+    ("The bidder should submit valid authorization letter from manufacturer of the transformer.", "authorisation"),
+])
+def test_not_asked(text, absent):
+    assert absent not in papers_for(text)
+
+
+def test_a_method_statement_during_the_work_is_only_a_maybe():
+    got = papers_for("The quality assurance plan and method statement to be followed shall be furnished in the form of a manual.")
+    assert all(got[k]["unsure"] for k in ("methodology", "quality_safety") if k in got)

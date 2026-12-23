@@ -41,6 +41,8 @@ _SECTION = re.compile(r"^\W*(?:(?:SECTION|CHAPTER|VOLUME|PART)\s*[-–—:.]?\s*
                       r"(?:GENERAL|SPECIAL|PARTICULAR|ADDITIONAL)\s+(?:TERMS\s+(?:AND|&)\s+)?CONDITIONS\b|TECHNICAL\s+SPECIFICATIONS?\b|"
                       r"(?:SCHEDULE|BILL)\s+OF\s+QUANTIT|SCOPE\s+OF\s+WORK\b|अध्याय|खण्ड\s*[-–]?\s*\S{1,3}\s*$)")
 _TOC_LINE = re.compile(r"(?:\.{3,}|…|\s{3,}|\t|-{2,}|:)\s*(?:page\s*)?\d{1,3}(?:\s*(?:[-–]|to)\s*\d{1,3})?\s*$|\S\s+\d{1,3}\s*[-–]\s*\d{1,3}\s*$", re.I)
+# "(On non-judicial stamp paper of Rs. 500/-)" says how the form is made, not what it is.
+_ON_PAPER = re.compile(r"^\W*(?:to\s+be\s+(?:\w+\s+){0,3})?on\s+(?:\w+\W+){0,3}?(?:non|rs|stamp|₹)[^)]{0,60}(?:paper|/-)[^)]{0,20}\)?\W*$", re.I)
 _CONTD = re.compile(r"cont(?:d|inued)\b", re.I)
 
 _SIGNALS = [re.compile(p, re.I) for p in (
@@ -244,7 +246,10 @@ def _marks(texts: list[str], furniture: set[str]) -> tuple[list[_Mark], list[tup
                 title = "" if _CONTD.search(rest) else rest
                 j = pos + 1
                 while not _CONTD.search(rest) and j < len(real) and j <= pos + 3 and len(title) < 110:
-                    nxt = lines[real[j]].strip()
+                    nxt = re.sub(r"^\d{1,2}(?:\.\d{1,2})+\.?(?:\s+|$)", "", lines[real[j]].strip())   # "9.10. ARTICLES OF AGREEMENT"
+                    if not nxt or _ON_PAPER.match(nxt):
+                        j += 1
+                        continue
                     if not _title_like(nxt) or _LABELLED.match(nxt) or (title and not _caps(nxt)):
                         break
                     title = f"{title} {nxt}".strip()
@@ -331,6 +336,9 @@ def cover_kind(a: Annexure) -> str:
     """'fee' | 'technical' | 'financial' | 'after_award'."""
     head = f"{a.title} {a.text[:250]}" if not a.title else a.title
     if _AFTER_AWARD.search(head) and not _NOT_AFTER_AWARD.search(head):
+        return "after_award"
+    # A bank guarantee "for compliance of his obligations under the agreement" is the performance guarantee.
+    if re.search(r"guarantee", head, re.I) and not _FEE.search(f"{a.title} {a.text[:1200]}") and re.search(r"contractor|supplier", a.text[:1200], re.I) and re.search(r"said\s+(?:agreement|contract)|obligations", a.text[:1200], re.I):
         return "after_award"
     if _FINANCIAL.search(head) and not re.search(r"turn\s*-?over|capacity|information|standing", a.title, re.I):
         return "financial"
