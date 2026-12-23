@@ -78,13 +78,16 @@ async def test_eligibility_results_locked_until_paid():
         assert detail["compliance_results"] == [] and detail["generated_documents"] == []
 
         await _charge(tenant_id, user_id, "eligibility", tid)
-        assert (await c.get(f"/api/compliance/{tid}", headers=headers)).status_code == 200
+        checked = await c.get(f"/api/compliance/{tid}", headers=headers)
+        assert checked.status_code == 200
         pre_bid = await c.get(f"/api/compliance/{tid}/pre-bid-queries", headers=headers)
         assert pre_bid.status_code == 200 and pre_bid.json()["total_queries"] == 1
         detail = (await c.get(f"/api/tenders/{tid}", headers=headers)).json()
-        assert detail["readiness_score"] == 82
-        assert detail["summary"]["eligibility_verdict"] == "ELIGIBLE"
-        assert detail["summary"]["disqualification_reasons"] == ["Bid Capacity Shortfall"]
+        # Now shown, and worked out again: the saved "ELIGIBLE, 82" of the old run has no turnover behind it.
+        for key in ("eligibility_verdict", "disqualification_reasons"):
+            assert detail["summary"][key] == checked.json()[key]
+        assert detail["readiness_score"] == checked.json()["readiness_score"]
+        assert detail["summary"]["eligibility_verdict"] != "ELIGIBLE"
         assert len(detail["compliance_results"]) == 1
         assert detail["generated_documents"] == []  # bid_file still locked
 
