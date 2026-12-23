@@ -12,6 +12,10 @@ _COUNT_RES = [
                r"(?=[\s-]*(?:system|bid|basis|method|process|e-?tender|separate|:|\.|,|in\b))", re.I),
     re.compile(r"\bin\s+(?P<w>two|three|four)\s*(?:\(\s*\d\s*\)\s*)?(?:separate\s+)?(?:covers|envelopes|packets|parts)\b", re.I),
 ]
+# "single stage two envelope", "submit only one bid in the same process", "one bid per bidder" do not say that there is one cover.
+_ONE_COVER = re.compile(r"\b(?:single|one)\s*(?:\(\s*\d\s*\)\s*)?[-\s]?(?:(?:cover|envelope|packet)s?\b|(?:bid|part)\s*[-\s]?(?:system|basis|method)\b)|\b(?:no\.?|number)\s+of\s+(?:covers?|envelopes?|packets?)\b", re.I)
+_TECH_PART = re.compile(r"\b(?:techn?ical|techno[-\s]*commercial|pre-?\s?qualification)\s*[-\s]?(?:e-?)?(?:bid|cover|envelope|packet|part|offer|proposal)s?\b|तकनीकी\s+(?:बिड|बोली|निविदा|लिफाफ|प्रस्ताव)", re.I)
+_PRICE_PART = re.compile(r"\b(?:financial|price|commercial)\s*[-\s]?(?:e-?)?(?:bid|cover|envelope|packet|part|offer|proposal)s?\b|वित्तीय\s+(?:बिड|बोली|निविदा|लिफाफ|प्रस्ताव)", re.I)
 _DEF = re.compile(r"\b(?:cover|envelope|packet)\s*[-–]?\s*(?:no\.?\s*)?[\"'“(]?\s*(?P<no>\d|I{1,3}|IV|[A-D])\b[\"'”)]*\s*[:\-–=(]*\s*(?=(?P<what>[^\n]{0,160}(?:\n[^\n]{0,120})?))", re.I)
 # "PACKET - A" on a line of its own, or "The Packet 'A' shall contain": a packet the tender really has.
 _HEADED = re.compile(r"(?m)(?:^[ \t]*(?:cover|envelope|packet)\s*[-–:]*\s*(?:no\.?\s*)?[\"'“‘(]?\s*(?P<a>\d|I{1,3}|IV|[A-D])\b[\"'”’)]*\s*:?[ \t]*$|\b(?:cover|envelope|packet)\s*[-–]?\s*(?:no\.?\s*)?[\"'“‘(]?\s*(?P<b>\d|I{1,3}|IV|[A-D])\b[\"'”’)]*\s*(?:shall|should|must|will)\s+(?:contain|compris|includ|consist))", re.I)
@@ -40,11 +44,37 @@ def _quote(text: str, start: int, end: int) -> str:
     return re.sub(r"\s+", " ", text[a:min(ends, default=len(text))]).strip()[:300]
 
 
+def _stated_count(docs: list[DocPages]) -> tuple[int | None, dict | None]:
+    """
+    How many covers the tender says there are. One cover is believed only when nothing speaks for a separate price cover:
+    a price put into a needless second cover costs nothing, a price among the technical papers gets the bid thrown out.
+    """
+    found: list[tuple[int, dict]] = []
+    for d in docs:
+        for pno, text in enumerate(d.texts, 1):
+            for rx in _COUNT_RES:
+                for m in rx.finditer(text or ""):
+                    g = m.groupdict()
+                    n = int(g["n"]) if g.get("n") else _COUNT_WORDS[g["w"].lower()]
+                    if n > 1 or _ONE_COVER.match(text, m.start()):
+                        found.append((n, {"doc_id": d.doc_id, "page": pno, "quote": _quote(text, m.start(), m.end())}))
+    if not found:
+        return None, None
+    if found[0][0] > 1:
+        return found[0]
+    if any(n > 1 for n, _ in found):  # it says both: keep the price apart, and say that this is assumed
+        return None, None
+    texts = [t or "" for d in docs for t in d.texts]
+    if any(_TECH_PART.search(t) for t in texts) and any(_PRICE_PART.search(t) for t in texts):
+        return None, None
+    return found[0]
+
+
 def find_covers(docs: list[DocPages], evaluation_type: str | None = None) -> dict:
     """{"covers": [...], "source": {...} | None, "assumed": bool}. The usual two-cover split is used, and said to be
     assumed, when the tender text does not state one."""
     defs: dict[int, tuple[list[str], dict]] = {}
-    count, source = None, None
+    count, source = _stated_count(docs)
     headed: set[int] = set()
     for d in docs:
         for pno, text in enumerate(d.texts, 1):
@@ -59,16 +89,11 @@ def find_covers(docs: list[DocPages], evaluation_type: str | None = None) -> dic
                     kinds = ["financial"]
                 if kinds and 1 <= no <= 5 and no not in defs:
                     defs[no] = (kinds, {"doc_id": d.doc_id, "page": pno, "quote": _quote(text, m.start(), m.end("what") - len(what) + min(len(what), 90))})
-            if count is None:
-                for rx in _COUNT_RES:
-                    if m := rx.search(text or ""):
-                        g = m.groupdict()
-                        count = int(g["n"]) if g.get("n") else _COUNT_WORDS[g["w"].lower()]
-                        source = {"doc_id": d.doc_id, "page": pno, "quote": _quote(text, m.start(), m.end())}
-                        break
     if count is None and evaluation_type:
         m = re.search(r"\b(single|two|three|four)[\s-]*(?:cover|envelope|packet|bid|stage)", evaluation_type, re.I)
         count = _COUNT_WORDS[m.group(1).lower()] if m else None
+        if count == 1:  # an AI reading alone does not put the price with the rest
+            count = None
     last = max((n for n in defs if defs[n][0] == ["financial"]), default=0)
     if last in _STANDARD and last > 1 and last == max(headed | set(defs)) and count in (None, last) and headed | set(defs) == set(range(1, last + 1)):
         # "Packet A shall contain the following documents" does not say what kind they are: the usual kind for that place.
@@ -79,6 +104,8 @@ def find_covers(docs: list[DocPages], evaluation_type: str | None = None) -> dic
     numbers = sorted(defs)
     if len(numbers) >= 2 and numbers == list(range(1, len(numbers) + 1)) and any("financial" in defs[n][0] for n in numbers):
         kinds = {n: [k for k in ("fee", "prequal", "technical", "financial") if k in defs[n][0]] for n in numbers}
+        if ["financial"] in kinds.values():  # a cover that also mentions prices ("no price here") is not a second price cover
+            kinds = {n: v if v == ["financial"] else [k for k in v if k != "financial"] for n, v in kinds.items()}
         used = {k for v in kinds.values() for k in v}
         # What no cover names goes where it usually does: eligibility papers with the technical bid.
         host = next((n for n in numbers if "technical" in kinds[n]), next((n for n in numbers if "prequal" in kinds[n]), numbers[0]))

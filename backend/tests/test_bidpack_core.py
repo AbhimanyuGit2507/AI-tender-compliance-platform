@@ -38,6 +38,28 @@ def fill(a, answers=None, **kw):
 
 # ── finding ──
 
+@pytest.mark.parametrize("text", [
+    "A bidder shall submit only one bid in the same tendering process. A tenderer who submits more will be rejected.",
+    "Each bidder shall submit only one bid for one package.", "Bids are invited on single stage bidding, as below.",
+    "Single cover system. The technical bid shall be opened first and the price bid of qualified bidders later.",
+    "One packet system applies to small works. This tender: two packet system.",
+])
+def test_the_price_never_joins_the_technical_papers_on_a_doubtful_reading(text):
+    found = find_covers([ax.DocPages("d", "n", [text])], "Single Cover L1")
+    assert cover_for(found["covers"], "financial") != cover_for(found["covers"], "technical")
+
+
+def test_only_the_price_cover_takes_the_price():
+    text = "Envelope 1: Technical bid with EMD. No price or financial detail here.\nEnvelope 2: Financial bid\n"
+    covers = find_covers([ax.DocPages("d", "n", [text])])["covers"]
+    assert [c["folder"] for c in covers] == ["01_Technical", "02_Financial"] and cover_for(covers, "financial") == 2
+
+
+def test_a_tender_that_says_one_cover_has_one():
+    for text in ("Single cover system", "Number of covers: 1", "The bid shall be submitted under single bid system in GeM."):
+        assert len(find_covers([ax.DocPages("d", "n", [text])])["covers"]) == 1, text
+
+
 def test_finds_every_form_once_with_its_pages(tender):
     _, found = tender
     assert {k: (a.page_start, a.page_end) for k, a in found.items()} == {
