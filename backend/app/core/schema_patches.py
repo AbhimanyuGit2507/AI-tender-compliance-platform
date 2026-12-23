@@ -258,6 +258,7 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "CREATE INDEX IF NOT EXISTS ix_bid_pack_files_tenant_id ON bid_pack_files (tenant_id)",
     "CREATE INDEX IF NOT EXISTS ix_bid_pack_files_tender_id ON bid_pack_files (tender_id)",
     "ALTER TABLE company_documents ADD COLUMN IF NOT EXISTS storage_key VARCHAR(1024)",
+    "ALTER TABLE conversations_and_messages ADD COLUMN IF NOT EXISTS confidence VARCHAR(8)",
 ]
 
 

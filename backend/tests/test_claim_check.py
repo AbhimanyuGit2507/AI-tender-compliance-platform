@@ -1,16 +1,18 @@
-"""The guard of Ask: an answer may only say what the text it cites says."""
+"""The guard of Ask: a figure must be in the cited source, HIGH must be earned, and doubt lowers instead of cutting."""
 import random
 import re
 
 import pytest
 
 from app.evals import golden
-from app.services import ask
-from app.services.claim_check import check, figures, plain, units
+from app.services import ask, second_reader
+from app.services.claim_check import figures, objection, plain, review, units
 from tests import claim_cases, claim_cases_2
+from tests.ask_cases import score
 
 RIGHT = claim_cases.RIGHT + claim_cases_2.RIGHT
 WRONG = claim_cases.WRONG + claim_cases_2.WRONG
+E = "Earnest Money Deposit: Rs. 2,00,000/-. Three similar works of Rs. 40 lakh each are needed. Joint ventures are not allowed."
 
 
 def answer(raw, *texts, question="", notes=()):
@@ -18,15 +20,27 @@ def answer(raw, *texts, question="", notes=()):
 
 
 @pytest.mark.parametrize("source,sentence", RIGHT, ids=[s for _, s in RIGHT])
-def test_a_correct_sentence_survives(source, sentence):
+def test_a_correct_sentence_is_never_cut(source, sentence):
     got = answer(sentence, source)
-    assert got.answered and got.confidence == "HIGH" and got.citations
+    assert got.answered and got.confidence != "LOW" and got.citations and got.citations[0]["snippet"]
 
 
 @pytest.mark.parametrize("source,sentence", WRONG, ids=[s for _, s in WRONG])
-def test_a_wrong_sentence_is_cut_and_nothing_is_charged(source, sentence):
-    got = answer(sentence, source)
+def test_a_wrong_sentence_is_never_high_and_goes_when_the_second_reader_disproves_it(source, sentence):
+    assert answer(sentence, source).confidence != "HIGH"
+    no = {1: second_reader.Verdict(second_reader.CONTRADICTED, [(1, source.split("\n")[0])])}
+    got = ask.finish(sentence, [ask.Source(source, 3)], [], "", verdicts=no)
     assert not got.answered and got.citations == []
+
+
+@pytest.mark.parametrize("name", score.SETS)
+def test_the_hand_written_answers(name):
+    """Without the reader nothing wrong is HIGH and at most 3 in 80 correct answers lose a word; a right reader removes every wrong one."""
+    alone, helped = [score.tally(*score.run(name, kind)) for kind in ("none", "ideal")]
+    correct = sum(alone["correct"].values())
+    for got in (alone, helped):
+        assert "HIGH" not in got["wrong"] and got["correct"].get("damaged", 0) <= correct * 3 / 80, got
+    assert set(helped["wrong"]) == {"cut"} and helped["correct"].get("HIGH", 0) >= 0.8 * correct, helped
 
 
 def _statements():
@@ -36,12 +50,12 @@ def _statements():
                 yield page, raw
 
 
-def test_what_a_notice_says_word_for_word_always_survives():
-    cut = [raw for page, raw in _statements() if check(raw, [(page, None)])[0] == "bad"]
-    assert cut == []
+def test_what_a_notice_says_word_for_word_is_never_cut_and_nearly_always_certain():
+    levels = [review(raw, [(page, None)]).level for page, raw in _statements()]
+    assert "no" not in levels and levels.count("close") >= 0.95 * len(levels)
 
 
-def test_a_changed_figure_in_a_real_sentence_is_caught():
+def test_a_changed_figure_in_a_real_sentence_is_never_certain():
     rng, tried, missed = random.Random(7), 0, []
     for page, raw in sorted(_statements()):
         text = plain(raw)
@@ -53,18 +67,53 @@ def test_a_changed_figure_in_a_real_sentence_is_caught():
             at = f.start + digits.start()
             new = str(int(digits.group()) + rng.choice([11, 13, 17])).zfill(len(digits.group()))
             tried += 1
-            if check(text[:at] + new + text[at + len(digits.group()):], [(page, None)])[0] != "bad":
+            if review(text[:at] + new + text[at + len(digits.group()):], [(page, None)]).level == "close":
                 missed.append(raw)
     assert tried > 300 and len(missed) <= 0.02 * tried, missed
 
 
-@pytest.mark.parametrize("raw,question,answered", [
-    ("Yes [1].", "Are joint ventures allowed?", False), ("No [1].", "Are joint ventures allowed?", True),
-    ("Yes, you can [1].", "Can I bid as a JV?", False), ("36 months [1].", "How long is the defect liability?", True),
-    ("Rs. 6.20 crore [1].", "What net worth do I need?", False), ("Rs. 6.20 crore [1].", "What turnover do I need?", True),
+@pytest.mark.parametrize("raw", ["Yes [1].", "No [1].", "Yes, joint ventures are not allowed [1].", "Yes. Joint ventures are not allowed [1]."])
+def test_a_yes_or_no_is_never_certain_without_the_second_reader(raw):
+    draft = ask.read_reply(raw, [ask.Source(claim_cases.B, 3)], [], "Are joint ventures allowed?")
+    assert len(draft.to_read()) == 1 and ask.settle(draft, [ask.Source(claim_cases.B, 3)]).confidence == "MEDIUM"
+
+
+@pytest.mark.parametrize("sentence", [
+    "The EMD is 3%", "The EMD is Rs. 4,00,000", "The EMD is Rs. 200", "Keep the bid valid for 90 days",
 ])
-def test_a_short_answer_is_read_with_its_question(raw, question, answered):
-    assert answer(raw, claim_cases.B, question=question).answered is answered
+def test_a_figure_the_source_does_not_hold_is_cut_even_when_the_number_stands_in_it(sentence):
+    assert review(sentence, [(E, None)]).level == "no"  # "3%" is not the "Three" of "Three similar works"
+
+
+@pytest.mark.parametrize("source,sentence,level", [
+    ("Defect liability period: 03 (Three calendar) Months", "The defect liability period is 3 months", "close"),
+    ("A penalty of Rs. 500 per day per unit shall be charged", "The penalty is Rs. 500 per hour", "no"),
+    ("Department's rate: Rs. 92.35 per kg", "The rate is Rs. 92.35 per tonne", "no"),
+    ("Rs. 1,000 per worker per day shall be deducted", "Rs. 1,000 per worker per month is deducted", "no"),
+    ("Deploy 62 workers, of which 40% shall be women", "40% of 62 workers is about 25", "open"),
+    ("Department's rate: Rs. 92.35", "The rate is Rs. 92.35 per kg", "open"),
+    ("The plant must be within 60 km of the site", "The plant must be at least 60 km from the site", "open"),
+    ("अनुरक्षण अवधि दो वर्ष होगी", "अनुरक्षण अवधि 2 वर्ष है", "close"),
+    ("Estimated cost: Rs. 12,45,60,000. Turnover: Rs. 373.68 lakh", "The turnover is 30% of the estimated cost of Rs. 12,45,60,000", "open"),
+    ("Quantity: 64. It may change by 25%", "On 64 units that is 16 units", "open"), ("Quantity: 64. It may change by 25%", "On 64 units that is 26 units", "no"),
+    ("LOA issued on 01.12.2026. Sign within 28 days", "28 days from 1 December 2026 is 29 December 2026", "open"),
+    ("LOA issued on 01.12.2026. Sign within 28 days", "28 days from 1 December 2026 is 30 December 2026", "no"),
+    ("Retention: 28 days", "Retention: 4 weeks", "close"),
+])
+def test_units_rates_and_sums(source, sentence, level):
+    assert review(sentence, [(source, None)]).level == level
+
+
+@pytest.mark.parametrize("sentence,proof,why", [
+    ("The turnover must be Rs. 5 crore", "Estimated cost: Rs. 9 crore", "figure"),
+    ("The plant must be at least 60 km away", "a hot mix plant situated within 60 km of the work site", "limit"),
+    ("The later date counts, whichever is later", "whichever is earlier", "opposite"), ("The rate includes shuttering", "excluding the cost of shuttering", "opposite"),
+    ("Joint ventures are allowed", "Joint ventures are not allowed", "negation"), ("A JV can bid", "Are JV allowed to bid: No", "negation"),
+    ("You cannot withdraw", "Withdrawal is not permitted", None), ("The EMD is Rs. 2 lakh", "Earnest Money Deposit: Rs. 2,00,000/-", None),
+])
+def test_the_readers_proof_is_held_to_the_same_figures_and_the_same_yes_or_no(sentence, proof, why):
+    page = f"{proof}. The turnover must be Rs. 5 crore."  # the figure is in the source, but not in the words offered as proof
+    assert objection(sentence, proof, [page]) == why
 
 
 def test_only_the_cited_source_counts():
@@ -73,16 +122,21 @@ def test_only_the_cited_source_counts():
 
 
 def test_a_wrong_sentence_is_cut_and_the_right_one_stays():
-    got = answer("The EMD is Rs. 12,40,000 [1]. Joint ventures are allowed [2].", claim_cases.A, claim_cases.B)
+    got = answer("The EMD is Rs. 12,40,000 [1]. The defect liability is 17 months [2].", claim_cases.A, claim_cases.B)
     assert got.text == "The EMD is Rs. 12,40,000 [1]." and got.confidence == "LOW" and len(got.citations) == 1
 
 
 def test_lists_and_tables_are_checked_row_by_row():
-    got = answer("Deadline:\n- 15.01.2027, 3 PM [1]\n- 16.01.2027 [1]", claim_cases.A)
+    got = answer("Deadline:\n- 15.01.2027, 3 PM [1]\n- 19.01.2027 [1]", claim_cases.A)
     assert got.text == "Deadline:\n- 15.01.2027, 3 PM [1]"
     table = "| EMD | Performance security |\n|---|---|\n| Rs. 12,40,000 [1] | 5% [2] |"
     assert answer(table, claim_cases.A, claim_cases.B).text == table
     assert not answer(table.replace("5%", "10%"), claim_cases.A, claim_cases.B).answered
+
+
+def test_a_heading_goes_with_the_list_it_introduces():
+    got = answer("The EMD is Rs. 12,40,000 [1].\n\nOther dates [1]:\n- 19.01.2027 [1]\n- 20.01.2027 [1]", claim_cases.A)
+    assert got.text == "The EMD is Rs. 12,40,000 [1]."
 
 
 def test_the_askers_own_wrong_figure_may_be_denied_but_not_confirmed():

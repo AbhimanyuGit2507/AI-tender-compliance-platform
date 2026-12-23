@@ -496,6 +496,8 @@ class ConversationMessage(Base):
     language: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Assistant messages: False when the documents did not hold an answer (those are never charged)
     answered: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Assistant messages: "HIGH" (proven), "MEDIUM" (compare with the tender's words) or "LOW" (part of it was cut)
+    confidence: Mapped[str | None] = mapped_column(String(8), nullable=True)
     # Source citations: [{page_number, clause_ref, snippet, doc_id, bbox}]
     citations_jsonb: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     # Follow-up questions shown below the answer

@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     model_reasoning: str = "openai/gpt-oss-120b"
     model_reasoning_provider: Literal["groq", "gemini", "openrouter", "ollama"] = "openrouter"
 
+    # Ask: a second, small AI call reads each answer against the text it cites. Off or too slow: more answers say "compare".
+    ask_second_reader: bool = True
+    ask_second_reader_timeout_seconds: float = 8.0
+
     # ── Local / Free LLM Options (Ollama) ───────────────────────────
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = "llama3.1:8b"

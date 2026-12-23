@@ -12,8 +12,14 @@ import './ask.css';
 
 const LANGS = [['en', 'English'], ['hi', 'हिन्दी'], ['hinglish', 'Hinglish']];
 const LANG_KEY = 'bidbharo_ask_lang';
-const STAGE_TEXT = { searching: 'Searching the tender…', writing: 'Writing the answer…' };
+const STAGE_TEXT = { searching: 'Searching the tender…', writing: 'Writing the answer…', checking: 'Checking the answer against the tender…' };
 const WIDE = '(min-width: 1100px)';
+
+// How sure the server is of an answer; HIGH and older answers without the field say nothing extra.
+const COMPARE_TEXT = {
+  MEDIUM: 'Compare with the tender’s words:',
+  LOW: 'We left out a part the tender does not support. Compare the rest with the tender’s words:',
+};
 
 const citeKey = (c) => `${c.doc_id || ''}|${c.page_number}|${c.snippet || ''}`;
 
@@ -179,6 +185,7 @@ function Starters({ t, onPick }) {
 function Answer({ m, active, onSource, children }) {
   const cites = m.citations || [];
   const [copied, setCopied] = useState(false);
+  const compare = m.answered !== false && cites.length > 0 ? COMPARE_TEXT[m.confidence] : null;
   const copy = async () => {
     const pages = [...new Set(cites.map((c) => c.page_number).filter(Boolean))];
     const plain = m.text.replace(/\s?\[\d{1,2}\]/g, '').replace(/\*\*/g, '');
@@ -191,8 +198,9 @@ function Answer({ m, active, onSource, children }) {
   return (
     <>
       <RichAnswer text={m.text} count={cites.length} onCite={(i) => onSource(cites[i])} />
+      {compare && <p className="compare">{compare}</p>}
       {cites.length > 0 && (
-        <ol className="sources" aria-label="Sources">
+        <ol className={`sources${compare ? ' in-full' : ''}`} aria-label="Sources">
           {cites.map((c, i) => (
             <li key={i}>
               <button type="button" className="source" aria-pressed={Boolean(active) && citeKey(active) === citeKey(c)} onClick={() => onSource(c)}>

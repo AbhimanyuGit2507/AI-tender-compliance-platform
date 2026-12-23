@@ -93,6 +93,7 @@ def _message(m: ConversationMessage) -> dict[str, Any]:
         "citations": m.citations_jsonb or [],
         "followups": m.suggested_actions_jsonb or [],
         "answered": m.answered if m.role == "assistant" else None,
+        "confidence": m.confidence if m.role == "assistant" else None,
         "created_at": m.created_at.isoformat() + "Z",
     }
 
@@ -124,7 +125,7 @@ async def _run(tenant_id: uuid.UUID, tender_id: uuid.UUID, charge: credits_svc.C
                                        language=body.language, created_at=asked_at))
             reply = ConversationMessage(
                 id=uuid.uuid4(), tenant_id=tenant_id, tender_id=tender_id, role="assistant", content=answer.text, language=body.language,
-                answered=answer.answered, citations_jsonb=answer.citations, suggested_actions_jsonb=answer.followups,
+                answered=answer.answered, confidence=answer.confidence, citations_jsonb=answer.citations, suggested_actions_jsonb=answer.followups,
                 created_at=max(datetime.utcnow(), asked_at + timedelta(milliseconds=1)))
             db.add(reply)
             entry = await db.get(CreditLedgerEntry, charge.ledger_id)
