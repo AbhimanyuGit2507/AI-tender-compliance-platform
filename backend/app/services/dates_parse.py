@@ -27,6 +27,7 @@ _TIME_RE = re.compile(
     r"\s*(?P<ap>a\.?\s?m\b\.?|p\.?\s?m\b\.?|noon)?(?P<hrs>\s*(?:hrs?\b|hours\b|बजे|ist\b))?"
     r"|(?<![\d./-])(?P<mil>[01]\d[0-5]\d|2[0-3][0-5]\d)\s*(?:hrs?\b|hours\b)"
     r"|(?<![\d./-])(?:(?P<pre2>पूर्वाह्न|अपराह्न|अपराह्न|सायं|प्रातः|दोपहर)\s*)?(?P<h2>\d{1,2})\s*(?:(?P<ap2>a\.?\s?m\b\.?|p\.?\s?m\b\.?|noon)|(?P<baje>बजे))", re.I)
+_OTHER_EVENT = re.compile(r"\b(?:open|start|commenc|meeting|pre-?bid)|खुल|खोल|बैठक|[.;।]\s+[A-Z]", re.I)
 _PM_WORDS = ("अपराह्न", "अपराह्न", "सायं", "दोपहर")
 
 
@@ -51,7 +52,8 @@ def _time_near(t: str, start: int, end: int) -> tuple[tuple[int, int], int, int]
     """The clock time written right after the date, or just before it ("upto 15:00 hrs on 12.03.2027")."""
     after = t[end:end + 45]
     m = _TIME_RE.search(after)
-    if m and not _DATE_RE.search(after[:m.start()]):
+    # "due date 15-01-2027, opening time 3.00 PM": that time belongs to another event
+    if m and not _DATE_RE.search(after[:m.start()]) and not _OTHER_EVENT.search(after[:m.start()]):
         ok = _clock(m, strict=m.start() > 25)
         if ok:
             return ok, end + m.start(), end + m.end()

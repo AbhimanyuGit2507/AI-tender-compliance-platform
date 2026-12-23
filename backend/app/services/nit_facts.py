@@ -3,6 +3,8 @@ Header facts of an NIT found by rules, each with the page and the words it was r
 
 Used three ways: to fill a fact the AI missed, to check a fact the AI stated, and as the scored baseline of the
 golden set. A fact is only returned when its label and its value stand together on a page; otherwise it is absent.
+When the notice gives several different values for one fact and does not say which applies, the fact stays absent and
+`several` lists them: a blank that says "check" is better than a wrong figure stated as found.
 """
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from typing import Any, Iterable
 
 from app.services.citations import normalize
 from app.services.clause_split import ClauseTracker
-from app.services.dates_parse import find_dates
+from app.services.dates_parse import When, find_dates
 from app.services.money_parse import find_money, fold_digits, header_scale
 
 WINDOW = 260
@@ -42,6 +44,9 @@ class NitFacts:
     turnover_percent: Fact | None = None    # percent of the estimated cost
     similar_work: Fact | None = None        # value: [(count, percent), ...], possibly empty
     clause_refs: list[str] = field(default_factory=list)
+    several: dict[str, list] = field(default_factory=dict)   # "emd" | "estimated" | "fee" | "closing" -> the rival values
+    not_this: dict[str, set] = field(default_factory=dict)   # amounts that belong to a general rule, not to this tender
+    closing_times: list[datetime] = field(default_factory=list)  # different times the notice gives for the closing day
 
 
 def _rx(*parts: str) -> re.Pattern:
@@ -53,7 +58,7 @@ LABELS: dict[str, re.Pattern] = {
     "estimated": _rx(
         r"estimated\s*(?:contract\s*|tender(?:ed)?\s*|project\s*|bid\s*)?(?:cost|value|amount|price)(?:\s*(?:put\s*to\s*tender|of\s*(?:the\s*)?(?:work|project|contract|tender|services?|supply)))?",
         r"\b(?:ecpt|ecv|nit\s*amount|advertised\s*(?:cost|value))\b", r"(?:approx(?:imate|\.)?|probable|tentative)\s*(?:cost|value|amount)(?:\s*of\s*(?:the\s*)?(?:work|contract|project|tender))?",
-        r"\btender\s*value\b", r"estimated\s*to\s*cost",
+        r"\btender\s*value\b", r"estimated\s*to\s*cost", r"amount\s*put\s*to\s*(?:tender|bid)",
         r"^(?:cost|amount)\s*\((?:in\b|rs|₹)[^)]*\)$",  # a whole table heading: "Cost (Rs. in Lacs)"
         r"(?:cost|value)\s*of\s*(?:the\s*)?(?:work|project)(?=\s*(?:\(|:|₹|rs|is\b))", r"probable\s*amount\s*of\s*contract",
         r"(?:अनुमानित|प्राक्कलित|आगणित)\s*(?:लागत|राशि|मूल्य|कीमत)"),
@@ -123,7 +128,7 @@ def _labels(page: str, keys: Iterable[str]) -> list[tuple[int, int, str]]:
 
 
 def _pipe_table(page: str) -> list[tuple[str, str, int, int]]:
-    """(header, value, start, end) for rows written "a | b | c" under a header row, first data row only."""
+    """(header, value, start, end) for every row written "a | b | c" under a header row."""
     out, header, offset = [], None, 0
     for line in page.split("\n"):
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -170,55 +175,214 @@ def _money_in(window: str, label: str) -> tuple[int, int, int] | None:
     return (marked.value, marked.start, marked.end) if marked else None
 
 
-def _find_money_fact(pages: list[str], key: str) -> Fact | None:
-    best: tuple[tuple, Fact] | None = None
+# ── Which of several amounts is this tender's ───────────────────────
+
+_THIS = re.compile(r"\b(?:this|present|instant|subject|said|captioned|above(?:\s*said|\s*mentioned)?)\s+(?:\w+\s+)?(?:work|tender|package|contract|nit|bid|project|job)\b|(?:इस|उक्त|प्रस्तुत)\s*(?:कार्य|निविदा)", re.I)
+_TOTAL = re.compile(r"\b(?:total|aggregate|overall|combined|in\s*all|altogether|grand|all\s+(?:the\s+)?(?:\w+\s+)?(?:lots?|groups?|packages?|schedules?|items?|works?|parts?))\b|कुल|समस्त", re.I)
+_LOT = re.compile(r"\b(?:group|lot|package|pkg|schedule|zone|cluster|phase|reach|category|class|circle|division|part|item|sl\.?|sr\.?)\s*(?:no\.?\s*)?[-–:(]?\s*(?:[A-Z]|\d{1,3}|[IVX]+)\b|ग्रुप|समूह|लॉट|भाग\s*[-–]?\s*\w", re.I)
+_PER_LOT = re.compile(r"^\W{0,3}(?:\w+\s+)?(?:for\s*)?(?:each|every|per)\b|^\W{0,3}प्रति", re.I)
+_CONCESSION = re.compile(r"\bsc\b|\bst\b|\bobc\b|\bmses?\b|msme|micro|start-?\s*ups?|women|nsic|udyam|reserved|labour\s*co|local\s*bidder|अनुसूचित|महिला|सूक्ष्म", re.I)
+_PART = re.compile(r"\b(?:out\s*of|of)\s*(?:which|this|the\s*above)\b|\bwhichever\b|\bmax(?:imum|\.)?\b|\bmin(?:imum|\.)?\b|\bsubject\s*to\b|\bcap(?:ped)?\b|\bbalance\b|\b(?:gst|taxe?s?|cess)\b\s*(?:of|@|:|is)?\W*$|\bplus\b|\+\s*$|\brefund|\bin\s*lieu\b", re.I)
+_EXCLUDING = re.compile(r"^\W{0,4}(?:excl|without|before\s*tax|net\s*of|बिना)", re.I)
+_RULE = re.compile(r"\b(?:works?|tenders?|bids?|contracts?|projects?|cost(?:s|ing)?|value[ds]?|amount(?:s|ing)?)\b[^.;\n]{0,50}\b(?:up\s*to|upto|above|below|exceed\w*|between|beyond|(?:less|more|greater|higher|lower)\s*than|over)\b"
+                   r"|(?:तक|से\s*अधिक|से\s*कम)\s*(?:की|के|लागत)", re.I)
+
+
+def same_amount(a: float, b: float) -> bool:
+    """Equal, or one is the other rounded ("Rs. 3.46 crore" for Rs. 3,45,67,890)."""
+    return abs(a - b) <= max(1, 0.005 * max(a, b))
+
+
+def _distinct(values: Iterable[int]) -> list[int]:
+    out: list[int] = []
+    for v in values:
+        if not any(same_amount(v, o) for o in out):
+            out.append(v)
+    return out
+
+
+@dataclass
+class _Candidate:
+    fact: Fact
+    rank: int
+    scope: str | None = None  # "this" | "total" | "lot" | "rule"
+
+
+def _statement_end(window: str, after: int) -> int:
+    """Where the statement that holds the first amount ends: a full stop, a blank line, or a line that is not a list row."""
+    for m in re.finditer(r"[.;।](?=\s+[A-Zऀ-ॿ])|\n", window[after:]):
+        at = after + m.start()
+        if m.group() != "\n":
+            if _LOT.match(window[at + 1:].lstrip()) or re.search(r"\b(?:rs|no|nos|m/s)$", window[:at], re.I):
+                continue
+            return at
+        rest = window[at + 1:]
+        if not (_LOT.match(rest.lstrip()) or _TOTAL.match(rest.lstrip()) or re.match(r"\s*(?:and|or|plus|\(|\+|तथा|और)", rest, re.I)):
+            return at
+    return len(window)
+
+
+def _amounts(window: str, first: tuple[int, int, int]) -> tuple[list[tuple[int, str]], str | None]:
+    """The rival amounts of one statement as [(rupees, "lot" | "")], or one amount with the reason it stands for all."""
+    end = _statement_end(window, first[2])
+    spans = [first] + [(m.value, m.start, m.end) for m in find_money(window[:end]) if m.start >= first[2]]
+    if len(spans) == 1:
+        return [(first[0], "lot" if _PER_LOT.search(window[first[2]:first[2] + 30]) else "")], None
+    values = [v for v, _, _ in spans]
+    if len(values) > 2 and same_amount(values[-1], sum(values[:-1])):
+        return [(values[-1], "")], "total"
+    if len(values) > 2 and same_amount(values[0], sum(values[1:])):
+        return [(values[0], "")], None
+    kept: list[tuple[int, str]] = []
+    without_tax: list[tuple[int, str]] = []
+    prev = 0
+    for i, (value, start, stop) in enumerate(spans):
+        lead = window[prev:start]
+        trail = window[stop:spans[i + 1][1] if i + 1 < len(spans) else end]
+        prev = stop
+        near = re.split(r"[;,(]", lead)[-1] if i else lead
+        if _TOTAL.search(lead):
+            return [(value, "")], "total"
+        if _CONCESSION.search(near) or (i and _PART.search(lead)):
+            continue
+        if _EXCLUDING.search(trail):
+            without_tax.append((value, ""))
+            continue
+        kept.append((value, "lot" if _LOT.search(lead) or _PER_LOT.search(trail) else ""))
+    return kept or without_tax, None
+
+
+def _money_candidates(pages: list[str], key: str) -> list[_Candidate]:
+    out: list[_Candidate] = []
     for n, page in enumerate(pages, start=1):
         for label, value, s, e in _revised_cells(page):
             if LABELS[key].search(label) and (hit := _money_in(value, "")):
-                return Fact(hit[0], n, _squash(page[s:e])[:400])
+                out.append(_Candidate(Fact(hit[0], n, _squash(page[s:e])[:400]), 0, "this"))
         for head, value, s, e in _pipe_table(page):
             m = LABELS[key].search(head)
             if m and not _SHARE_BEFORE.search(head[:m.start()]) and (hit := _money_in(value, head)):
-                cand = ((0, n), Fact(hit[0], n, _squash(page[s:e])[:400]))
-                best = cand if best is None or cand[0] < best[0] else best
+                out.append(_Candidate(Fact(hit[0], n, _squash(page[s:e])[:400]), 0, "total" if _TOTAL.search(page[s:e]) else "lot"))
         labels = _labels(page, _MONEY_KEYS)
+        headings = [(m.start(), m.end(1)) for m in re.finditer(r"^(.*\|.*\|.*)\n(?=.*\|.*\|)", page, re.M)]
         for i, (s, e, k) in enumerate(labels):
             if k != key or _SHARE_BEFORE.search(page[max(0, s - 40):s]):
                 continue
             limit = min(e + WINDOW, labels[i + 1][0] if i + 1 < len(labels) else len(page))
             window = page[e:limit]
+            line_before = page[page.rfind("\n", 0, s) + 1:s]
+            if any(a <= s < b for a, b in headings):
+                continue  # a column heading: _pipe_table reads its column
+            sentence = re.split(r"[.;।]\s+(?=[A-Zऀ-ॿ])", page[max(0, s - 300):s].split("\n\n")[-1])[-1]
             if key in ("emd", "fee") and _NIL.match(window):
-                return_value, vs, ve = 0, 0, min(len(window), 30)
                 nl = window.find("\n", 3)
-                ve = nl if 0 < nl < 40 else ve
+                ve = nl if 0 < nl < 40 else min(len(window), 30)
+                amounts, why, vs = [(0, "")], None, 0
             else:
                 hit = _money_in(window, page[s:e])
                 if not hit:
                     continue
-                return_value, vs, ve = hit
+                vs, ve = hit[1], hit[2]
                 between = window[:vs]
                 if re.search(r"(?:%|per\s*cent|percent|प्रतिशत)\s*(?:of|का|की)\b", between, re.I):
                     continue  # "2% of ...": a share, the figure belongs to something else
                 if _THRESHOLD.search(between):
                     continue  # "bids of estimated value less than Rs. 5 lakh": a rule, not this tender's value
+                amounts, why = _amounts(window, hit)
+                if _TOTAL.search(line_before[-30:]) or _TOTAL.search(between):
+                    amounts, why = amounts[:1], "total"
             # nearest value wins; a label that starts its line beats one inside a sentence
-            at_line_start = not re.search(r"\w{3,}", page[page.rfind("\n", 0, s) + 1:s])
-            rank = (1 if at_line_start and vs < 90 else 2 if vs < 90 else 3, n)
-            cand = (rank, Fact(return_value, n, _snippet(page, s, e + ve)))
-            best = cand if best is None or cand[0] < best[0] else best
-    return best[1] if best else None
+            rank = (1 if not re.search(r"\w{3,}", line_before) and vs < 90 else 2 if vs < 90 else 3)
+            own = _THIS.search(sentence) or _THIS.search(window[:vs])
+            # "works costing up to Rs. 50 lakh carry an EMD of ...": a general rule names its own money limit
+            rule = not own and any(find_money(sentence[r.end():r.end() + 45]) for r in _RULE.finditer(sentence))
+            for value, scope in amounts:
+                lot = scope or ("lot" if _LOT.search(line_before[-60:]) else None)
+                out.append(_Candidate(Fact(value, n, _snippet(page, s, e + ve)), rank, "this" if own else "rule" if rule else why or lot))
+    return out
 
 
-def _find_date_fact(pages: list[str], key: str) -> Fact | None:
-    best: tuple[tuple, Fact] | None = None
+def _find_money_fact(pages: list[str], key: str, found: NitFacts) -> Fact | None:
+    """The one amount the notice gives for `key`; None, with the rivals in `found.several`, when it gives several."""
+    cands = _money_candidates(pages, key)
+    pool = [c for c in cands if c.scope != "rule"]
+    found.not_this[key] = {c.fact.value for c in cands if c.scope == "rule"} - {c.fact.value for c in pool}
+    for scope in ("this", "total"):
+        if chosen := [c for c in pool if c.scope == scope]:
+            pool = chosen
+            break
+    near = [c for c in pool if c.rank < 3] or pool
+    values = _distinct(c.fact.value for c in sorted(near, key=lambda c: c.rank))
+    if len(values) > 1:
+        found.several[key] = values
+        return None
+    # of "1.73 lakh" and "1,72,846" the exact one
+    return min(near, key=lambda c: (len(str(c.fact.value)) - len(str(c.fact.value).rstrip("0")) if len(near) > 1 else 0, c.rank)).fact if near else None
+
+
+# ── What a date is for ───────────────────────────────────────────────
+
+_NOUN = r"(?:bids?|tenders?|offers?|quotations?|proposals?|rfp|eoi|applications?|निविदा\w*|बोली|बोलियां)"
+_HAND_IN = (r"(?:submi\w+|receipt|receiv\w*|clos(?:e|es|ed|ing|ure)|due|accept(?:ed|ance)|reach\w*|deposit(?:ed)?|dropp?\w*|deliver\w*|lodg\w+|last\s*date|end\s*date|invited"
+            r"|जमा|प्रस्तुत|प्राप्त|अपलोड|अंतिम|स्वीकार)")
+_STRONG = re.compile(rf"\b(?:bids?|offers?|quotations?|proposals?)\b.{{0,60}}?upload|upload\w*.{{0,40}}?\b(?:bids?|offers?|quotations?|proposals?)\b|\b{_NOUN}(?![\w]).{{0,60}}?{_HAND_IN}|{_HAND_IN}.{{0,40}}?\b{_NOUN}|निविदा.{{0,40}}?{_HAND_IN}", re.I | re.S)
+_WEAK = re.compile(r"\b(?:last|due|closing|end|final)\s*(?:date|day|time)|deadline|submission|latest\s*by|clos(?:es|ing)|अंतिम\s*(?:तिथि|तारीख|दिनांक)|जमा\s*कर", re.I)
+_OPENS = re.compile(r"\bopen(?:ed|ing|s)?\b|खुल|खोल", re.I)
+# always about something else than handing in the bid
+_ASIDE = re.compile(r"hard\s*cop|physical|original|offline|quer(?:y|ies)|clarif|pre-?\s*bid|meeting|conference|sample|withdraw|modif|site\s*visit|inspection|demonstrat|purchase\s*order|agreement|completion|refund|reply|response|\bvalid|\bstart|commenc|begin"
+                    r"|हार्ड\s*कॉपी|वैध|प्रारंभ|मूल\s*(?:प्रति|दस्तावेज)|बैठक|पूछताछ|स्पष्टीकरण", re.I)
+# about something else unless the hand-in words come after it
+_BESIDE = re.compile(r"download|\bsales?\b|\bsold\b|\bsell|\bissue|purchas|collect|obtain|availab|publi(?:sh|c)|\bdated\s*[:.]?\s*$|\bfrom\b|e\.?m\.?d\b|earnest|\bfees?\b|guarantee|regist|request\s*for|auction|डाउनलोड|विक्रय|बिक्री|प्रकाशन", re.I)
+_WITH = re.compile(r"(?:along\s*with|together\s*with|accompanied\s*by|including|with|के\s*साथ)\s+(?:the\s*|requisite\s*|prescribed\s*)*(?:emd|earnest\s*money(?:\s*deposit)?|bid\s*security|tender\s*fees?|fees?)", re.I)
+
+
+def _phrase_kind(phrase: str) -> str | None:
+    """"strong" | "weak" (hand in the bid), "opening", "other", or None when the words say nothing about it."""
+    t = _WITH.sub(" ", phrase)
+    strong, weak, opens = [list(rx.finditer(t)) for rx in (_STRONG, _WEAK, _OPENS)]
+    if _ASIDE.search(t):
+        return "other"
+    beside = [m.start() for m in _BESIDE.finditer(t)]
+    if opens and (not strong or opens[-1].end() > strong[-1].end()):
+        return "opening"
+    if beside and not (strong and strong[-1].start() > beside[-1]):
+        return "other"
+    return "strong" if strong else "weak" if weak else None
+
+
+def _kind_of(page: str, when: When, floor: int) -> str | None:
+    """What the words that introduce a date (or, failing those, the words after it) say it is for."""
+    text = page[max(floor, when.start - 240):when.start].split("\n\n")[-1]
+    line = text[text.rfind("\n") + 1:]
+    above = "\n".join(text.split("\n")[-2:])
+    for piece in (re.split(r"[.;।]\s+(?=[A-Zऀ-ॿ(])", line)[-1], line, above, text):
+        if kind := _phrase_kind(piece):
+            return kind
+    after = re.split(r"[.;।\n]", page[when.end:when.end + 90])[0]
+    if re.match(r"\s*(?:\(\w+\)\s*)?(?:(?:is|will\s*be|shall\s*be|being|for)\b|को|तक|है)", after, re.I):
+        return _phrase_kind(f"{line} {after}")
+    return None
+
+
+def date_uses(pages: list[str]) -> list[tuple[When, int, str | None]]:
+    """(date, page number, what it is for) for every date written in the document."""
+    out = []
+    for n, page in enumerate(pages, start=1):
+        floor = 0
+        for d in find_dates(page):
+            out.append((d, n, _kind_of(page, d, floor)))
+            floor = d.end
+    return out
+
+
+def _date_candidates(pages: list[str], key: str) -> list[tuple[int, Fact]]:
+    out: list[tuple[int, Fact]] = []
     for n, page in enumerate(pages, start=1):
         for label, value, s, e in _revised_cells(page):
             if LABELS[key].search(label) and (dates := find_dates(value)):
-                return Fact(dates[0].value, n, _squash(page[s:e])[:400])
+                out.append((0, Fact(dates[0].value, n, _squash(page[s:e])[:400])))
         for head, value, s, e in _pipe_table(page):
             if LABELS[key].search(head) and (dates := find_dates(value)):
-                cand = ((1, n), Fact(dates[0].value, n, _squash(page[s:e])[:400]))
-                best = cand if best is None or cand[0] < best[0] else best
+                out.append((1, Fact(dates[0].value, n, _squash(page[s:e])[:400])))
         labels = _labels(page, _DATE_KEYS)
         for i, (s, e, k) in enumerate(labels):
             if k != key:
@@ -245,9 +409,39 @@ def _find_date_fact(pages: list[str], key: str) -> Fact | None:
                 rank = 1 if chosen.has_time else 2
             if chosen.start > 140 and rank == 4 and "\n\n" in window[:chosen.start]:
                 continue
-            cand = ((rank, n), Fact(chosen.value, n, _snippet(page, s, e + chosen.end)))
-            best = cand if best is None or cand[0] < best[0] else best
-    return best[1] if best else None
+            out.append((rank, Fact(chosen.value, n, _snippet(page, s, e + chosen.end))))
+    return out
+
+
+def _find_date_fact(pages: list[str], key: str) -> Fact | None:
+    return min(_date_candidates(pages, key), key=lambda c: c[0], default=(0, None))[1]
+
+
+def _find_closing(pages: list[str], found: NitFacts) -> Fact | None:
+    """The bid deadline. Two different days with equal standing leave it blank; two times on one day keep the earlier."""
+    uses = date_uses(pages)
+    said: dict[tuple, set] = {}
+    for d, n, kind in uses:
+        said.setdefault((n, d.value), set()).add(kind)
+    # "last date for submission of hard copies" matches a deadline label, but its own words say otherwise
+    cands = [(rank, f) for rank, f in _date_candidates(pages, "closing")
+             if rank == 0 or not said.get((f.page_number, f.value), {None}) <= {"other", "opening"}]
+    for d, n, kind in uses:
+        if kind in ("strong", "weak"):
+            page = pages[n - 1]
+            start = max(page.rfind("\n", 0, d.start) + 1, d.start - 200)
+            cands.append((2 if kind == "strong" else 5, Fact(d.value, n, _snippet(page, start, d.end))))
+    if not cands:
+        return None
+    best = min(rank for rank, _ in cands)
+    peers = [f for rank, f in cands if rank == 0] if best == 0 else [f for rank, f in cands if rank <= 2] or [f for _, f in cands]
+    days = sorted({f.value.date() for f in peers})
+    if len(days) > 1:
+        found.several["closing"] = days
+        return None
+    timed = sorted((f for f in peers if f.value.hour or f.value.minute), key=lambda f: f.value)
+    found.closing_times = sorted({f.value for f in timed})
+    return timed[0] if timed else peers[0]
 
 
 _TURNOVER = re.compile(r"turn\s*-?\s*over|टर्न\s*ओवर|कारोबार|आवर्त", re.I)
@@ -340,11 +534,13 @@ def find_facts(pages: list[str]) -> NitFacts:
     pages = [fold_digits(p or "") for p in pages]
     amount, percent = _find_turnover(pages)
     out = NitFacts(
-        estimated_value_inr=_find_money_fact(pages, "estimated"), emd_inr=_find_money_fact(pages, "emd"),
-        tender_fee_inr=_find_money_fact(pages, "fee"), closing_at=_find_date_fact(pages, "closing"),
         opening_at=_find_date_fact(pages, "opening"), pre_bid_at=_find_date_fact(pages, "pre_bid"),
         turnover_inr=amount, turnover_percent=percent, similar_work=_find_similar(pages),
     )
+    out.estimated_value_inr = _find_money_fact(pages, "estimated", out)
+    out.emd_inr = _find_money_fact(pages, "emd", out)
+    out.tender_fee_inr = _find_money_fact(pages, "fee", out)
+    out.closing_at = _find_closing(pages, out)
     for name in ("estimated_value_inr", "emd_inr", "tender_fee_inr", "closing_at", "opening_at", "pre_bid_at",
                  "turnover_inr", "turnover_percent", "similar_work"):
         _with_clause(getattr(out, name), pages)
@@ -376,3 +572,15 @@ def amount_on_pages(value: float, pages: list[str]) -> bool:
 
 def date_on_pages(value: datetime, pages: list[str]) -> bool:
     return any(d.value.date() == value.date() for p in pages for d in find_dates(p))
+
+
+def labels_of_amount(value: float, pages: list[str]) -> set[str | None]:
+    """What the notice calls this amount wherever it states it: "emd", "fee", "estimated", "other_money" or None."""
+    out: set[str | None] = set()
+    for page in (fold_digits(p or "") for p in pages):
+        labels = _labels(page, _MONEY_KEYS)
+        for m in find_money(page):
+            if same_amount(m.value, value):
+                before = [k for s, e, k in labels if e <= m.start and m.start - e < WINDOW]
+                out.add(before[-1] if before else None)
+    return out

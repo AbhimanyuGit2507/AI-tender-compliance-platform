@@ -31,6 +31,11 @@ function FactCite({ c }) {
   return <CitationChip page={c.page_number} clause={c.clause_ref} snippet={c.source_snippet} status={c.status} />;
 }
 
+/** What the notice left unclear about a fact (summary.fact_notes): rival amounts, two closing times. */
+function FactNote({ text }) {
+  return text ? <span className="small muted" style={{ display: 'block' }}>{text}</span> : null;
+}
+
 /** How much of the document was read. Silence here would make a partial read look complete. */
 export function Coverage({ c }) {
   if (!c?.pages_total || c.pages_read >= c.pages_total) return null;
@@ -47,6 +52,9 @@ export function Coverage({ c }) {
 export function OverviewTab({ t }) {
   const s = t.summary;
   const cites = s.citations && typeof s.citations === 'object' ? s.citations : {};
+  const amended = s.corrigendum_values || {};
+  const note = (key, column = key) => (amended[column] ? undefined : s.fact_notes?.[key]);
+  const orUnclear = (value, text, show) => (!value && text ? 'Check the notice' : show(value));
   const [lang, setLang] = useState('en');
   const [localized, setLocalized] = useState(() => (s.localized && typeof s.localized === 'object' ? s.localized : {}));
   const [translating, setTranslating] = useState(false);
@@ -151,7 +159,7 @@ export function OverviewTab({ t }) {
           <dl className="kv">
             <dt>Published</dt><dd>{when(s.publish_date)}</dd>
             <dt>Pre-bid meeting</dt><dd>{when(s.pre_bid_meeting_date)}<FactCite c={cites.pre_bid_meeting} /></dd>
-            <dt>Bid closes</dt><dd>{when(t.closingAt || s.closing_date_text)}<FactCite c={cites.closing_at} /></dd>
+            <dt>Bid closes</dt><dd>{orUnclear(t.closingAt || s.closing_date_text, note('closing_at'), when)}<FactCite c={cites.closing_at} /><FactNote text={note('closing_at')} /></dd>
             <dt>Bid opens</dt><dd>{when(s.bid_opening_date || s.opening_date)}</dd>
           </dl>
         </section>
@@ -159,9 +167,9 @@ export function OverviewTab({ t }) {
         <section className="panel">
           <div className="panel-head"><h2>Money</h2></div>
           <dl className="kv">
-            <dt>Estimated value</dt><dd>{money(t.value)}<FactCite c={cites.estimated_value} /></dd>
-            <dt><Term k="emd">EMD</Term></dt><dd>{money(t.emd)}<FactCite c={cites.emd} /> <EmdLink t={t} /></dd>
-            <dt>Tender fee</dt><dd>{s.tender_fee_display || money(s.tender_fee_inr)}<FactCite c={cites.tender_fee} /></dd>
+            <dt>Estimated value</dt><dd>{orUnclear(t.value, note('estimated_value', 'estimated_value_inr'), money)}<FactCite c={cites.estimated_value} /><FactNote text={note('estimated_value', 'estimated_value_inr')} /></dd>
+            <dt><Term k="emd">EMD</Term></dt><dd>{orUnclear(t.emd, note('emd', 'emd_inr'), money)}<FactCite c={cites.emd} /> <EmdLink t={t} /><FactNote text={note('emd', 'emd_inr')} /></dd>
+            <dt>Tender fee</dt><dd>{s.tender_fee_display || money(s.tender_fee_inr)}<FactCite c={cites.tender_fee} /><FactNote text={note('tender_fee', 'tender_fee_inr')} /></dd>
             <dt><Term k="pbg">Performance security</Term></dt><dd>{t.pbgPercent ? `${t.pbgPercent}% of contract value` : NF}<FactCite c={cites.pbg} /></dd>
           </dl>
         </section>

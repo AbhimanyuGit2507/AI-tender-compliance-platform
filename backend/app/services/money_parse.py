@@ -179,6 +179,14 @@ def find_money(text: str | None) -> list[Money]:
     return sorted(out, key=lambda a: a.start)
 
 
+def format_inr(value: float) -> str:
+    """Rs. in Indian grouping: ₹12,40,000."""
+    n = str(int(round(float(value))))
+    head, tail = n[:-3], n[-3:]
+    head = re.sub(r"(\d)(?=(\d\d)+$)", r"\1,", head)
+    return f"₹{head},{tail}" if head else f"₹{tail}"
+
+
 def find_amounts(text: str | None) -> list[int]:
     """Every rupee amount in `text` that carries a currency marker or a scale word, in order of appearance."""
     return [m.value for m in find_money(text)]
