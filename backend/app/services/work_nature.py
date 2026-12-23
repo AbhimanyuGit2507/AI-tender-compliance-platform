@@ -58,7 +58,7 @@ _REPAIR_RE = re.compile(r"\brepairs?\b|\brenovation\b|\bmaintenance\b|\brehabili
 _PLACE_RE = re.compile(r"\s(?:at|near|opposite|opp\.?|behind|adjacent\s+to|adjoining|along|situated|located|"
                        r"within|under)\s", re.I)
 _DEF_RE = re.compile(r"similar\s*\*?\s+(?:nature\s+(?:of\s+)?)?(?:completed\s+)?works?\b[^.;]{0,40}?\b(?:means?|(?<=similar\sworks\s)are\s+(?=construction|supply|providing|laying|execution|erection|repair|maintenance|design|installation)|shall\s+mean|"
-                     r"is\s+defined\s+as|are\s+defined\s+as|refers?\s+to|includes?|:)\s*(?P<d>.{5,400})", re.I | re.S)
+                     r"(?:shall|will)\s+be\s+(?:considered|treated|taken|deemed)\s+as|is\s+defined\s+as|are\s+defined\s+as|refers?\s+to|includes?|:)\s*(?P<d>.{5,400})", re.I | re.S)
 _PREP_RE = re.compile(r"\s(?:of|in|for|to|on)\s", re.I)
 _EXTRA_RE = re.compile(r"\b(?:including|along\s+with|together\s+with|with)\b", re.I)
 

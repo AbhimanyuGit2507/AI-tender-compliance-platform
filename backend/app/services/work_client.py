@@ -26,6 +26,13 @@ def is_private(client: str | None) -> bool:
     return bool(_PRIVATE_RE.search(client or "")) or bool(_TRADE_NAME_RE.search(client or "")) and not _PUBLIC_RE.search(client or "")
 
 
+_INSTITUTE_RE = re.compile(r"\b(?:iits?|iims?|iisers?|nits?|iisc|iiits?|aiims|jnu|jipmer|nift|institutes?|institutions?|universit\w+|colleges?|schools?|vidyalaya|vidyapeeth|academy)\b", re.I)
+
+
+def is_institute(client: str | None) -> bool:
+    return bool(_INSTITUTE_RE.search(client or ""))
+
+
 def is_public(client: str | None) -> bool:
     """"Metro Builders Pvt Ltd" is not a public body, whatever else its name holds."""
     return bool(_PUBLIC_RE.search(client or "")) and not _PRIVATE_RE.search(client or "")

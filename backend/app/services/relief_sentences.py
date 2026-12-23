@@ -18,6 +18,10 @@ _MEDIUM_RE = re.compile(r"\bmsmes?\b|\bmedium\b", re.I)
 _GIVES_RE = re.compile(r"\bexempt\w*|\bwaive\w*|\bexcus\w*|\bnot\s+(?:be\s+)?(?:applicable|required|insisted\s+(?:upon|on)?)\b|\b(?:does|do|shall|will)\s+not\s+apply\b|\bneed(?:s)?\s+not\s+(?:meet|satisfy|fulfil+|comply\s+with|have|show|furnish|submit)\b|\bspared\b", re.I)
 _SHARE_RE = re.compile(r"(?:\bonly\s+|\bto\s+|\bbe\s+|\bup\s*to\s+)?(\d{1,2}(?:\.\d+)?)\s*(?:%|per\s*cent|percent)\s*(?:of\s+(?:this|the|that|it|such)\s*(?:figure|amount|value|limit|requirement|turnover|above|condition)?|only)?", re.I)
 _REDUCES_RE = re.compile(r"\bneed(?:s)?\s+(?:to\s+)?(?:show|meet|have|satisfy)?\s*only\b|\bneed\s+only\b|\bonly\s+need\b|\breduced\s+to\b|\brelaxed\s+to\b", re.I)
+# "shall be relaxed by 15 percent": 85% of the figure is still asked
+_CUT_BY_RE = re.compile(r"\b(?:relaxed|reduced|lowered|lower)\s+by\s+(\d{1,2}(?:\.\d+)?)\s*(?:%|per\s*cent|percent)", re.I)
+_HI_GIVES_RE = re.compile(r"(?:से\s+)?(?:पूर्ण\s+|पूरी\s+)?छूट\s+(?:रहेगी|दी\s+जाए?गी|मिलेगी|होगी|है|प्राप्त\s+होगी)|शिथिल\s+(?:की|रहेगी)[ऀ-ॣ\s]*")
+_HI_MAKER_RE = re.compile(r"निर्माता\w*")
 _REFUSES_RE = re.compile(r"\b(?:no|nor)\s+(?:\w+\s+){0,3}?(?:relaxations?|exemptions?|concessions?|waivers?|relief)\b|\b(?:relaxations?|exemptions?|concessions?|waivers?|relief)\b[^.;]{0,70}?\b(?:not|never)\s+(?:be\s+)?(?:\w+\s+)?(?:given|granted|allowed|extended|admissible|available|applicable|considered|entertained|permitted|apply)\b"
                          r"|\bnot\s+(?:be\s+)?(?:relaxed|exempted|exempt|waived|excused)\b|(?:छूट|शिथिलता|रियायत)[^।;]{0,40}?(?:नहीं|न)(?=\s|$)", re.I)
 
@@ -31,7 +35,10 @@ _UDYAM_STATE = {"ap": "andhra pradesh", "as": "assam", "br": "bihar", "cg": "chh
 _PLAIN = frozenset("""a an the this that these those it its is are be been being shall will may must should can has have having hold holding for from of to in on by with and or as only all any such under over above
 udyam registration registered valid certificate enterprises enterprise units unit bidders bidder firms firm companies company recognised recognized dpiit department promotion industry internal trade condition conditions requirement requirements
 criterion criteria clause figure amount value limit need needs meet meeting show satisfy fulfil fulfill comply furnish submit apply applies applicable not themselves who which get gets given usual turnover experience prior net worth
-solvency central state government govt here also however""".split())
+solvency central state government govt here also however if per latest definition definitions msme rules rule average annual minimum past
+उद्यम पंजीकृत पंजीकरण को की के से शर्त शर्तों टर्नओवर अनुभव वार्षिक औसत इस हेतु लिए""".split())
+# The usual closing words of the relief: quality is judged with the technical bid.
+_QUALITY_RE = re.compile(r"\bsubject\s+to\s+(?:their\s+)?(?:meeting|fulfil\w*)\s+(?:of\s+)?(?:the\s+)?quality\s+(?:and|&)\s+technical\s+specifications?", re.I)
 
 
 @dataclass(frozen=True)
@@ -47,7 +54,7 @@ _BUT_THIS_RE = re.compile(r"\bbut\s+(?:they\s+)?(?:must|shall|should|will\s+have
 
 
 # "Medium enterprises are not covered by the exemption", "Contractors of lower class will not be considered even if ..."
-_SHUTS_RE = re.compile(r"\b(?:shall|will|are|is|must|should|would)\s+not\s+(?:be\s+)?(?:\w+\s+)?(?:covered|considered|counted|accepted|acceptable|eligible|entertained|allowed|permitted|admissible|recogni[sz]ed|reckoned|entitled|qualify|taken|given)\b", re.I)
+_SHUTS_RE = re.compile(r"\b(?:shall|will|are|is|must|should|would)\s+not\s+(?:be\s+)?(?:\w+\s+)?(?:covered|considered|counted|added|clubbed|combined|aggregated|summed|looked\s+at|accepted|acceptable|eligible|entertained|allowed|permitted|admissible|recogni[sz]ed|reckoned|entitled|qualify|taken|given)\b", re.I)
 # "exempted from tender fee and earnest money only": the condition at hand stands.
 _FEES_ONLY_RE = re.compile(r"\bexempt\w*\s+from\s+(?:(?:payment|submission)\s+of\s+)?(?:the\s+)?(?:(?:tender|bid|document|processing|emd|earnest|money|deposit|security|fees?|cost|and|or|of|/|&|,|\(|\))[\s,/&]*)+only\b", re.I)
 
@@ -81,7 +88,7 @@ def names_group(sentence: str) -> bool:
 
 def _unknown_words(sentence: str) -> list[str]:
     t = sentence
-    for rx in (_MSE_RE, _STARTUP_RE, _CPSE_RE, _TRADER_RE, _MAKES_RE, _OWNED_RE, _STATE_RE, _GIVES_RE, _REDUCES_RE, _SHARE_RE):
+    for rx in (_MSE_RE, _STARTUP_RE, _CPSE_RE, _TRADER_RE, _MAKES_RE, _HI_MAKER_RE, _OWNED_RE, _STATE_RE, _CUT_BY_RE, _HI_GIVES_RE, _QUALITY_RE, _GIVES_RE, _REDUCES_RE, _SHARE_RE):
         t = rx.sub(" ", t)
     return [w for w in re.findall(r"[a-z]{2,}|\d+|[ऀ-ॣ]{2,}", t.lower()) if w not in _PLAIN]
 
@@ -111,8 +118,8 @@ def settle(sentence: str, company: Any) -> Relief | None:
         return Relief("none")
     if _MSE_RE.search(sentence) and _STARTUP_RE.search(sentence):
         return None
-    share = _SHARE_RE.search(sentence) if _REDUCES_RE.search(sentence) else None
-    if not share and not _GIVES_RE.search(sentence) or _unknown_words(sentence):
+    share, cut = _SHARE_RE.search(sentence) if _REDUCES_RE.search(sentence) else None, _CUT_BY_RE.search(sentence)
+    if not share and not cut and not _GIVES_RE.search(sentence) and not _HI_GIVES_RE.search(sentence) or _unknown_words(sentence):
         return None
     member, who, missing = _is_member(sentence, company)
     if member is False:
@@ -129,10 +136,12 @@ def settle(sentence: str, company: Any) -> Relief | None:
     if member and _OWNED_RE.search(sentence):
         member, missing = None, "who owns your company (SC/ST or women entrepreneurs)"
     if member and who.startswith("micro") and company.msme_activity != "manufacturing":
-        if company.msme_activity == "trading" and _MAKES_RE.search(sentence):
+        if company.msme_activity == "trading" and (_MAKES_RE.search(sentence) or _HI_MAKER_RE.search(sentence)):
             return Relief("none", who)
-        if _MAKES_RE.search(sentence) or company.msme_activity == "trading":
+        if (_MAKES_RE.search(sentence) or _HI_MAKER_RE.search(sentence)) or company.msme_activity == "trading":
             member, missing = None, "whether you make the item yourself"
     if member is None:
         return Relief("unknown", who, missing=missing)
+    if cut:
+        return Relief("share", who, 1 - float(cut.group(1)) / 100)
     return Relief("share", who, float(share.group(1)) / 100) if share else Relief("full", who)

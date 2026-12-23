@@ -184,7 +184,7 @@ def compare_class(need: str, have: str) -> str:
     return "higher" if h[1] < n[1] else "lower"
 
 
-_OR_ABOVE_RE = re.compile(r"\b(?:or|and|&)\s+(?:above|higher|upper)|\babove\b|\bhigher\b|\bminimum\b|\bat\s*least\b|\bnot\s+(?:below|lower)", re.I)
+_OR_ABOVE_RE = re.compile(r"\b(?:or|and|&)\s+(?:any\s+)?(?:above|higher|upper)(?:\s+(?:class|category|grade))?|\babove\b|\bhigher\b|\bminimum\b|\bat\s*least\b|\bnot\s+(?:below|lower)", re.I)
 
 
 # The words of a Hindi registration clause, as their English names.
@@ -276,6 +276,8 @@ def parse(text: str | None) -> list[list[Credential]]:
             groups[-1].append(cred)
         elif groups and {groups[-1][-1].kind, cred.kind} <= _QUALITY and re.search(r"(?:^|\b(?:gmp|bis|ce)\b)\s*(?:certif\w+\s*)?(?:/|,|\bor\b)[^.;&]{0,12}$", between, re.I) and not re.search(r"\band\b", between, re.I):
             groups[-1].append(cred)          # "WHO, GMP/CE certificate": any one mark of quality
+        elif groups and len(groups) == 1 and re.search(r"\beither\b", t[:start], re.I) and re.search(r"\bor\b", between, re.I) and not re.search(r"\band\b", between, re.I):
+            groups[-1].append(cred)          # "either ISO 9001 certification or a valid BIS licence"
         elif [cred] not in groups:
             groups.append([cred])
         prev_end = end

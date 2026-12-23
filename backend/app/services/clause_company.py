@@ -54,7 +54,7 @@ def works_in_hand(text: str, company: Any) -> Answer | None:
 # ── Maker of the goods ───────────────────────────────────────────────
 
 _MAKER_RE = re.compile(r"\bonly\s+(?:original\s+|bona\s*fide\s+)?manufacturers?\b(?!['’]s?\s+auth)|\b(?:bidder|tenderer|vendor|firm|company|supplier|seller)s?\s+(?:must|shall|should)\s+(?:itself\s+|himself\s+|themselves\s+)?be\s+(?:an?\s+|the\s+)?(?:original\s+|actual\s+)?manufacturers?\b|"
-                       r"\b(?:traders?|dealers?|resellers?)\b[^.;]{0,40}\b(?:not\s+(?:be\s+)?(?:eligible|allowed|considered|accepted|permitted))", re.I)
+                       r"\b(?:traders?|dealers?|resellers?)\b[^.;]{0,40}\b(?:not\s+(?:be\s+)?(?:eligible|allowed|considered|accepted|permitted))|\bonly\s+from\s+(?:the\s+)?(?:original\s+)?manufacturers?\b", re.I)
 _OR_SELLER_RE = re.compile(r"\bmanufacturers?\b[^.;]{0,60}?(?:\bor\b|/)[^.;]{0,40}?\b(?:dealers?|distributors?|suppliers?|traders?|agents?|resellers?|stockists?)", re.I)
 
 
@@ -74,6 +74,7 @@ def maker(text: str, company: Any) -> Answer | None:
 
 _OFFICE_RE = re.compile(r"\b(?P<kind>(?:registered|head|corporate|principal|regional|branch|local|project|service)?)\s*(?:/\s*\w+\s+)?(?:offices?|service\s+cent(?:re|er)s?|establishments?)\s+(?:\w+\s+){0,2}?(?:in|at|within|located\s+(?:in|at)|situated\s+(?:in|at))\s+"
                         r"(?P<where>(?:the\s+)?(?:state\s+of\s+|city\s+of\s+|district\s+of\s+)?(?-i:[A-Z])[\w/]*(?:(?:\s*(?:/|,|\bor\b|&)\s*|\s+)(?-i:[A-Z])[\w/]*)*)", re.I)
+_LIMITS_RE = re.compile(r"\boffices?\b[^.;]{0,120}?\b(?:in|within)\s+(?:the\s+)?(?:geographical\s+|municipal\s+|territorial\s+)?(?:limits?|boundar(?:y|ies)|jurisdiction|area)\s+of\s+(?P<where>(?:the\s+)?(?:state\s+of\s+|city\s+of\s+)?(?-i:[A-Z])\w*(?:\s+(?-i:[A-Z])\w*)*)", re.I)
 _NCR = ("delhi", "new delhi", "ncr", "noida", "greater noida", "gurgaon", "gurugram", "ghaziabad", "faridabad")
 # The State of the cities that offices are most often asked in.
 _CITY_STATE = {**{c: "delhi" for c in ("delhi", "new delhi")}, **{c: "uttar pradesh" for c in ("noida", "greater noida", "ghaziabad", "lucknow", "kanpur", "varanasi", "agra", "prayagraj", "meerut")}, **{c: "haryana" for c in ("gurugram", "faridabad", "panipat", "karnal")},
@@ -92,10 +93,12 @@ def _places(text: str) -> list[str]:
 
 
 def office(text: str, company: Any) -> Answer | None:
-    m = _OFFICE_RE.search(text)
+    m = _OFFICE_RE.search(text) or _LIMITS_RE.search(text)
     if not m:
         return None
-    asked, kind = m.group("where").strip(" ,/"), (m.group("kind") or "").lower()
+    asked, kind = re.sub(r"\s+state$", "", m.group("where").strip(" ,/"), flags=re.I), (m.groupdict().get("kind") or "").lower()
+    if re.search(r"\bbranch\b|\bor\b[^.;]{0,30}\boffice", text, re.I):
+        kind = ""           # another office will do as well, and only the bidder knows of those
     need = f"{(kind + ' office').strip().capitalize()} in {asked}"
     if not company.location:
         return Answer("NEEDS_REVIEW", need, "Your office address is not in your papers.", "Add your address in Company › Details, then check again.")
@@ -112,6 +115,35 @@ def office(text: str, company: Any) -> Answer | None:
     return Answer("NEEDS_REVIEW", need, f"Your address is {company.location}. Your papers do not show another office in {asked}.", f"Confirm if you have an office in {asked}.", company.location)
 
 
+# ── Where a past work was done ───────────────────────────────────────
+
+_WORK_PLACE_RE = re.compile(r"\b(?:executed|completed|done|carried\s+out|performed)\s+(?:with)?in\s+(?:the\s+)?(?:states?\s+of\s+)?(?P<where>(?-i:[A-Z])\w+(?:(?:\s*/\s*|\s*,\s*|\s+or\s+|\s+)(?-i:[A-Z])\w+)*)", re.I)
+_STATE_SPELLINGS = {"chattisgarh": "chhattisgarh", "chhatisgarh": "chhattisgarh", "orissa": "odisha", "uttaranchal": "uttarakhand"}
+
+
+def _state_of(place: str) -> str:
+    p = place.strip().lower()
+    return _CITY_STATE.get(_CITY_ALIAS.get(p, p)) or state_in(_STATE_SPELLINGS.get(p, p)) or ""
+
+
+def work_place(text: str) -> set[str] | None:
+    """The States a clause wants the work done in; None when it names none, or names a place that is not known here."""
+    for m in _WORK_PLACE_RE.finditer(text):
+        parts = [p for p in re.split(r"/|,|\bor\b", m.group("where"), flags=re.I) if p.strip()]
+        found = {state_in(_STATE_SPELLINGS.get(p.strip().lower(), p.strip().lower())) for p in parts}
+        if parts and all(found):
+            return found
+    return None
+
+
+def known_place(name: str, client: str | None) -> str | None:
+    """The State a work was done in, when its own name says so."""
+    if s := state_in(name):
+        return s
+    m = re.search(r"\b(?:at|in|near)\s+((?-i:[A-Z])\w+)", name)
+    return (_state_of(m.group(1)) if m else "") or None
+
+
 # ── Age ──────────────────────────────────────────────────────────────
 
 _AGE = r"(?:for\s+|since\s+|of\s+|from\s+)?(?:a\s+)?(?:the\s+)?(?:at\s*least\s+|atleast\s+|last\s+|past\s+|minimum\s+(?:period\s+)?(?:of\s+)?|(?:a\s+)?period\s+of\s+|not\s+less\s+than\s+|more\s+than\s+)*"
@@ -120,7 +152,7 @@ _STANDING = r"(?:existence|business|operation|market|trade|industry|incorporat\w
 _AGE_RES = (re.compile(rf"\b{_STANDING}\b[^.;]{{0,200}}?\b{_AGE}{_N}\s*{_YEARS}", re.I),
             re.compile(rf"\b{_N}\s*{_YEARS}['’]?\s*(?:of\s+|in\s+)?(?:[\w/&-]+\s+){{0,4}}?{_STANDING}\b", re.I))
 # Existing as a company, and nothing about what it did in that time.
-_ONLY_AGE_RE = re.compile(rf"\b(?:in\s+existence|in\s+operation|incorporated|established|registered)\b\s*(?:in\s+india\s+)?{_AGE}{_N}\s*{_YEARS}|\b{_N}\s*{_YEARS}\s*(?:old|of\s+existence|in\s+existence)\b", re.I)
+_ONLY_AGE_RE = re.compile(rf"\b(?:in\s+existence|in\s+operation|incorporated|established|registered)\b\s*(?:in\s+india\s+)?(?:as\s+(?:such|an?|the)\s+(?:\w+\s+){{0,2}})?{_AGE}{_N}\s*{_YEARS}|\b{_N}\s*{_YEARS}\s*(?:old|of\s+existence|in\s+existence)\b", re.I)
 
 
 def years_asked(text: str) -> int | None:
