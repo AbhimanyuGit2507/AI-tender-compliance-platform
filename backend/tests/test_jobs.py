@@ -196,7 +196,7 @@ async def test_a_stale_run_cannot_overwrite_the_job_another_worker_now_owns():
         await gate.wait()
 
     jobs_svc._handlers["test_slow"] = jobs_svc._Handler(slow)
-    first = asyncio.create_task(jobs_svc.run_one("worker-a"))
+    first = asyncio.create_task(jobs_svc.run_one("worker-a", kinds=("test_slow",)))
     await asyncio.sleep(0.2)
     async with db_session() as db:  # recovery re-queued it and worker-b took it
         await db.execute(text("UPDATE jobs SET locked_by='worker-b', attempts=2 WHERE id=:i"), {"i": jid})

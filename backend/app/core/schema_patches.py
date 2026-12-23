@@ -150,6 +150,13 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_blog_posts_slug ON blog_posts (slug)",
     "ALTER TABLE blog_posts DROP CONSTRAINT IF EXISTS blog_posts_slug_key",
     "CREATE INDEX IF NOT EXISTS ix_tender_comments_tender_id ON tender_comments (tender_id)",
+    # 0014_reading
+    "ALTER TABLE parsed_artifacts ADD COLUMN IF NOT EXISTS reader_version VARCHAR(32) NULL",
+    "ALTER TABLE parsed_artifacts ADD COLUMN IF NOT EXISTS is_complete BOOLEAN NOT NULL DEFAULT false",
+    "ALTER TABLE conversations_and_messages ADD COLUMN IF NOT EXISTS language VARCHAR(16) NULL",
+    "ALTER TABLE conversations_and_messages ADD COLUMN IF NOT EXISTS answered BOOLEAN NULL",
+    "UPDATE knowledge_chunks SET search_vector = to_tsvector('simple', coalesce(clause_ref, '') || ' ' || content) "
+    "WHERE search_vector IS NULL",
     # 0015_verdict
     "ALTER TABLE compliance_results ADD COLUMN IF NOT EXISTS details_jsonb JSONB NULL",
     "ALTER TABLE compliance_results ADD COLUMN IF NOT EXISTS user_answer_jsonb JSONB NULL",

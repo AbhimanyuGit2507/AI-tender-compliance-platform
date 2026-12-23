@@ -291,6 +291,7 @@ svg {
 }
 
 .chip-toggle:has(input:checked) { border-color: var(--navy); background: var(--navy-wash); color: var(--navy); font-weight: 600; }
+.chip-toggle.is-on, .chip-toggle[aria-pressed='true'] { border-color: var(--navy); background: var(--navy-wash); color: var(--navy); font-weight: 600; }
 .chip-toggle input { accent-color: var(--navy); margin: 0; }
 
 /* ── Surfaces ─────────────────────────────────────────── */

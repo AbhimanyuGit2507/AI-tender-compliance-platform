@@ -128,15 +128,6 @@
 .check-row { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3) var(--s-5); }
 .check-row + .check-row { border-top: 1px solid var(--rule); }
 
-/* Ask */
-.chat { display: flex; flex-direction: column; gap: var(--s-4); }
-.msg { max-width: 760px; }
-.msg-q { align-self: flex-end; background: var(--navy); color: var(--on-navy); padding: var(--s-2) var(--s-4); border-radius: var(--r-md) var(--r-md) 4px var(--r-md); }
-.msg-a { background: var(--paper); border: 1px solid var(--rule); padding: var(--s-3) var(--s-4); border-radius: var(--r-md) var(--r-md) var(--r-md) 4px; white-space: pre-wrap; }
-.msg-cites { display: flex; flex-wrap: wrap; gap: var(--s-1); margin-top: var(--s-2); }
-.ask-bar { position: sticky; bottom: 0; display: flex; gap: var(--s-2); padding: var(--s-3) 0; background: var(--canvas); }
-.suggest { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-
 /* PDF sheet */
 .pdf-page { width: 100%; border: 1px solid var(--rule); background: #fff; }
 .pdf-nav { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }

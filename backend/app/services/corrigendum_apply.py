@@ -11,15 +11,18 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, select
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CorrigendumChange, GeneratedDocument, KnowledgeChunk, Notification, Tender, TenderRequirement
-from app.services import citations, eligibility
+from app.services import eligibility
+from app.services.clause_split import norm_ref
 from app.services.clause_text import find_dates, fmt_inr
 from app.services.money_parse import find_amounts
 from app.services.requirement_rules import classify
+from app.services.search_text import tsvector
 
 
 @dataclass(frozen=True)
@@ -174,17 +177,33 @@ async def _replace_requirement(db: AsyncSession, change: CorrigendumChange, targ
     target.is_superseded, target.superseded_by_id = True, new.id
 
 
+def same_clause(a: str | None, b: str | None) -> bool:
+    """"4.2" and "4.2(b)" are the same clause or one inside the other; "4.2" and "14.2" or "4.20" are not."""
+    a, b = norm_ref(a), norm_ref(b)
+    if not a or not b:
+        return True     # one side has no number: the quoted words decide
+    short, long = sorted((a, b), key=len)
+    return long.startswith(short) and (len(long) == len(short) or long[len(short)] in ".(")
+
+
 async def _retire_chunks(db: AsyncSession, target: TenderRequirement) -> int:
-    """Old text of a replaced clause stops being used for answers and terms."""
-    if not (target.clause_ref and target.exact_snippet):
+    """The old wording of a replaced condition stops being used for answers and terms. Other clauses in the same piece of text stay."""
+    words = (target.exact_snippet or "").split()
+    if len(words) < 4:
         return 0
+    old = re.compile(r"\s+".join(map(re.escape, words)), re.I)
     rows = (await db.execute(select(KnowledgeChunk).where(
         KnowledgeChunk.tender_id == target.tender_id, KnowledgeChunk.tenant_id == target.tenant_id,
-        KnowledgeChunk.clause_ref == target.clause_ref, KnowledgeChunk.is_superseded.is_(False)))).scalars().all()
-    needle = citations.normalize(target.exact_snippet)
-    hit = [c for c in rows if c.doc_id == target.source_doc_id and needle in citations.normalize(c.content)]
+        KnowledgeChunk.doc_id == target.source_doc_id, KnowledgeChunk.is_superseded.is_(False)))).scalars().all()
+    hit = [c for c in rows if same_clause(c.clause_ref, target.clause_ref) and old.search(c.content)]
     for c in hit:
         c.is_superseded = True
+        rest = old.sub("", c.content).strip()
+        if len(rest) >= 40:
+            db.add(KnowledgeChunk(
+                id=uuid.uuid4(), tenant_id=c.tenant_id, tender_id=c.tender_id, doc_id=c.doc_id, chunk_index=c.chunk_index, page_number=c.page_number,
+                section_path=c.section_path, clause_ref=c.clause_ref, content=rest, search_vector=cast(tsvector(rest), TSVECTOR),
+                cross_refs_jsonb=c.cross_refs_jsonb, is_superseded=False))
     return len(hit)
 
 

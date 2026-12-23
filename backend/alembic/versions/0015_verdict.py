@@ -1,12 +1,12 @@
 """Typed eligibility results, user answers, corrigendum provenance; assumed company facts go back for confirmation.
 
 Revision ID: 0015_verdict
-Revises: 0013_model_index_parity
+Revises: 0014_reading
 """
 from alembic import op
 
 revision = "0015_verdict"
-down_revision = "0013_model_index_parity"
+down_revision = "0014_reading"
 branch_labels = None
 depends_on = None
 

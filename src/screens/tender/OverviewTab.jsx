@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useInstruments } from '../../data/phase2';
 import { InstrumentDialog } from '../instruments/InstrumentDialog';
 import { AlertTriangle, FileText, Languages } from 'lucide-react';
-import { Term } from '../../ui';
+import { Notice, Term, useToast } from '../../ui';
 import { formatDateTime, formatINRShort } from '../../lib/format';
 import { useOpenPage } from './pdfContext';
 import { CitationChip } from './CitationChip';
@@ -31,12 +31,26 @@ function FactCite({ c }) {
   return <CitationChip page={c.page_number} clause={c.clause_ref} snippet={c.source_snippet} status={c.status} />;
 }
 
+/** How much of the document was read. Silence here would make a partial read look complete. */
+export function Coverage({ c }) {
+  if (!c?.pages_total || c.pages_read >= c.pages_total) return null;
+  const missed = Array.isArray(c.pages_unreadable) ? c.pages_unreadable : [];
+  return (
+    <Notice tone="warn">
+      <span className="strong">We read {c.pages_read} of {c.pages_total} pages.</span>{' '}
+      {missed.length > 0 && `Check ${missed.length === 1 ? 'page' : 'pages'} ${missed.slice(0, 12).join(', ')}${missed.length > 12 ? ` and ${missed.length - 12} more` : ''} yourself. `}
+      A clause on a page we couldn’t read is not in this summary or in your eligibility check.
+    </Notice>
+  );
+}
+
 export function OverviewTab({ t }) {
   const s = t.summary;
   const cites = s.citations && typeof s.citations === 'object' ? s.citations : {};
   const [lang, setLang] = useState('en');
   const [localized, setLocalized] = useState(() => (s.localized && typeof s.localized === 'object' ? s.localized : {}));
   const [translating, setTranslating] = useState(false);
+  const { toast } = useToast();
 
   const scope = lang === 'en' ? (s.detailed_scope || s.summary) : (localized[lang]?.scope || s.detailed_scope || s.summary);
   const flags = lang === 'en'
@@ -54,8 +68,9 @@ export function OverviewTab({ t }) {
     try {
       const res = await api.translateTenderSummary(t.id, next);
       setLocalized((prev) => ({ ...prev, [next]: { scope: res.scope, red_flags: res.red_flags } }));
-    } catch {
+    } catch (e) {
       setLang('en');
+      toast(e.message, 'error');
     } finally {
       setTranslating(false);
     }
@@ -64,6 +79,7 @@ export function OverviewTab({ t }) {
   return (
     <div className="ov-grid">
       <div className="stack">
+        <Coverage c={s.read_coverage} />
         <section className="panel">
           <div className="panel-head">
             <h2>What the work is</h2>
@@ -78,6 +94,7 @@ export function OverviewTab({ t }) {
                   key={code}
                   type="button"
                   className={`chip-toggle${lang === code ? ' is-on' : ''}`}
+                  aria-pressed={lang === code}
                   disabled={translating}
                   onClick={() => switchLang(code)}
                 >

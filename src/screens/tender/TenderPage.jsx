@@ -77,7 +77,7 @@ export default function TenderPage() {
         {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : (
           <>
             <active.C t={t} />
-            <TeamStrip tenderId={t.id} />
+            {tab !== 'ask' && <TeamStrip tenderId={t.id} />}
           </>
         )}
       </div>

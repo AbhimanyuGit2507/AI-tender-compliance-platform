@@ -1,15 +1,13 @@
 """
 BidKaro — Document Ingestion Service (Phase 1: PDF/DOCX/XLSX)
 Implements the complete pipeline:
-  1. SHA-256 global cache check (₹0 if hit)
-  2. PyMuPDF page extraction → Canonical Document IR
-  3. Lexical Sieve → selects high-signal pages
-  4. Tier 1 LLM extraction of tender facts + requirements
-  5. Tier 2 fallback for scanned pages
-  6. Chunking with cross-reference extraction
-  7. FastEmbed embedding batch + upsert to knowledge_chunks
-  8. XLSX BOQ parsing
-  9. Credit ledger logging
+  1. SHA-256 global cache check (complete reads made by the same prompts only)
+  2. Page text of every page (PyMuPDF, Word with tables, OCR for scanned pages)
+  3. Is this a tender? (after OCR, so a scanned notice counts)
+  4. LLM extraction: header facts from the key pages, requirements from ALL pages in batches
+  5. Every fact checked against the pages; rules fill what the AI missed
+  6. Clause-aware chunks, embeddings and full-text index
+  7. XLSX BOQ parsing
 """
 from __future__ import annotations
 
@@ -26,15 +24,16 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.services.citations import PageIndex, verify, verify_fact_citations
+from app.services.boq_parse import parse_workbook, read_workbook
+from app.services.citations import RELOCATED, VERIFIED, PageIndex, normalize, verify, verify_fact_citations
+from app.services.clause_split import ClauseTracker, norm_ref, split_page
 from app.models import (
     BOQItem,
-    ComplianceResult,
     KnowledgeChunk,
     ParsedArtifact,
     Tender,
@@ -43,7 +42,10 @@ from app.models import (
 )
 from app.services.document_classifier import classify_document
 from app.services.embeddings import get_embedding_service
-from app.services.lexical_sieve import identify_scanned_pages, sieve_pages
+from app.services.docx_text import read_docx
+from app.services.lexical_sieve import score_page, sieve_pages
+from app.services.nit_facts import Fact, amount_on_pages, date_on_pages, find_facts
+from app.services.search_text import tsvector
 from app.services.extraction.schemas import ExtractionSchemaError, parse_header, parse_requirements
 from app.services.llm_router import LLMTier, LLMTruncatedError, LLMUnavailableError, get_llm_router
 
@@ -62,6 +64,7 @@ class PageIR:
     images: list[dict] = field(default_factory=list)   # image metadata
     extraction_method: str = "pymupdf"                  # "pymupdf" | "gemini_ocr"
     bboxes: list[dict] = field(default_factory=list)   # word-level bounding boxes
+    needs_ocr: bool = False                             # a picture of text: unreadable until OCR replaces it
 
 
 @dataclass
@@ -92,11 +95,14 @@ class TenderFacts:
     raw_requirements: list[dict] = field(default_factory=list)
     # {fact: {page_number, clause_ref, source_snippet}}; verified against page text before it is stored
     citations: dict = field(default_factory=dict)
+    # Facts the AI stated that are written nowhere in the document; their values were discarded
+    unverified_facts: list[str] = field(default_factory=list)
     # True when AI extraction failed; requirements were NOT extracted (never invented)
     extraction_failed: bool = False
 
 
 NO_READABLE_TEXT_MSG = "It looks like a scanned copy, so there is no text to read. Upload the PDF or Word file downloaded from the tender portal."
+BOQ_EMPTY_MSG = "No bill of quantities was found in this file. Check that it is the BOQ sheet from the tender portal."
 # Only these categories describe the tender itself; BOQ/corrigendum/annexure files are never
 # run through the "is this a tender?" classifier (it would mark the whole tender invalid).
 PRIMARY_DOC_CATEGORIES = ("nit", "tender", "technical", "financial")
@@ -122,6 +128,30 @@ def sniff_format(content: bytes, filename: str = "") -> str:
     if head.startswith(b"\xD0\xCF\x11\xE0"):
         return "ole"
     return "unknown"
+
+
+def clean_text(text: str | None) -> str:
+    """Page text Postgres can store: some PDFs carry NUL and other control characters."""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", text or "")
+
+
+# Fonts that draw Hindi with Latin letters: their extracted text is gibberish, so the page is read as a picture.
+_LEGACY_HINDI_FONT = re.compile(r"kruti\s*dev|krutidev|devlys|chanakya|walkman|shusha|aps-?dv|agra(?:thin|bold)|shreedev|shree-?dev", re.I)
+
+
+def page_needs_ocr(page: Any, text: str) -> bool:
+    """A page whose words are pixels, outlines or an old Hindi font. An empty page needs nothing."""
+    try:
+        if any(_LEGACY_HINDI_FONT.search(str(f[3])) for f in page.get_fonts()) and not re.search(r"[\u0900-\u097f]", text):
+            return True
+        stripped = text.strip()
+        if len(stripped) >= 100 and stripped.count("\ufffd") < len(stripped) / 20:
+            return False
+        if page.get_images():
+            return True
+        return len(stripped) < 100 and len(page.get_cdrawings()) > 200  # text exported as outlines
+    except Exception:
+        return False
 
 
 def _rupees(val: Any) -> float | None:
@@ -254,6 +284,14 @@ JSON STRUCTURE:
 {_PROMPT_RULES}"""
 
 
+def reader_version() -> str:
+    """Changes whenever the prompts or the answer schema change, so an old read is never reused."""
+    from app.services.extraction.schemas import LegacyHeaderFacts, LegacyRequirement
+    parts = [build_header_prompt([]), build_requirements_prompt([]), *LegacyHeaderFacts.model_fields,
+             *LegacyRequirement.model_fields, *TenderFacts.__dataclass_fields__, *PageIR.__dataclass_fields__]
+    return "r1-" + hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+
+
 # ── Cross-reference extractor ────────────────────────────────────────
 from app.services.lexical_sieve import extract_cross_refs
 
@@ -285,7 +323,7 @@ def apply_external_pages(page_irs: list["PageIR"], pages: list[str] | None) -> l
     for i, ir in enumerate(page_irs):
         text = (pages[i] or "").strip()
         if len((ir.text or "").strip()) < _EMPTY_PAGE_CHARS and text:
-            page_irs[i] = PageIR(page_number=ir.page_number, text=text, char_count=len(text), tables=ir.tables,
+            page_irs[i] = PageIR(page_number=ir.page_number, text=clean_text(text), char_count=len(text), tables=ir.tables,
                                  images=ir.images, extraction_method="itr_ocr")
     return page_irs
 
@@ -300,6 +338,61 @@ async def load_external_pages(storage, storage_key: str) -> list[str] | None:
     except Exception:
         return None
 
+
+def split_text(text: str, limit: int) -> list[str]:
+    """`text` in parts of at most `limit` characters, cut at line ends when there are any."""
+    parts, rest = [], text
+    while len(rest) > limit:
+        at = rest.rfind("\n", limit // 2, limit)
+        at = rest.rfind(" ", limit // 2, limit) if at == -1 else at
+        at = limit if at == -1 else at
+        parts.append(rest[:at])
+        rest = rest[at:].lstrip("\n")
+    return [*parts, rest] if rest or not parts else parts
+
+
+def _requirement_key(title: str | None, snippet: str | None, value: Any) -> str:
+    words = re.sub(r"[^0-9a-z\u0900-\u097f]+", "", normalize(snippet))
+    return words[:160] or f"{normalize(title)}|{value}"
+
+
+def chunk_bbox(text: str, blocks: list[dict] | None) -> list[float] | None:
+    """The rectangle around the page blocks this text came from; None when that is not known."""
+    body = "".join(text.lower().split())
+    boxes = []
+    for b in blocks or []:
+        words = "".join((b.get("text") or "").lower().split())
+        if len(words) >= 8 and (words in body or body in words):
+            boxes.append(b["bbox"])
+    if not boxes:
+        return None
+    return [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]
+
+
+def dedupe_requirements(rows: list[dict]) -> list[dict]:
+    """Batches overlap and notices repeat themselves: the same quoted words are one requirement."""
+    out: list[dict] = []
+    seen: list[tuple[str, Any]] = []
+    for r in rows:
+        key, value = _requirement_key(r.get("title"), r.get("exact_snippet"), r.get("numeric_value")), r.get("numeric_value")
+        if any(value == v and (key == k or (min(len(key), len(k)) >= 30 and (key in k or k in key))) for k, v in seen):
+            continue
+        seen.append((key, value))
+        out.append(r)
+    return out
+
+
+def read_coverage(page_irs: list["PageIR"]) -> dict[str, Any]:
+    """How much of the file was read. A blank page counts as read; a picture nobody could read does not."""
+    unreadable = [p.page_number for p in page_irs if p.needs_ocr]
+    return {
+        "pages_total": len(page_irs),
+        "pages_read": len(page_irs) - len(unreadable),
+        "pages_scanned": sum(1 for p in page_irs if p.needs_ocr or p.extraction_method in ("multimodal_ocr", "itr_ocr")),
+        "pages_unreadable": unreadable,
+    }
+
+
 def checkpoint_key(sha256: str) -> str:
     return f"ingest-checkpoint/{sha256}.json"
 
@@ -310,8 +403,11 @@ class IngestionEngine:
     page extraction which runs in a thread pool.
     """
 
-    CHUNK_WORDS = 400      # Target chunk size in words
-    CHUNK_OVERLAP = 80     # Overlap words between chunks
+    BATCH_CHARS = 40_000       # page text per requirements call (about 10,000 tokens, 12-20 pages)
+    BATCH_OVERLAP_CHARS = 700  # end of the previous batch repeated, so a clause cut by a page break is still whole
+    BATCH_CONCURRENCY = 3
+    MAX_BATCHES = 40           # about 1.6 million characters; beyond it the least relevant pages are left out and listed
+    MAX_EMBEDDED_CHUNKS = 600  # the rest stay searchable by words (embedding is slow on a small server)
 
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -356,80 +452,23 @@ class IngestionEngine:
                     filename=filename, category=doc_category)
 
         # ── Step 1: Global SHA-256 cache check ──────────────────────
-        cached = await self._get_cached_artifact(file_sha256)
-
+        wants_facts = doc_category in PRIMARY_DOC_CATEGORIES
+        cached = await self._get_cached_read(file_sha256, wants_facts)
+        cache_used = cached is not None
+        tender_facts: TenderFacts | None = None
         if cached:
             logger.info("cache_hit", sha256=file_sha256)
-            page_irs = [PageIR(**p) for p in cached.document_ir_jsonb or []]
-            if cached.extracted_metadata_jsonb and isinstance(cached.extracted_metadata_jsonb, dict):
-                valid_f = TenderFacts.__dataclass_fields__
-                filtered_meta = {k: v for k, v in cached.extracted_metadata_jsonb.items() if k in valid_f and v is not None}
-                tender_facts = TenderFacts(**filtered_meta)
-            else:
-                tender_facts = None
-            cache_used = True
+            page_irs, tender_facts = cached
             _report("Reusing cached document IR & embeddings", 50)
-
-            # Document classification triage guard on cached document
-            combined_head_text = "\n".join(p.text for p in page_irs[:5])
-            self.last_text = "\n".join(p.text for p in page_irs)
-            classification = classify_document(combined_head_text, filename=filename)
-            if doc_category in PRIMARY_DOC_CATEGORIES and not classification.is_tender:
-                await self.db.execute(
-                    update(Tender)
-                    .where(Tender.id == tender_id)
-                    .values(
-                        status="invalid_document",
-                        readiness_score=0,
-                        title=f"{classification.human_readable_type} ({filename})",
-                        summary_jsonb={
-                            "is_invalid_doc": True,
-                            "doc_type": classification.doc_type,
-                            "human_readable_type": classification.human_readable_type,
-                            "issuing_entity": classification.issuing_entity,
-                            "identified_subject": classification.identified_subject,
-                            "reason": classification.reason,
-                            "suggested_action": classification.suggested_action,
-                            "filename": filename,
-                        },
-                    )
-                )
-                await self._update_doc_status(
-                    doc_id,
-                    status="rejected_invalid_doc",
-                    error=classification.reason,
-                )
-                _report(
-                    f"Classification Alert: {classification.human_readable_type}",
-                    100,
-                    {
-                        "is_invalid_doc": True,
-                        "doc_type": classification.doc_type,
-                        "error": classification.reason,
-                        "suggested_action": classification.suggested_action,
-                    },
-                )
-                return {
-                    "is_invalid_doc": True,
-                    "doc_type": classification.doc_type,
-                    "human_readable_type": classification.human_readable_type,
-                    "error": classification.reason,
-                    "suggested_action": classification.suggested_action,
-                    "pages": len(page_irs),
-                    "chunks": 0,
-                    "requirements": 0,
-                }
         else:
-            cache_used = False
             # A retry after a transient failure resumes from the page text saved after extraction and OCR.
             page_irs = await self._load_checkpoint(file_sha256)
-            resumed = page_irs is not None
-            # ── Step 2: PyMuPDF extraction ───────────────────────────
+            # ── Step 2: page text ────────────────────────────────────
             _report("PyMuPDF text & page geometry extraction", 30)
             ext = Path(filename).suffix.lower()
             fmt = sniff_format(file_content, filename)
             zip_kind = self._zip_kind(file_content) if fmt == "zip" else None
-            if resumed:
+            if page_irs is not None:
                 logger.info("ingest_resumed_from_checkpoint", doc_id=str(doc_id), pages=len(page_irs))
             elif fmt == "pdf":
                 page_irs = await asyncio.to_thread(self._extract_pdf, file_content)
@@ -441,7 +480,7 @@ class IngestionEngine:
                 boq_count = await self._ingest_boq(
                     file_content, tenant_id, tender_id, doc_id, legacy_xls=(fmt == "ole")
                 )
-                await self._update_doc_status(doc_id, "done")
+                await self._update_doc_status(doc_id, "done", None if boq_count else BOQ_EMPTY_MSG)
                 _report("Analysis ready & readiness score calculation", 100)
                 return {"cache_used": False, "boq_items": boq_count}
             else:
@@ -450,133 +489,80 @@ class IngestionEngine:
                     + (" (legacy .doc: save it as .docx or PDF)." if fmt == "ole" else ".")
                 )
 
-            t_extracted = time.monotonic()
-
-            # ── Step 2.4: Zero-text guard (scanned / image-only document) ──
-            if sum(len((p.text or "").strip()) for p in page_irs) < 50:
-                raise IngestionUserError(NO_READABLE_TEXT_MSG)
-
-            self.last_text = "\n".join(p.text for p in page_irs)
-
-            # ── Step 2.5: Document Classification & Triage Guard ─────
-            combined_head_text = "\n".join(p.text for p in page_irs[:5])
-            classification = classify_document(combined_head_text, filename=filename)
-            if doc_category in PRIMARY_DOC_CATEGORIES and not classification.is_tender:
-                logger.warning(
-                    "non_tender_document_rejected",
-                    doc_id=str(doc_id),
-                    tender_id=str(tender_id),
-                    doc_type=classification.doc_type,
-                    reason=classification.reason,
-                )
-                await self.db.execute(
-                    update(Tender)
-                    .where(Tender.id == tender_id)
-                    .values(
-                        status="invalid_document",
-                        readiness_score=0,
-                        title=f"{classification.human_readable_type} ({filename})",
-                        summary_jsonb={
-                            "is_invalid_doc": True,
-                            "doc_type": classification.doc_type,
-                            "human_readable_type": classification.human_readable_type,
-                            "issuing_entity": classification.issuing_entity,
-                            "identified_subject": classification.identified_subject,
-                            "reason": classification.reason,
-                            "suggested_action": classification.suggested_action,
-                            "filename": filename,
-                        },
+            if fmt == "pdf":
+                # Scanned pages are read first: only then can they be classified, chosen and quoted.
+                # After a retry only the pages still unread are tried again.
+                scanned = [p.page_number for p in page_irs if p.needs_ocr and p.extraction_method != "ocr_not_tried"]
+                if scanned:
+                    _report("Reading scanned pages", 40)
+                    page_irs = await self._ocr_scanned_pages(
+                        page_irs, scanned, file_content, tenant_id=tenant_id, tender_id=tender_id,
                     )
-                )
-                await self._update_doc_status(
-                    doc_id,
-                    status="rejected_invalid_doc",
-                    error=classification.reason,
-                )
-                _report(
-                    f"Classification Alert: {classification.human_readable_type}",
-                    100,
-                    {
-                        "is_invalid_doc": True,
-                        "doc_type": classification.doc_type,
-                        "error": classification.reason,
-                        "suggested_action": classification.suggested_action,
-                    },
-                )
-                return {
-                    "is_invalid_doc": True,
-                    "doc_type": classification.doc_type,
-                    "human_readable_type": classification.human_readable_type,
-                    "error": classification.reason,
-                    "suggested_action": classification.suggested_action,
-                    "pages": len(page_irs),
-                    "chunks": 0,
-                    "requirements": 0,
-                }
-
-            # ── Step 3: Lexical Sieve ─────────────────────────────────
-            _report("Lexical Sieve scoring & requirement extraction", 50)
-            page_texts = [p.text for p in page_irs]
-            selected_pages, all_scores = sieve_pages(
-                page_texts,
-                top_n=20,
-                always_include_first_n=3,
-            )
-            scanned_pages = identify_scanned_pages(all_scores)
-
-            # ── Step 4: Tier 2 OCR for scanned pages ─────────────────
-            if scanned_pages and not resumed:
-                page_irs = await self._ocr_scanned_pages(
-                    page_irs, scanned_pages, file_content,
-                    tenant_id=tenant_id, tender_id=tender_id,
-                )
-            if not resumed:
+                    self._require_mostly_read(page_irs, scanned)
                 await self._save_checkpoint(file_sha256, page_irs)
 
-            # ── Step 5: Tier 1 LLM extraction (top pages only) ───────
-            if doc_category in ("nit", "technical", "financial", "tender"):
-                high_signal_pages = [
-                    (n, page_irs[n - 1].text) for n in selected_pages if n <= len(page_irs)
-                ]
-                tender_facts = await self._extract_tender_facts(
-                    high_signal_pages, tenant_id, tender_id
-                )
-            else:
-                tender_facts = None
+        t_extracted = time.monotonic()
+        # Zero-text guard (blank document, or a scan that OCR could not read)
+        if sum(len((p.text or "").strip()) for p in page_irs) < 50:
+            raise IngestionUserError(NO_READABLE_TEXT_MSG)
+        self.last_text = "\n".join(p.text for p in page_irs)
 
+        # ── Step 3: is this a tender at all? ─────────────────────────
+        if wants_facts:
+            classification = classify_document("\n".join(p.text for p in page_irs[:10]), filename=filename)
+            if not classification.is_tender:
+                return await self._reject_document(classification, tenant_id, tender_id, doc_id, filename, page_irs, _report)
+
+        coverage = read_coverage(page_irs)
+        page_texts = [p.text for p in page_irs]
+        # ── Step 4: LLM extraction ───────────────────────────────────
+        if wants_facts and tender_facts is None:
+            _report("Lexical Sieve scoring & requirement extraction", 50)
+            readable = [(p.page_number, p.text) for p in page_irs if (p.text or "").strip()]
+            key_pages, page_scores = sieve_pages(page_texts, top_n=24, always_include_first_n=5)
+            readable, left_out = self._fit_budget(readable, {s.page_number: s.score for s in page_scores})
+            tender_facts = await self._extract_tender_facts(
+                readable, tenant_id, tender_id, header_pages=[(n, page_texts[n - 1]) for n in key_pages if page_texts[n - 1].strip()],
+            )
+            if left_out:
+                coverage["pages_not_analysed"] = left_out
+                coverage["pages_read"] -= len(left_out)
+            self.reconcile_facts(tender_facts, page_texts)
+        elif not cached:
+            _, page_scores = sieve_pages(page_texts)
+
+        if not cached:
             logger.info("ingest_stage_ms", doc_id=str(doc_id), extract_ms=int((t_extracted - t_start) * 1000),
                         ocr_and_llm_ms=int((time.monotonic() - t_extracted) * 1000), pages=len(page_irs))
-
-            # ── Step 6: Persist artifact to global cache ──────────────
-            # Never cache a failed extraction: the next upload must retry the AI.
-            if not (tender_facts and tender_facts.extraction_failed):
-                await self._save_artifact(
-                    file_sha256=file_sha256,
-                    mime_type=self._mime(filename),
-                    page_irs=page_irs,
-                    tender_facts=tender_facts,
-                    page_scores=all_scores,
-                )
+            # Only a complete read is reusable. A partial one is stored as a page count, never as content.
+            complete = coverage["pages_read"] == coverage["pages_total"] and not (
+                tender_facts and (tender_facts.extraction_failed or not tender_facts.title))
+            await self._save_artifact(
+                file_sha256=file_sha256,
+                mime_type=self._mime(filename),
+                page_irs=page_irs,
+                tender_facts=tender_facts,
+                page_scores=page_scores,
+                complete=complete,
+            )
 
         # ── Step 7: Link artifact to this tenant's tender_document ───
         await self._link_artifact(doc_id, file_sha256)
 
         # ── Step 8: Update tender metadata from extracted facts ───────
-        page_index = PageIndex([p.text for p in page_irs])
+        page_index = PageIndex(page_texts)
         if tender_facts:
             tender_facts.citations = verify_fact_citations(tender_facts.citations, page_index)
         if tender_facts and tender_facts.title:
             await self._update_tender_from_facts(tender_id, tender_facts, doc_category=doc_category, doc_id=doc_id)
-        else:
-            await self.db.execute(
-                update(Tender)
-                .where(Tender.id == tender_id)
-                .values(status="ready", readiness_score=0)
-            )
+        else:  # nothing new to say about the tender: whatever an earlier file established stays
+            await self.db.execute(update(Tender).where(Tender.id == tender_id).values(status="ready"))
+        await self._record_coverage(tender_id, doc_id, filename, coverage)
 
         # ── Step 9: Chunk + embed + upsert knowledge_chunks ──────────
         _report("FastEmbed embedding generation & PostgreSQL pgvector insertion", 75)
         t_embed = time.monotonic()
+        await self._clear_earlier_attempt(doc_id)
         chunk_count = await self._chunk_and_embed(
             page_irs=page_irs,
             tenant_id=tenant_id,
@@ -588,6 +574,9 @@ class IngestionEngine:
                     chunks=chunk_count)
         if chunk_count == 0:
             raise IngestionUserError(NO_READABLE_TEXT_MSG)
+        if doc_category == "boq":  # a BOQ sent as a PDF or Word file
+            tables = [(f"Page {p.page_number}", t.get("rows") or []) for p in page_irs for t in p.tables]
+            await self._store_boq(parse_workbook(tables), tenant_id, tender_id, doc_id)
 
         # ── Step 10: Persist requirements ────────────────────────────
         req_count = 0
@@ -622,6 +611,85 @@ class IngestionEngine:
             "elapsed_ms": elapsed,
         }
 
+    async def _reject_document(self, classification, tenant_id, tender_id, doc_id, filename, page_irs, _report) -> dict[str, Any]:
+        """Not a tender. The file is refused; the tender itself is only marked when no other file can stand for it."""
+        logger.warning("non_tender_document_rejected", doc_id=str(doc_id), tender_id=str(tender_id),
+                       doc_type=classification.doc_type, reason=classification.reason)
+        stands = await self._other_primary_doc(tender_id, doc_id)
+        if not stands:
+            tender = await self.db.get(Tender, tender_id)
+            if tender is not None:
+                tender.status = "invalid_document"
+                tender.readiness_score = 0
+                tender.title = f"{classification.human_readable_type} ({filename})"[:512]
+                tender.summary_jsonb = {
+                    "is_invalid_doc": True,
+                    "doc_type": classification.doc_type,
+                    "human_readable_type": classification.human_readable_type,
+                    "issuing_entity": classification.issuing_entity,
+                    "identified_subject": classification.identified_subject,
+                    "reason": classification.reason,
+                    "suggested_action": classification.suggested_action,
+                    "filename": filename,
+                }
+                await self.db.flush()
+        await self._update_doc_status(doc_id, status="rejected_invalid_doc", error=classification.reason)
+        info = {
+            "is_invalid_doc": True,
+            "doc_type": classification.doc_type,
+            "error": classification.reason,
+            "suggested_action": classification.suggested_action,
+        }
+        if not stands:
+            _report(f"Classification Alert: {classification.human_readable_type}", 100, info)
+        return {
+            **info,
+            "human_readable_type": classification.human_readable_type,
+            "tender_kept": stands,
+            "pages": len(page_irs),
+            "chunks": 0,
+            "requirements": 0,
+        }
+
+    async def _other_primary_doc(self, tender_id: uuid.UUID, doc_id: uuid.UUID) -> bool:
+        """Another tender-type file of this tender was read, or is still waiting to be read."""
+        q = select(TenderDocument.id).where(
+            TenderDocument.tender_id == tender_id, TenderDocument.id != doc_id,
+            TenderDocument.doc_category.in_(PRIMARY_DOC_CATEGORIES),
+            TenderDocument.processing_status.in_(("queued", "processing", "done")),
+        ).limit(1)
+        return (await self.db.execute(q)).first() is not None
+
+    def _require_mostly_read(self, page_irs: list[PageIR], scanned: list[int]) -> None:
+        """OCR was needed and mostly failed: a read of the few typed pages would look complete and be wrong."""
+        failed = [n for n in scanned if page_irs[n - 1].needs_ocr and page_irs[n - 1].extraction_method != "ocr_not_tried"]
+        if len(failed) <= len(page_irs) / 2 or len(failed) <= len(scanned) / 2:
+            return
+        if self._has_ocr_key():
+            raise LLMUnavailableError(LLMTier.MULTIMODAL_OCR, "scanned pages could not be read")  # retried, then refunded
+        raise IngestionUserError(NO_READABLE_TEXT_MSG)
+
+    def _has_ocr_key(self) -> bool:
+        return bool(self.settings.openrouter_api_key or self.settings.gemini_api_key or self.settings.groq_api_key)
+
+    async def _clear_earlier_attempt(self, doc_id: uuid.UUID) -> None:
+        """Reading a file again replaces what the last read stored; it never adds a second copy."""
+        await self.db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.doc_id == doc_id))
+        await self.db.execute(delete(TenderRequirement).where(TenderRequirement.source_doc_id == doc_id))
+
+    async def _record_coverage(self, tender_id: uuid.UUID, doc_id: uuid.UUID, filename: str, coverage: dict) -> None:
+        """summary_jsonb.read_coverage is the main notice; read_coverage_by_doc has every file."""
+        tender = await self.db.get(Tender, tender_id)
+        if tender is None:
+            return
+        await self.db.refresh(tender)
+        summary = dict(tender.summary_jsonb or {})
+        summary["read_coverage_by_doc"] = {**(summary.get("read_coverage_by_doc") or {}), str(doc_id): {"filename": filename, **coverage}}
+        if not summary.get("read_coverage") or await _primary_doc_id(self.db, tender_id) == doc_id:
+            summary["read_coverage"] = coverage
+        tender.summary_jsonb = summary
+        await self.db.flush()
+
     async def _save_checkpoint(self, sha256: str, page_irs: list[PageIR]) -> None:
         try:
             from app.services.storage import get_storage_backend
@@ -655,18 +723,18 @@ class IngestionEngine:
         total_pages = len(doc)
         # Keep memory bounded on 512MB containers when parsing large tender packs
         extract_tables_limit = 15 if total_pages > 25 else total_pages
-        extract_bboxes_limit = 50
+        extract_bboxes_limit = 300
 
         pages: list[PageIR] = []
         for page in doc:
-            text = page.get_text("text")
+            text = clean_text(page.get_text("text"))
             w = page.rect.width or 595.0
             h = page.rect.height or 842.0
             tables = []
             if page.number < extract_tables_limit:
                 try:
                     for tbl in page.find_tables():
-                        tables.append({"rows": tbl.extract()})
+                        tables.append({"rows": [[clean_text(c) if c else None for c in row] for row in tbl.extract()]})
                 except Exception:
                     pass
 
@@ -683,7 +751,7 @@ class IngestionEngine:
                                     max(0.0, min(1.0, round(blk[2] / w, 4))),
                                     max(0.0, min(1.0, round(blk[3] / h, 4))),
                                 ],
-                                "text": blk[4].strip()[:180],
+                                "text": clean_text(blk[4]).strip()[:180],
                             })
                 except Exception:
                     pass
@@ -695,6 +763,7 @@ class IngestionEngine:
                 tables=tables,
                 extraction_method="pymupdf",
                 bboxes=bboxes,
+                needs_ocr=page_needs_ocr(page, text),
             ))
         doc.close()
         gc.collect()
@@ -704,11 +773,8 @@ class IngestionEngine:
     # ── DOCX extraction ───────────────────────────────────────────────
 
     def _extract_docx(self, content: bytes) -> list[PageIR]:
-        from docx import Document
-        doc = Document(io.BytesIO(content))
-        full_text = "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-        # DOCX doesn't have real pages; treat as one big page
-        return [PageIR(page_number=1, text=full_text, char_count=len(full_text))]
+        return [PageIR(page_number=i, text=clean_text(text), char_count=len(text), tables=tables, extraction_method="docx")
+                for i, (text, tables) in enumerate(read_docx(content), start=1)]
 
     @staticmethod
     def _zip_kind(content: bytes) -> str | None:
@@ -723,25 +789,6 @@ class IngestionEngine:
             return "xlsx"
         return None
 
-    @staticmethod
-    def _read_sheet_rows(content: bytes, legacy_xls: bool) -> list[list[Any]]:
-        """All data rows (header row skipped) of every sheet, as plain lists."""
-        rows: list[list[Any]] = []
-        if legacy_xls:
-            import xlrd
-            book = xlrd.open_workbook(file_contents=content, on_demand=True)
-            for sh in book.sheets():
-                for r in range(1, sh.nrows):
-                    rows.append([v if v != "" else None for v in sh.row_values(r)])
-            return rows
-        from openpyxl import load_workbook
-        wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
-        for ws in wb.worksheets:
-            for row in ws.iter_rows(min_row=2, values_only=True):
-                rows.append(list(row))
-        wb.close()
-        return rows
-
     # ── XLSX / XLS BOQ extraction ─────────────────────────────────────
 
     async def _ingest_boq(
@@ -752,33 +799,22 @@ class IngestionEngine:
         doc_id: uuid.UUID,
         legacy_xls: bool = False,
     ) -> int:
-        all_rows = await asyncio.to_thread(self._read_sheet_rows, content, legacy_xls)
-        items: list[BOQItem] = []
-        for ws in (all_rows,):
-            for row in ws:
-                if not any(row):
-                    continue
-                # Heuristic column mapping: [item_no, description, unit, qty, rate, amount]
-                row_list = list(row)
-                desc = str(row_list[1]) if len(row_list) > 1 and row_list[1] else ""
-                if not desc or desc.lower() in ("description", "item", ""):
-                    continue
-                items.append(BOQItem(
-                    id=uuid.uuid4(),
-                    tenant_id=tenant_id,
-                    tender_id=tender_id,
-                    doc_id=doc_id,
-                    item_no=str(row_list[0]) if row_list[0] else None,
-                    description=desc,
-                    unit=str(row_list[2]) if len(row_list) > 2 and row_list[2] else None,
-                    quantity=float(row_list[3]) if len(row_list) > 3 and isinstance(row_list[3], (int, float)) else None,
-                    estimated_rate=float(row_list[4]) if len(row_list) > 4 and isinstance(row_list[4], (int, float)) else None,
-                    amount=float(row_list[5]) if len(row_list) > 5 and isinstance(row_list[5], (int, float)) else None,
-                ))
-        if items:
-            self.db.add_all(items)
+        sheets = await asyncio.to_thread(read_workbook, content, legacy_xls)
+        return await self._store_boq(parse_workbook(sheets), tenant_id, tender_id, doc_id)
+
+    async def _store_boq(self, boq, tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid.UUID) -> int:
+        """Replace this file's BOQ lines; note on the tender whether bidders quote item rates or one percentage."""
+        await self.db.execute(delete(BOQItem).where(BOQItem.doc_id == doc_id))
+        self.db.add_all([BOQItem(
+            id=uuid.uuid4(), tenant_id=tenant_id, tender_id=tender_id, doc_id=doc_id, item_no=i.item_no,
+            description=clean_text(i.description), unit=i.unit, quantity=i.quantity, estimated_rate=i.estimated_rate, amount=i.amount,
+        ) for i in boq.items])
+        await self.db.flush()
+        tender = await self.db.get(Tender, tender_id)
+        if boq.items and boq.style and tender is not None:
+            tender.summary_jsonb = {**(tender.summary_jsonb or {}), "boq_style": boq.style}
             await self.db.flush()
-        return len(items)
+        return len(boq.items)
 
     # ── Multimodal OCR for scanned pages ─────────────────────────────
 
@@ -792,14 +828,14 @@ class IngestionEngine:
         tender_id: uuid.UUID | None = None,
     ) -> list[PageIR]:
         """Replace scanned pages with multimodal OCR text via LLM router."""
-        has_ocr_key = bool(self.settings.openrouter_api_key or self.settings.gemini_api_key
-                           or self.settings.groq_api_key)
-        if not has_ocr_key:
+        if not self._has_ocr_key():
             logger.warning("ocr_skipped_no_key")
             return page_irs
         cap = self.settings.ocr_max_pages
         if len(scanned_page_numbers) > cap:
             logger.warning("ocr_page_cap", scanned=len(scanned_page_numbers), cap=cap)
+            for pn in scanned_page_numbers[cap:]:
+                page_irs[pn - 1].extraction_method = "ocr_not_tried"
             scanned_page_numbers = scanned_page_numbers[:cap]
 
         import fitz
@@ -826,7 +862,7 @@ class IngestionEngine:
                     if extracted and extracted.strip():
                         page_irs[pn - 1] = PageIR(
                             page_number=pn,
-                            text=extracted,
+                            text=clean_text(extracted),
                             char_count=len(extracted),
                             extraction_method="multimodal_ocr",
                         )
@@ -858,11 +894,12 @@ class IngestionEngine:
         pages: list[tuple[int, str]],
         tenant_id: uuid.UUID | None = None,
         tender_id: uuid.UUID | None = None,
+        header_pages: list[tuple[int, str]] | None = None,
     ) -> TenderFacts:
-        pages = self._cap_pages(pages)
+        """`pages`: every page, for the requirement list. `header_pages`: the ones that carry dates and amounts."""
         # Independent questions about the same pages: ask them together.
         header, requirements = await asyncio.gather(
-            self._extract_header(pages, tenant_id, tender_id),
+            self._extract_header(self._cap_pages(header_pages or pages), tenant_id, tender_id),
             self._extract_requirements(pages, tenant_id, tender_id),
         )
 
@@ -888,17 +925,129 @@ class IngestionEngine:
     async def _extract_requirements(
         self, pages: list[tuple[int, str]], tenant_id: uuid.UUID | None = None, tender_id: uuid.UUID | None = None,
     ) -> list[dict]:
-        """Requirement list only, in its own call (split once on truncation)."""
-        answers = await self._call_split_on_length(build_requirements_prompt, pages, tenant_id, tender_id)
-        out: list[dict] = []
-        for a in answers:
-            for r in await self._parse_or_repair(a, parse_requirements, tenant_id, tender_id):
-                row = r.model_dump()
-                # One numeric column is stored: rupees for money thresholds, else the plain number with its unit.
-                if r.numeric_value_inr is not None:
-                    row["numeric_value"], row["unit"] = r.numeric_value_inr, "rupee"
-                out.append(row)
-        return out
+        """Requirement list from every page: batches side by side, each split once if its answer is cut off."""
+        gate = asyncio.Semaphore(self.BATCH_CONCURRENCY)
+
+        async def read_batch(batch: list[tuple[int, str]]) -> list[dict]:
+            async with gate:
+                answers = await self._call_split_on_length(build_requirements_prompt, batch, tenant_id, tender_id)
+                rows: list[dict] = []
+                for a in answers:
+                    for r in await self._parse_or_repair(a, parse_requirements, tenant_id, tender_id):
+                        row = r.model_dump()
+                        # One numeric column is stored: rupees for money thresholds, else the plain number with its unit.
+                        if r.numeric_value_inr is not None:
+                            row["numeric_value"], row["unit"] = r.numeric_value_inr, "rupee"
+                        rows.append(row)
+                return rows
+
+        tasks = [asyncio.create_task(read_batch(b)) for b in self._batches(pages)]
+        try:
+            results = await asyncio.gather(*tasks)
+        except BaseException:
+            for t in tasks:  # one failed batch fails the read: do not pay for the others
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        return dedupe_requirements([r for rows in results for r in rows])
+
+    def _batches(self, pages: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
+        """Pages grouped to BATCH_CHARS. A page longer than that (a Word file) is cut at line ends, keeping its number."""
+        batches: list[list[tuple[int, str]]] = []
+        current: list[tuple[int, str]] = []
+        size = 0
+        for n, text in pages:
+            for part in split_text(text or "", self.BATCH_CHARS):
+                if current and size + len(part) > self.BATCH_CHARS:
+                    batches.append(current)
+                    last_n, last_text = current[-1]
+                    tail = last_text[-self.BATCH_OVERLAP_CHARS:]
+                    current, size = [(last_n, tail)], len(tail)
+                current.append((n, part))
+                size += len(part)
+        if current:
+            batches.append(current)
+        return batches
+
+    def _fit_budget(self, pages: list[tuple[int, str]], scores: dict[int, float]) -> tuple[list[tuple[int, str]], list[int]]:
+        """Every page, unless the file is beyond MAX_BATCHES: then the least relevant pages are left out and named."""
+        budget = self.MAX_BATCHES * (self.BATCH_CHARS - self.BATCH_OVERLAP_CHARS)
+        total = sum(len(t) for _, t in pages)
+        left_out: list[int] = []
+        for n, text in sorted(pages, key=lambda p: (scores.get(p[0], 0.0), -p[0])):
+            if total <= budget:
+                break
+            left_out.append(n)
+            total -= len(text)
+        gone = set(left_out)
+        return [p for p in pages if p[0] not in gone], sorted(left_out)
+
+    def reconcile_facts(self, facts: TenderFacts, page_texts: list[str]) -> None:
+        """
+        Check the AI's header facts against the pages, in place. An amount or date that is written nowhere is dropped;
+        one the rules found (with its quote) fills the gap. A quote that is not on any page is replaced by a real one.
+        """
+        from datetime import datetime
+
+        found = find_facts(page_texts)
+        index = PageIndex(page_texts)
+        cites = facts.citations if isinstance(facts.citations, dict) else {}
+
+        def quoted(key: str) -> str | None:
+            c = cites.get(key)
+            if isinstance(c, dict) and verify(c.get("source_snippet"), c.get("page_number"), index).status in (VERIFIED, RELOCATED):
+                return c["source_snippet"]
+            return None
+
+        def settle(name: str, key: str, rule: Fact | None, value: Any, on_quote: bool, on_page: bool) -> Any:
+            """The value to keep. The AI's stands when its own quote or some page states it."""
+            if value is not None and (on_quote or (on_page and (rule is None or rule.value == value))):
+                if not on_quote and rule is not None:
+                    cites[key] = rule.citation()
+                return value
+            if value is not None and not on_page:
+                facts.unverified_facts.append(name)
+                cites.pop(key, None)
+            if rule is not None:
+                cites[key] = rule.citation()
+                return rule.value
+            return None
+
+        for name, key, rule in (("estimated_value_inr", "estimated_value", found.estimated_value_inr),
+                                ("emd_inr", "emd", found.emd_inr), ("tender_fee_inr", "tender_fee", found.tender_fee_inr)):
+            value = getattr(facts, name)
+            quote = quoted(key)
+            kept = settle(name, key, rule, value,
+                          on_quote=value is not None and quote is not None and amount_on_pages(value, [quote]),
+                          on_page=value is not None and amount_on_pages(value, page_texts))
+            if name == "tender_fee_inr" and kept != value:
+                facts.tender_fee_display = None  # it described the dropped value
+            setattr(facts, name, kept)
+
+        closing = None
+        if facts.closing_at:
+            try:
+                closing = datetime.fromisoformat(facts.closing_at).replace(tzinfo=None)
+            except ValueError:
+                pass
+        quote = quoted("closing_at")
+        rule = found.closing_at
+        if closing and rule and rule.value.date() == closing.date() and (rule.value.hour or rule.value.minute):
+            closing = rule.value  # same day: the clock time comes from the page
+            cites["closing_at"] = rule.citation()
+            quote = rule.snippet
+        mixed_up = bool(closing and rule and found.opening_at and found.opening_at.value.date() == closing.date()
+                        and rule.value.date() != closing.date())  # the AI took the opening date for the deadline
+        kept = settle("closing_at", "closing_at", rule, closing,
+                      on_quote=not mixed_up and closing is not None and quote is not None and date_on_pages(closing, [quote]),
+                      on_page=closing is not None and date_on_pages(closing, page_texts))
+        facts.closing_at = kept.isoformat() if kept else None
+        if not facts.pre_bid_meeting_date and found.pre_bid_at:
+            facts.pre_bid_meeting_date = found.pre_bid_at.value.strftime("%d %b %Y, %H:%M" if found.pre_bid_at.value.hour else "%d %b %Y")
+            cites["pre_bid_meeting"] = found.pre_bid_at.citation()
+        if found.opening_at:
+            cites.setdefault("bid_opening", found.opening_at.citation())
+        facts.citations = cites
 
     def _cap_pages(self, pages: list[tuple[int, str]]) -> list[tuple[int, str]]:
         budget = self.settings.max_extraction_tokens * 4
@@ -925,8 +1074,12 @@ class IngestionEngine:
         resp = await self._llm_json(build_prompt(pages), tenant_id, tender_id)
         if resp.finish_reason != "length":
             return [resp.content]
-        if len(pages) < 2:
-            raise LLMTruncatedError("extraction answer truncated (finish_reason=length) on a single page")
+        if len(pages) < 2:  # one long page (a Word file): halve its text
+            n, text = pages[0]
+            halves = split_text(text, max(1, len(text) // 2 + 1))
+            if len(halves) < 2:
+                raise LLMTruncatedError("extraction answer truncated (finish_reason=length) on a single page")
+            pages = [(n, half) for half in halves]
         mid = len(pages) // 2
         logger.warning("extraction_truncated_splitting", pages=len(pages))
         answers: list[str] = []
@@ -962,65 +1115,51 @@ class IngestionEngine:
         doc_id: uuid.UUID,
         is_corrigendum: bool,
     ) -> int:
-        """Split pages into overlapping chunks, embed, and upsert."""
+        """Split every page at its clauses, embed, index for full-text search, and store."""
         chunks: list[KnowledgeChunk] = []
-        chunk_index = 0
-
+        scores: list[float] = []
+        tracker = ClauseTracker()
         for page_ir in page_irs:
             if not page_ir.text.strip():
                 continue
-            words = page_ir.text.split()
-            step = self.CHUNK_WORDS - self.CHUNK_OVERLAP
-
-            for start in range(0, max(1, len(words) - self.CHUNK_OVERLAP), step):
-                end = start + self.CHUNK_WORDS
-                chunk_words = words[start:end]
-                if len(chunk_words) < 20:
-                    continue
-                text = " ".join(chunk_words)
-                cross_refs = extract_cross_refs(text)
-
-                # Match bounding box from page_ir.bboxes
-                chunk_bbox = [0.08, 0.15, 0.92, 0.45]
-                if getattr(page_ir, "bboxes", None):
-                    first_words = " ".join(chunk_words[:5]).lower()
-                    for b in page_ir.bboxes:
-                        b_text = b.get("text", "").lower()
-                        if first_words in b_text or b_text in text.lower():
-                            chunk_bbox = b["bbox"]
-                            break
-                    else:
-                        chunk_bbox = page_ir.bboxes[0]["bbox"]
-
+            page_score = score_page(page_ir.page_number, page_ir.text).score
+            for part in split_page(page_ir.text, tracker):
+                refs = extract_cross_refs(part.text)
                 chunks.append(KnowledgeChunk(
                     id=uuid.uuid4(),
                     tenant_id=tenant_id,
                     tender_id=tender_id,
                     doc_id=doc_id,
-                    chunk_index=chunk_index,
+                    chunk_index=len(chunks),
                     page_number=page_ir.page_number,
-                    content=text,
-                    cross_refs_jsonb=cross_refs or [],
-                    bbox_jsonb=chunk_bbox,
+                    clause_ref=(part.clause_ref or "")[:128] or None,
+                    content=part.text,
+                    search_vector=tsvector(part.text, part.headings),
+                    # "Clause 4.2" as written, plus the bare "4.2" that clause_ref holds
+                    cross_refs_jsonb=sorted({*refs, *(r for r in map(norm_ref, refs) if r)}),
+                    bbox_jsonb=chunk_bbox(part.text, page_ir.bboxes),
                     # Corrigendum text is the newest truth: keep it searchable. Superseding the
                     # ORIGINAL clauses is done by POST /api/corrigendum/{id}/apply.
                     is_superseded=False,
                 ))
-                chunk_index += 1
+                scores.append(page_score)
 
         if not chunks:
             return 0
 
-        # Memory-safe chunk cap on 512MB containers
-        MAX_CHUNKS = 280
-        if len(chunks) > MAX_CHUNKS:
-            chunks = chunks[:MAX_CHUNKS]
+        # Every chunk is stored and found by its words. In a very long file only the most relevant pages also get
+        # an embedding, so the read stays within a small server's CPU and memory.
+        to_embed = chunks
+        if len(chunks) > self.MAX_EMBEDDED_CHUNKS:
+            best = sorted(range(len(chunks)), key=lambda i: -scores[i])[:self.MAX_EMBEDDED_CHUNKS]
+            to_embed = [chunks[i] for i in sorted(best)]
+            logger.info("embedding_limited", chunks=len(chunks), embedded=len(to_embed))
 
         # Micro-batch embed to keep RAM well under 512MB container limits
         BATCH_SIZE = 16
         try:
-            for start_idx in range(0, len(chunks), BATCH_SIZE):
-                batch_chunks = chunks[start_idx : start_idx + BATCH_SIZE]
+            for start_idx in range(0, len(to_embed), BATCH_SIZE):
+                batch_chunks = to_embed[start_idx : start_idx + BATCH_SIZE]
                 batch_texts = [c.content for c in batch_chunks]
                 embeddings = await self.embedder.embed_texts(batch_texts)
                 for chunk, emb in zip(batch_chunks, embeddings):
@@ -1044,9 +1183,17 @@ class IngestionEngine:
         doc_id: uuid.UUID,
         pages: PageIndex | None = None,
     ) -> int:
+        # The same clause read from another file of this tender is not a second requirement.
+        known = (await self.db.execute(
+            select(TenderRequirement.title, TenderRequirement.exact_snippet, TenderRequirement.numeric_value)
+            .where(TenderRequirement.tender_id == tender_id, TenderRequirement.is_superseded.is_(False)))).all()
+        seen = {_requirement_key(t, sn, None if v is None else float(v)) for t, sn, v in known}
         reqs: list[TenderRequirement] = []
         for r in raw_requirements:
             if not isinstance(r, dict) or not r.get("title"):
+                continue
+            value = r.get("numeric_value")
+            if _requirement_key(r["title"], r.get("exact_snippet"), None if value is None else float(value)) in seen:
                 continue
             # Only a page the snippet was actually found on is stored (services/citations.py).
             cite = verify(r.get("exact_snippet"), r.get("page_number"), pages)
@@ -1055,7 +1202,7 @@ class IngestionEngine:
                 tenant_id=tenant_id,
                 tender_id=tender_id,
                 category=r.get("category", "other"),
-                title=r["title"],
+                title=str(r["title"])[:512],
                 exact_snippet=r.get("exact_snippet"),
                 comparator=r.get("comparator"),
                 numeric_value=r.get("numeric_value"),
@@ -1073,11 +1220,26 @@ class IngestionEngine:
 
     # ── DB helpers ────────────────────────────────────────────────────
 
-    async def _get_cached_artifact(self, sha256: str) -> ParsedArtifact | None:
-        result = await self.db.execute(
-            select(ParsedArtifact).where(ParsedArtifact.file_sha256 == sha256)
-        )
-        return result.scalar_one_or_none()
+    async def _get_cached_read(self, sha256: str, wants_facts: bool) -> tuple[list[PageIR], TenderFacts | None] | None:
+        """
+        An earlier complete read of the same file. The cache is shared by all customers, so it only ever holds what
+        the file itself says, and only reads that covered every page and were made by today's prompts.
+        """
+        row = (await self.db.execute(
+            select(ParsedArtifact).where(ParsedArtifact.file_sha256 == sha256, ParsedArtifact.is_complete.is_(True),
+                                         ParsedArtifact.reader_version == reader_version())
+        )).scalar_one_or_none()
+        if row is None or not row.document_ir_jsonb:
+            return None
+        meta = row.extracted_metadata_jsonb
+        if wants_facts and not (isinstance(meta, dict) and meta.get("title")):
+            return None  # it was first uploaded as an annexure: its facts were never read
+        try:
+            pages = [PageIR(**p) for p in row.document_ir_jsonb]
+            facts = TenderFacts(**{k: v for k, v in meta.items() if v is not None}) if wants_facts else None
+        except TypeError:
+            return None
+        return pages, facts
 
     async def _save_artifact(
         self,
@@ -1086,19 +1248,27 @@ class IngestionEngine:
         page_irs: list[PageIR],
         tender_facts: TenderFacts | None,
         page_scores: list,
+        complete: bool = False,
     ):
-        ir_json = [vars(p) for p in page_irs]
-        facts_json = vars(tender_facts) if tender_facts else None
-        scores_json = [vars(s) for s in page_scores]
-
-        stmt = pg_insert(ParsedArtifact).values(
-            file_sha256=file_sha256,
+        """The page count always (documents link to it); the content only when the read is complete."""
+        values = dict(
             mime_type=mime_type,
             page_count=len(page_irs),
-            document_ir_jsonb=ir_json,
-            extracted_metadata_jsonb=facts_json,
-            page_scores_jsonb=scores_json,
-        ).on_conflict_do_nothing()
+            document_ir_jsonb=[vars(p) for p in page_irs] if complete else None,
+            extracted_metadata_jsonb=vars(tender_facts) if complete and tender_facts else None,
+            page_scores_jsonb=[vars(s) for s in page_scores] if complete else None,
+            reader_version=reader_version(),
+            is_complete=complete,
+        )
+        stmt = pg_insert(ParsedArtifact).values(file_sha256=file_sha256, **values)
+        if complete:
+            # never swap a read that has facts for one that has none
+            keep = ParsedArtifact.is_complete & (ParsedArtifact.reader_version == values["reader_version"]) & (
+                ParsedArtifact.extracted_metadata_jsonb.is_not(None))
+            stmt = stmt.on_conflict_do_update(index_elements=["file_sha256"], set_=values,
+                                              where=None if tender_facts else ~keep)
+        else:
+            stmt = stmt.on_conflict_do_nothing()
         await self.db.execute(stmt)
 
     async def _link_artifact(self, doc_id: uuid.UUID, sha256: str):
@@ -1112,8 +1282,8 @@ class IngestionEngine:
         self, tender_id: uuid.UUID, facts: TenderFacts, doc_category: str = "nit", doc_id: uuid.UUID | None = None,
     ):
         """
-        Write the facts the document states (None is never written). Once a tender has an NIT, a later
-        non-NIT document only fills fields that are still empty: it never overwrites what the NIT said.
+        Write the facts the document states (None is never written). Once a notice of this tender has been read, a
+        later file only fills fields that are still empty: it never overwrites what the first read established.
         """
         from datetime import datetime
         closing = None
@@ -1131,7 +1301,7 @@ class IngestionEngine:
         tender = await self.db.get(Tender, tender_id)
         if tender is None:
             return
-        authoritative = doc_category == "nit" or not await self._tender_has_other_nit(tender_id, doc_id)
+        authoritative = not await self._tender_has_read(tender_id, doc_id, doc_category)
 
         # Calculate initial readiness score based on completeness
         score = 0
@@ -1167,6 +1337,7 @@ class IngestionEngine:
             "red_flags": facts.red_flags or None,
             "red_flag_count": facts.red_flag_count,
             "extraction_failed": facts.extraction_failed,
+            "unverified_facts": facts.unverified_facts or None,
             "citations": facts.citations if isinstance(facts.citations, dict) and facts.citations else None,
         }
         columns = {
@@ -1192,13 +1363,18 @@ class IngestionEngine:
                 setattr(tender, k, v)
         if authoritative or not tender.readiness_score:
             tender.readiness_score = score
-        summary.pop("error", None)
+        for stale in ("error", "is_invalid_doc", "doc_type", "human_readable_type", "issuing_entity", "identified_subject",
+                      "reason", "suggested_action"):  # left by a refused file or a failed attempt
+            summary.pop(stale, None)
         tender.summary_jsonb = summary
         tender.status = "ready"
         await self.db.flush()
 
-    async def _tender_has_other_nit(self, tender_id: uuid.UUID, doc_id: uuid.UUID | None) -> bool:
-        q = select(TenderDocument.id).where(TenderDocument.tender_id == tender_id, TenderDocument.doc_category == "nit")
+    async def _tender_has_read(self, tender_id: uuid.UUID, doc_id: uuid.UUID | None, doc_category: str) -> bool:
+        """Another file already spoke for this tender: a notice that was read, or (for a non-notice) one still to come."""
+        states = ("done",) if doc_category == "nit" else ("done", "queued", "processing")
+        q = select(TenderDocument.id).where(TenderDocument.tender_id == tender_id, TenderDocument.doc_category == "nit",
+                                            TenderDocument.processing_status.in_(states))
         if doc_id is not None:
             q = q.where(TenderDocument.id != doc_id)
         return (await self.db.execute(q.limit(1))).first() is not None
@@ -1226,12 +1402,13 @@ class IngestionEngine:
 async def _primary_doc_id(db: AsyncSession, tender_id: uuid.UUID) -> uuid.UUID | None:
     """Primary = earliest NIT/tender-type document of the tender (else the earliest document)."""
     res = await db.execute(
-        select(TenderDocument.id, TenderDocument.doc_category)
+        select(TenderDocument.id, TenderDocument.doc_category, TenderDocument.processing_status)
         .where(TenderDocument.tender_id == tender_id)
         .order_by(TenderDocument.created_at.asc(), TenderDocument.id.asc())
     )
     rows = res.all()
-    main = [r.id for r in rows if r.doc_category in PRIMARY_DOC_CATEGORIES]
+    main = [r.id for r in rows if r.doc_category in PRIMARY_DOC_CATEGORIES and r.processing_status != "rejected_invalid_doc"]
+    main = main or [r.id for r in rows if r.doc_category in PRIMARY_DOC_CATEGORIES]
     return main[0] if main else (rows[0].id if rows else None)
 
 
@@ -1500,7 +1677,7 @@ async def run_direct_ingestion(
                     .values(status="ready")
                 )
 
-        if primary and result.get("is_invalid_doc"):
+        if result.get("is_invalid_doc") and not result.get("tender_kept"):
             # Primary document is not a tender: nothing useful was read, so give the credits back.
             from app.services import credits as credits_svc
             async with db_session() as db:

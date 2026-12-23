@@ -1,7 +1,8 @@
 """
 BidKaro — Lexical Sieve
 Scores PDF pages by Indian procurement keyword density BEFORE calling any LLM.
-Goal: Reduce an 200-page tender to 15–25 high-signal pages, slashing token cost.
+Used to choose the pages that carry the header facts (dates, amounts) and to rank pages when a file is too long for a
+budget. Requirements are read from every page, not only from the ones selected here.
 
 Scoring is deterministic (Tier 0 — zero AI cost).
 """
@@ -134,6 +135,32 @@ PROCUREMENT_TERMS: dict[str, int] = {
     "qualification criteria": 3,
     "pre-qualification": 3,
     "pq": 2,
+
+    # Header facts
+    "estimated cost": 3,
+    "critical dates": 3,
+    "last date": 3,
+    "due date": 3,
+    "closing date": 3,
+    "bid submission": 3,
+    "bid opening": 2,
+    "tender fee": 2,
+
+    # Hindi notices
+    "निविदा": 2,
+    "धरोहर राशि": 3,
+    "अमानत राशि": 3,
+    "बयाना": 3,
+    "अनुमानित लागत": 3,
+    "प्राक्कलित": 3,
+    "अंतिम तिथि": 3,
+    "टर्नओवर": 3,
+    "अनुभव": 3,
+    "समान प्रकृति": 3,
+    "पात्रता": 3,
+    "पंजीकरण": 2,
+    "प्रमाण पत्र": 2,
+    "अनिवार्य": 2,
 }
 
 # Compile all terms into a single combined regex for efficiency
@@ -146,7 +173,8 @@ def _get_term_regex() -> re.Pattern:
         # Sort by length descending to match longer phrases first
         sorted_terms = sorted(PROCUREMENT_TERMS.keys(), key=len, reverse=True)
         pattern = "|".join(re.escape(t) for t in sorted_terms)
-        _TERM_RE = re.compile(pattern, re.IGNORECASE)
+        # Whole words only: "nit" is not in "unit", nor "pan" in "company"
+        _TERM_RE = re.compile(rf"(?<![a-z])(?:{pattern})(?![a-rt-z]|s[a-z])", re.IGNORECASE)
     return _TERM_RE
 
 
@@ -236,7 +264,7 @@ def identify_scanned_pages(scores: list[PageScore]) -> list[int]:
 _CROSS_REF_RE = re.compile(
     r"""
     (?:
-        [Cc]lause\s+[\d.]+[\d]       |  # Clause 4.2
+        [Cc]lause\s+\d+(?:\.\d+)*(?:\([a-z0-9]{1,4}\))*  |  # Clause 4, 4.2, 4.2(b)
         [Aa]nnexure\s+[IVX]+\b       |  # Annexure IV
         [Aa]ppendix\s+[A-Z\d]+\b     |  # Appendix A
         [Ss]chedule\s+[A-Z\d]+\b     |  # Schedule B

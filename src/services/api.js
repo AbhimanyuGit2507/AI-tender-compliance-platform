@@ -38,6 +38,16 @@ export class ApiError extends Error {
   }
 }
 
+/** A 503 that explains itself came from our own running API (e.g. the tender feed is off). It is awake; retrying is noise. */
+async function saysWhy(response) {
+  if (!response.headers?.get?.('content-type')?.includes('application/json')) return false;
+  try {
+    return Boolean((await response.clone().json())?.detail);
+  } catch {
+    return false;
+  }
+}
+
 class ApiService {
   constructor() {
     this.token = localStorage.getItem(TOKEN_KEY) || null;
@@ -120,7 +130,7 @@ class ApiService {
       for (let attempt = 0; ; attempt += 1) {
         try {
           const response = await fetch(url, init);
-          if (![502, 503, 504].includes(response.status) || attempt >= delays.length) return response;
+          if (![502, 503, 504].includes(response.status) || attempt >= delays.length || await saysWhy(response)) return response;
         } catch (err) {
           if (attempt >= delays.length) throw err;
         }
@@ -543,8 +553,9 @@ class ApiService {
   }
 
   /** Page image needs the auth header, so fetch it as a blob and return an object URL (caller revokes). */
-  async fetchPageImage(tenderId, pageNumber = 1, { highlightText } = {}) {
+  async fetchPageImage(tenderId, pageNumber = 1, { highlightText, docId } = {}) {
     const params = new URLSearchParams();
+    if (docId) params.set('doc_id', docId);
     if (highlightText) params.set('highlight_text', highlightText.slice(0, 200));
     const qs = params.toString();
     const res = await this.request(`/api/tenders/${tenderId}/pages/${pageNumber}/image${qs ? `?${qs}` : ''}`);

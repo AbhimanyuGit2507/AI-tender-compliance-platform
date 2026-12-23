@@ -62,7 +62,10 @@ class Coverage:
 
         total, read = n("pages_total"), n("pages_read")
         gap = max(0, total - read) if total is not None and read is not None else 0
-        return cls(total, read, max(n("pages_unreadable") or 0, gap))
+        # An unread page in any other file of this tender (an annexure, a corrigendum) can hold a condition too.
+        by_doc = [d for d in (summary.get("read_coverage_by_doc") or {}).values() if isinstance(d, dict)]
+        everywhere = sum(len(d.get("pages_unreadable") or []) for d in by_doc)
+        return cls(total, read, max(n("pages_unreadable") or 0, gap, everywhere))
 
 
 @dataclass
@@ -396,7 +399,7 @@ def fingerprint(tender: Any, requirements: list[Any], facts: list[Any], docs: li
     data = [
         ENGINE_VERSION, pending_changes,
         [str(getattr(tender, k, None)) for k in ("title", "authority", "estimated_value_inr", "emd_inr", "closing_at", "contract_period_years")],
-        [str(s.get(k)) for k in ("procurement_kind", "tender_category", "publish_date", "read_coverage", "extraction_failed", "tender_fee_inr")],
+        [str(s.get(k)) for k in ("procurement_kind", "tender_category", "publish_date", "read_coverage", "read_coverage_by_doc", "extraction_failed", "tender_fee_inr")],
         sorted([str(r.id), str(r.is_mandatory), str(r.numeric_value), str(r.citation_status)] for r in requirements),
         sorted([str(f.id), f.fact_key or "", str(f.raw_value), str(f.numeric_value), json.dumps(f.json_payload, sort_keys=True, default=str),
                 str(f.valid_until), str(f.verification_status)] for f in facts

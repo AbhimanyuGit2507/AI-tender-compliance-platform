@@ -130,6 +130,9 @@ class ParsedArtifact(Base):
     document_ir_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     # Extracted high-level metadata (title, authority, dates, etc.)
     extracted_metadata_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # The read is reused only when it covered every page and was made by the same prompts and schema.
+    reader_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    is_complete: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)
     # Lexical sieve score per page (cached for reuse)
     page_scores_jsonb: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
@@ -358,7 +361,7 @@ class KnowledgeChunk(Base):
     clause_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    # Populated via trigger or Alembic-generated computed column
+    # Built in Python (services/search_text.py) so that Hindi words and clause numbers stay whole
     search_vector: Mapped[Any | None] = mapped_column(TSVECTOR, nullable=True)
     # pgvector embedding — dim set by EMBEDDING_DIM setting
     embedding: Mapped[Any | None] = mapped_column(Vector(384), nullable=True)
@@ -481,9 +484,13 @@ class ConversationMessage(Base):
     # "user" | "assistant" | "system"
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    # Source citations: [{doc, page, clause, bbox}]
+    # "en" | "hi" | "hinglish"
+    language: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Assistant messages: False when the documents did not hold an answer (those are never charged)
+    answered: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Source citations: [{page_number, clause_ref, snippet, doc_id, bbox}]
     citations_jsonb: Mapped[list | None] = mapped_column(JSONB, nullable=True)
-    # Suggested action chips to display below the message
+    # Follow-up questions shown below the answer
     suggested_actions_jsonb: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     # Sliding window conversation summary (stored on assistant messages)
     rolling_summary: Mapped[str | None] = mapped_column(Text, nullable=True)

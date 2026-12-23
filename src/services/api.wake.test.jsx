@@ -20,6 +20,17 @@ describe('a sleeping or restarting API', () => {
     expect(events).toEqual([true, false]);
   });
 
+  it('does not retry or announce waking when the API itself explains the 503', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json(503, { detail: 'Live tender feed is not configured.' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const seen = vi.fn();
+    window.addEventListener('bidbharo:server-waking', seen);
+    await expect(api.request('/api/discovery/feed')).rejects.toMatchObject({ status: 503 });
+    window.removeEventListener('bidbharo:server-waking', seen);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(seen).not.toHaveBeenCalled();
+  });
+
   it('never retries a POST (it could be charged twice)', async () => {
     const fetchMock = vi.fn().mockResolvedValue(json(502));
     vi.stubGlobal('fetch', fetchMock);

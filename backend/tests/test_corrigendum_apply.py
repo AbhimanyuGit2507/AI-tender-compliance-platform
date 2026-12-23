@@ -56,7 +56,11 @@ async def setup(monkeypatch, changes, *, paid=True, text=TEXT):
                                 exact_snippet=TURNOVER_OLD, is_mandatory=True, clause_ref="4.2", page_number=3, citation_status="verified",
                                 source_doc_id=nit)
         db.add(req)
-        db.add(KnowledgeChunk(tenant_id=tenant, tender_id=tid, doc_id=nit, chunk_index=0, page_number=3, clause_ref="4.2", content=TURNOVER_OLD))
+        db.add(KnowledgeChunk(tenant_id=tenant, tender_id=tid, doc_id=nit, chunk_index=0, page_number=3, clause_ref="4.2", content="Eligibility\n" + TURNOVER_OLD))
+        # The same words under another clause number, and a second clause in the same piece of text
+        db.add(KnowledgeChunk(tenant_id=tenant, tender_id=tid, doc_id=nit, chunk_index=1, page_number=9, clause_ref="14.2", content=TURNOVER_OLD))
+        db.add(KnowledgeChunk(tenant_id=tenant, tender_id=tid, doc_id=nit, chunk_index=2, page_number=4, clause_ref="4.2(b)",
+                              content=TURNOVER_OLD + "\n4.3 Joint venture is not allowed for this work under any condition."))
         db.add(KnowledgeChunk(tenant_id=tenant, tender_id=tid, doc_id=doc, chunk_index=0, page_number=1, content=text))
         for y in (2028, 2029, 2030):
             db.add(CompanyFact(tenant_id=tenant, fact_category="financial", fact_key=f"turnover_fy{y}", numeric_value=30000000, source_type="manual",
@@ -102,7 +106,7 @@ async def test_accepting_updates_values_conditions_bid_file_and_verdict_for_free
         res = await c.post(f"/api/corrigendum/{tid}/apply", headers=h, json={"change_ids": [r["id"] for r in rows]})
         assert res.status_code == 200, res.text
         out = res.json()
-        assert out["applied"] == 3 and out["bid_file_stale"] and out["superseded_requirements"] == 1 and out["superseded_chunks"] == 1
+        assert out["applied"] == 3 and out["bid_file_stale"] and out["superseded_requirements"] == 1 and out["superseded_chunks"] == 2
         after = (await c.get(f"/api/compliance/{tid}", headers=h)).json()
         again = await c.post(f"/api/corrigendum/{tid}/apply", headers=h, json={"change_ids": [rows[0]["id"]]})
         assert again.status_code == 409
@@ -113,6 +117,10 @@ async def test_accepting_updates_values_conditions_bid_file_and_verdict_for_free
         assert t.closing_at == datetime(2030, 12, 15, 15, 0) and float(t.emd_inr) == 450000
         assert t.summary_jsonb["citations"]["emd"]["page_number"] == 1 and t.summary_jsonb["corrigendum_values"]["emd_inr"]["old"] == 900000
         assert t.summary_jsonb["bid_file_stale"]["since"]
+        live = (await db.execute(select(KnowledgeChunk).where(
+            KnowledgeChunk.tender_id == tid, KnowledgeChunk.doc_id != doc, KnowledgeChunk.is_superseded.is_(False)))).scalars().all()
+        assert sorted((k.clause_ref, "Joint venture is not allowed" in k.content, TURNOVER_OLD in k.content) for k in live) == [
+            ("14.2", False, True), ("4.2(b)", True, False)]
         old = await db.get(TenderRequirement, rid)
         assert old.is_superseded and old.superseded_by_id
         notes = (await db.execute(select(Notification).where(Notification.tenant_id == tenant))).scalars().all()
@@ -184,3 +192,11 @@ def test_field_and_value_are_read_by_rule(name, text, old, key, new):
     assert (f.key if f else None) == key
     if f:
         assert ca.read_value(f, text, old) == new
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("4.2", "Clause 4.2", True), ("4.2", "4.2(b)", True), ("4.2(b)", "4.2", True), ("4.2", "4.2.1", True), ("4.2", "14.2", False), ("4.2", "4.20", False),
+    ("4.2(b)", "4.2(c)", False), (None, "4.2", True),
+])
+def test_clause_numbers_match_whole(a, b, same):
+    assert ca.same_clause(a, b) is same
