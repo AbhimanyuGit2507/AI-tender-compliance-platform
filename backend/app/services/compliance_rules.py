@@ -391,10 +391,16 @@ def _taken_back(sentence: str, mine: re.Pattern, other: re.Pattern) -> bool:
     return bool(mine.search(sentence)) or not (other.search(sentence) or _OTHER_RELIEF_RE.search(sentence))
 
 
+# The words of a plain Hindi grant. "केवल" (only), a State or a share is not among them, so it stays unclear.
+_HINDI_PLAIN = frozenset("""सूक्ष्म लघु एवं एवम् और तथा व या उद्योग उद्योगों उद्यम उद्यमों इकाई इकाइयों इकाईयों निविदाकार निविदाकारों बोलीदाता बोलीदाताओं
+फर्म फर्मों पंजीकृत को के की का से में हेतु बयाना धरोहर राशि राशी धनराशि जमा करने छूट मुक्त है हैं रहेगी होगी प्राप्त दी जाएगी जायेगी जाती उद्यम उपलब्ध अनुमन्य देय""".split())
+
+
 def relief_left(sentence: str) -> list[str]:
     """What a sentence granting relief says beyond the plain grant: a share, a cap, a State, a trade."""
     from app.services.clause_residue import leftover
-    return leftover(sentence, ["emd_relief"])
+    hindi = [w for w in re.findall(r"[\u0900-\u0963\u0966-\u097F]+", sentence) if w not in _HINDI_PLAIN]
+    return hindi + leftover(re.sub(r"[\u0900-\u0965]+", " ", sentence).strip(" ।."), ["emd_relief"])
 
 
 def nit_mse_emd_relaxation(texts: list[str | None], about: Literal["emd", "tender_fee"] = "emd", who: re.Pattern = _MSE_RE) -> Relaxation | None:

@@ -226,6 +226,9 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
         if said.get("outcome") == "exempt" and said.get("sure") != "clear":
             return [*out, Check("emd_exemption", WARNING, "Check the EMD exemption", "By the general rule your firm need not pay it, but this tender does not give the exemption in clear words.", where,
                                 "Ask the department in writing, or deposit the EMD to be safe. A bid without EMD is rejected if the exemption is refused.", _cite(said.get("quote")), ["emd"])]
+        if said.get("outcome") == "unknown" and said.get("mse") and said.get("sure") != "denied":
+            return [*out, Check("emd_exemption", WARNING, "Check the EMD exemption", "The tender gives micro and small firms some relief, but part of it or only to some firms.", where,
+                                "Read the clause. Deposit the EMD unless it clearly frees your firm in full.", _cite(said.get("quote")), ["emd"])]
         if said.get("outcome") != "exempt":
             return [*out, Check("emd_exemption", BLOCKER, "EMD exemption is not confirmed", "Either the tender does not give it, or your micro / small status is not in your company profile.", where,
                                 "Deposit the EMD, or add your Udyam certificate and check that the tender allows the exemption.", _cite((sources.get("mse") or {}).get("quote")), ["emd"])]

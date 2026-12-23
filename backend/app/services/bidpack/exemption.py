@@ -22,8 +22,8 @@ _FIRM = re.compile(r"without\s+(?:any\s+)?exception|irrespective|regardless|incl
 
 
 def read(tender: Any, facts: list[Any], requirements: list[Any], corpus: Corpus) -> dict:
-    """{"outcome", "sure": "clear" | "doubtful" | "denied", "quote"}. A denial anywhere in the documents wins."""
-    from app.services.compliance_rules import emd_exemption_outcome
+    """{"outcome", "sure": "clear" | "doubtful" | "denied", "mse": a confirmed micro or small firm, "quote"}. A denial anywhere in the documents wins."""
+    from app.services.compliance_rules import company_msme_category, emd_exemption_outcome
 
     rows = [s for s in corpus.items if _EMD.search(s.text) or (_MSE.search(s.text) and _RELIEF.search(s.text))]
     texts = [s.text for s in rows]
@@ -53,4 +53,4 @@ def read(tender: Any, facts: list[Any], requirements: list[Any], corpus: Corpus)
         outcome = "not_exempt"
     sure = "denied" if denied or outcome == "not_exempt" else "clear" if outcome == "exempt" and grant and not limited else "doubtful"
     said = denied or limited or grant
-    return {"outcome": outcome, "sure": sure, "quote": said.cite() if said and said.page else None}
+    return {"outcome": outcome, "sure": sure, "mse": company_msme_category(facts) in ("micro", "small"), "quote": said.cite() if said and said.page else None}
