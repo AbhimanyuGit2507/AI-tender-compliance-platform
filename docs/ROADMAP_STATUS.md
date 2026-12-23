@@ -27,6 +27,9 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | After a paid eligibility check an AI may explain clause words our rules could not place. It is labelled as an AI reading, costs nothing extra and never changes a status, the verdict or credits (`services/clause_reader.py`) | Rules cannot cover all wording, but a guess must not decide a bid. |
 | A corrigendum changes nothing until the user accepts it. Accepting re-runs a paid eligibility check for free | The user must see what changed. |
 | A tender's closing time is Indian time (`app/core/deadlines.py`). A date without a time is open until the end of that day | Every other timestamp is UTC; mixing them moved deadlines by 5½ hours. |
+| The price goes in its own cover unless the tender plainly says one cover (`services/bidpack/covers.py`) | A needless second cover costs nothing; a price among the technical papers gets the bid rejected. |
+| The bid file lists tender lines that ask for something and have no paper. "Ready to submit" waits until the user has settled each one | The app does not find every paper, and it must say so. |
+| A new version of the eligibility or bid file rules marks older results by itself: open tenders are re-checked for free, bid files ask for a free update | An old wrong answer must not stay on the screen after the rule is fixed. |
 | Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |
 
 ## Week 0: emergency (ops, owner: you)
@@ -54,12 +57,26 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | Alembic baseline and migrations as the only schema path (prod is stamped on first deploy; take a `pg_dump` first) | Done |
 | Structured extraction with page and snippet verification; populate `clause_ref` | Done (rules read the notice first, the AI fills the rest, and each fact needs its words on the page) |
 | Sentry (frontend and backend), per-tenant AI cost table | Next |
-| Golden sets run by the test suite: synthetic notices for reading, about 98 cases for verdicts | Done |
-| Eval set of 50 **real** NIT/BOQ/corrigendum sets with gold labels | Next: needs real tender files and an AI key. Until then no real-world accuracy figure exists |
+| Golden sets run by the test suite for reading, verdicts, Ask, header facts and bid files, including every blind set once it has been opened | Done |
+| Blind tests on published tenders the rules had never seen (figures below) | Done without an AI key: rules only |
+| Eval set of 50 **real** NIT/BOQ/corrigendum sets with gold labels, read with the live AI and OCR | Next: needs real tender files and an AI key. `backend/scripts/score_second_reader` and `score_clause_reader` measure the two AI readers |
 | Ask: streamed answers with the page beside them, English, Hindi and Hinglish, BOQ rows included | Done |
 | Eligibility: each condition by rule, path to eligible, what-if, pre-bid letter | Done |
 | Bid pack: the tender's own forms filled, one PDF per cover, rejection checks, BOQ pricing | Done |
 | Before `ENABLE_EXPERIMENTAL_AI` is ever turned on: the voice briefing assumes a turnover nobody entered | Open |
+
+### Blind accuracy, first run on unseen tenders (December 2026)
+
+Rules only, no live AI. "Left open" means the app asks the user to check.
+
+| Part | Result |
+|---|---|
+| Bid file, 4 tenders | 52 of 76 papers found (68%); 64 of 76 (84%) with the lines it lists for the user |
+| Bid file, 8 tenders, one version earlier | 106 of 158 papers found (67%), 112 of 130 made papers right (86%) |
+| Eligibility, 40 clauses marked by the author of the rules | 26 right, 13 left open, 1 wrong (fixed) |
+| Tender header facts, 30 | 26 right, 4 left open, 0 wrong |
+
+Someone must still read the whole tender once before bidding.
 
 ## Frontend rework
 
@@ -69,7 +86,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | Old pages moved to `legacy/frontend/` (not built) | Done |
 | Contact and legal details in `src/lib/site.js` (domain bidbharo.com); legal entity, address, phone, grievance officer, jurisdiction pending from you | Waiting on details |
 | `robots.txt`, `sitemap.xml`, PWA manifest and icons, per-page canonical URL | Done |
-| Frontend unit tests (Vitest: money and date helpers, tender state logic; `npm test`, 22 passing). Found and fixed a rounding bug: “4.85 L” was saved as ₹4,84,999.99 | Done |
+| Frontend unit tests (Vitest: money and date helpers, tender state logic; `npm test`, 171 passing). Found and fixed a rounding bug: “4.85 L” was saved as ₹4,84,999.99 | Done |
 | Browser smoke test of the main flow in CI | Next |
 
 ## Phase 2: win the works contractor

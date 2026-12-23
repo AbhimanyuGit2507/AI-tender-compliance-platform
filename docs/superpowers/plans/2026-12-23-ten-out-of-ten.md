@@ -26,8 +26,8 @@
 
 ### 2. Verdict (`compliance*`, `procurement_math`, `company`, `corrigendum`, Eligibility and Changes tabs, company screens)
 - [x] Certificates match by standard, not by shared words. Similar work compares nature of work.
-- [ ] ELIGIBLE is impossible while a mandatory row is unresolved. Bid capacity counts only when the tender asks for it.
-- [ ] MSE relief is applied only where it applies; a denial in the tender wins.
+- [x] ELIGIBLE is impossible while a mandatory row is unresolved. Bid capacity counts only when the tender asks for it.
+- [x] MSE relief is applied only where it applies; a denial in the tender wins.
 - [x] No invented completion years, expiry dates or other company facts.
 - [x] Pre-bid letter asks neutral questions and never reveals the bidder's shortfall.
 - [x] A corrigendum shows what changed and re-checks the verdict with the full rules.
@@ -36,11 +36,11 @@
 ### 3. Bid pack (`generation`, `bid_compiler`, `boq`, Bid file and BOQ tabs)
 - [x] The tender's own annexures and forms, filled from company facts, blanks marked, clean Word formatting.
 - [x] Forms B to F generated where the tender uses them.
-- [ ] Rejection shield: cover split, price leak, signature, stamp, expiry, page and size checks.
+- [x] Rejection shield: cover split, price leak, signature, stamp, expiry, page and size checks.
 - [x] BOQ pricing: totals in words, abnormally low bid warning, performance security effect.
 
 ### 4. Platform and growth (`plans`, `auth`, `security`, `team`, `alerts`, `tenders`, `trial`, `whatsapp`, `market_intel`, `admin`, `email`)
-- [ ] Payments: only captured payments give credits; refunds and disputes reverse them.
+- [x] Payments: only captured payments give credits; refunds and disputes reverse them.
 - [x] Sign-in audience check, guest limits, signed WhatsApp webhook, file removal on delete.
 - [x] Team invites and roles; consultant desk: one login, several client companies.
 - [x] EMD recovery letters with dates and escalation. Annual pass gives what it says.
@@ -51,6 +51,6 @@
 - [x] No sideways scroll at 390 px on any signed-in page.
 
 ### 6. Integration
-- [ ] CI running the four checks. Locked Python packages.
+- [x] CI running the four checks. Locked Python packages.
 - [ ] Independent review of the whole branch, fixes, browser walkthrough at desktop and phone width.
 - [ ] `docs/ROADMAP_STATUS.md` updated; audit scores re-measured honestly.
