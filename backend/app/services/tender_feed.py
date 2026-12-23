@@ -103,7 +103,7 @@ class ITRClient:
         self._day = ""
         self._tenant_calls: dict[str, int] = {}
         self.billed_today = 0
-        self._wallet: tuple[float, float | None] = (0.0, None)  # (checked at monotonic, balance)
+        self._wallet: tuple[float, float | None] = (float("-inf"), None)  # (checked at monotonic, balance); never yet
 
     # ── spend guards: every billed call is Rs 0.50 of our money ──
 

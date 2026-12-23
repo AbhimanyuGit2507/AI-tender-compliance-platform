@@ -152,3 +152,15 @@ async def test_failed_calls_give_the_slot_back():
         await c.search(status="active", q="a", tenant="t")
     state["fail"] = False
     assert (await c.search(status="active", q="a", tenant="t"))["total"] == 1  # the error did not use the daily slot
+
+
+@pytest.mark.asyncio
+async def test_wallet_is_checked_on_a_server_that_has_just_booted(monkeypatch):
+    import time
+    real = time.monotonic
+    start = real()
+    monkeypatch.setattr("app.services.tender_feed.time.monotonic", lambda: real() - start + 3)
+    c, calls = make(lambda req: httpx.Response(200, json={"balance_inr": 2.0} if req.url.path.endswith("/account") else SEARCH), min_wallet_inr=5)
+    with pytest.raises(TenderFeedError):
+        await c.search(status="active")
+    assert billed(calls) == []
