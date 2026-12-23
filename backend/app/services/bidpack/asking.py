@@ -13,7 +13,7 @@ from app.services.bidpack.rules import Corpus, Sentence
 
 ASKED, MAYBE = "asked", "maybe"
 
-_GIVE = re.compile(r"\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|append\w*|annex(?:ed)?|produce[ds]?|accompan\w*|provide[ds]?|scanned|self[\s-]*(?:attested|certif\w+)|photo\s*cop(?:y|ies)|cop(?:y|ies)\s+of|documentary\s+(?:proof|evidence)|supported\s+by|statement\s+showing|give|as\s+per\s+(?:form|annexure|appendix|proforma|format)|shall\s+contain)\b|"
+_GIVE = re.compile(r"\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|append\w*|annex(?:ed)?|produce[ds]?|accompan\w*|provide[ds]?|scan(?:ned)?|self[\s-]*(?:attested|certif\w+)|photo\s*cop(?:y|ies)|cop(?:y|ies)\s+of|documentary\s+(?:proof|evidence)|supported\s+by|statement\s+showing|give|as\s+per\s+(?:form|annexure|appendix|proforma|format)|shall\s+contain)\b|"
                    r"प्रस्तुत|संलग्न|अपलोड|जमा\s+कर", re.I)
 _TOLD = re.compile(r"^\W*(?:upload|submit|enclose|attach|furnish)\b|\b(?:shall|must|should|will|has\s+to|have\s+to|needs?\s+to|(?:is|are|be)\s+(?:also\s+)?(?:required|requested|mandatory|compulsory)|required|mandatory|(?:is|are)?\s*to\s+be|may|please|kindly|along\s*with|compulsor\w+)\b|करना|करें|अनिवार्य|आवश्यक|होगा|होंगे", re.I)
 _BID = r"(?:bids?|tenders?|offers?|proposals?|quotations?|applications?|rfp|rfs)"
@@ -25,12 +25,12 @@ _CONTRACT = re.compile(r"\b(?:the\s+)?(?:main\s+)?contractor\s*(?:\(s\)\s*)?(?:s
                        r"\b(?:at|to)\s+(?:the\s+)?site\b|\bsite\s+lab|deployed\s+(?:personnel|staff|workers)|by\s+the\s+contractor|before\s+(?:the\s+)?(?:start|commencement|commencing|signing)|start\s+of\s+(?:the\s+)?work|letter\s+of\s+acceptance|\bLOA\b|performance\s+(?:guarantee|security)|programme\s+chart|"
                        r"specialized\s+agenc|associated?\s+(?:contractor|agency)|electrical\s+contractor|completion\s+(?:of\s+(?:the\s+)?work|plan)|taking[\s-]*over|defects?\s+liability|payment\s+(?:shall|will|of|is|done)|claim\s+payment|neighbouring\s+countr|\bthe\s+lab(?:oratory)?\s+(?:shall|will|must)|gate\s+pass|genuineness|reimburs|inspected|recovery\s+of", re.I)
 # Not an ask at all: refusals, contents pages, a form's own first-person text, the department's own acts, what happens on a breach.
-_NOT_ASK = re.compile(r"\bno\s+need\s+to\b|\b[Nn]o\b[^.;]{0,60}\bneed\s+be\b|need\s+not\b|not\s+(?:be\s+)?(?:required|necessary)|\b[Ii]\s*/\s*[Ww]e\b|\bWe\s+(?:hereby|have|give|confirm|enclose)|(?i:\bprovision\s+of\s+uploading|\bif\s+awarded|if\s+work\s+is\s+awarded|right\s+to\s+verify|(?:employer|authority|department|procuring\s+entity|bureau|buyer)\s+(?:shall|will|may|has|to)\s|"
+_NOT_ASK = re.compile(r"\bno\s+need\s+to\b|\b[Nn]o\b[^.;]{0,60}\bneed\s+be\b|need\s+not\b|not\s+(?:be\s+)?(?:required|necessary)|\b[Ii]\s*/\s*[Ww]e\b|\bWe\s+(?:hereby|have|give|confirm|enclose)|(?i:\bprovision\s+of\s+uploading|\bif\s+awarded|if\s+work\s+is\s+awarded|right\s+to\s+verify|(?:employer|(?<!signing )authority|department|procuring\s+entity|bureau|buyer)\s+(?:shall|will|may|has|to)\s|"
                       r"deemed\s+to|(?<!financial )\bmeans\b(?!\s+(?:of|to)\b)|\bis\s+a\s+new\s+method)|(?i:\bseeking\s+(?:the\s+)?exemption)")
 _DOTS = re.compile(r"\.{6,}|…{3,}|_{5,}")
 _CONDITION = re.compile(r"\b(?:shall|should|must|is\s+required\s+to|are\s+required\s+to|has\s+to|having)\s+(?:also\s+|not\s+)?(?:have|be|possess|hold|meet|completed|successfully|satisfactorily)|\bminimum\b|\brequired\b|\bvalid\b|successfully\s+completed|न्यूनतम|होना\s+चाहिए|अनिवार्य", re.I)
 # A line that only names a paper: an item of a list whose opening line could not be read.
-_NAMES_ONE = re.compile(r"^\W*(?:(?:self[\s-]*|duly\s+)?(?:certified|attested|notari[sz]ed|scanned|registered|valid|latest|audited)\s+){0,3}(?:true\s+)?(?:photo\s*)?(?:cop(?:y|ies)\b|certificate\s+(?:of|for|from)|(?:\w+\s+){0,3}certificate\b|affidavit|undertaking|declaration)|"
+_NAMES_ONE = re.compile(r"^\W*(?:(?:self[\s-]*|duly\s+)?(?:certified|attested|notari[sz]ed|scan(?:ned)?|registered|valid|latest|audited)\s+){0,3}(?:true\s+)?(?:photo\s*)?(?:cop(?:y|ies)\b|certificate\s+(?:of|for|from)|(?:\w+\s+){0,3}certificate\b|affidavit|undertaking|declaration)|"
                         r"\bcertificates?\s+issued\s+by\b", re.I)
 _MUST_HAVE = re.compile(_BIDDER.pattern.split("|निविदा")[0] + r"\s+(?:\w+\s+){0,3}(?:shall|should|must|is\s+required\s+to)\s+(?:also\s+|not\s+)?(?:have|possess|be\s+(?:registered|enlisted|holding))\b", re.I)
 # "PAN card issued by the Income Tax Department. Mandatory": the paper's own name is the whole line.
@@ -71,7 +71,7 @@ def strength(s: Sentence, at: tuple[int, int]) -> str | None:
         return None
     with_bid = bool(_WITH_BID.search(near))
     if s.lead and not of_conditions(s.lead):
-        if _CONTRACT.search(near) and not with_bid:
+        if _CONTRACT.search(near) and not with_bid and not (len(s.text) < 60 and _WITH_BID.search(s.lead)):
             return None
         if not (_CONTRACT.search(s.lead) and not _WITH_BID.search(s.lead)):
             return ASKED

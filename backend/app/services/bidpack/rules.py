@@ -43,7 +43,7 @@ _MARK = re.compile(r"\s*(?P<m>\(?(?:\d{1,2}(?:\.\d{1,2}){0,3}|[०-९]{1,2})[.)
 # "during the last" + "7 years" broken over two lines stays one sentence.
 _LINE_MARK = re.compile(r"\n(?=[ \t]*(?:\(?\d{1,2}(?:\.\d{1,2}){0,3}[.)]\s|\(?[०-९]{1,2}[.)]\s|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)\s|(?:[ivx]{1,5}|[a-z]|[A-Z]|[क-ह])\.\s|[•●▪◦➢➤✓*–-]\s|"
                         r"\d{1,2}(?:\.\d{1,2}){0,3}\s+(?!(?:Days?|Months?|Years?|Weeks?|Lakhs?|Lacs?|Crores?|Cr|Nos\b|No\.|Hours?|Hrs|MB|KM|Km|MT|DAYS|MONTHS|YEARS)\b)[A-Z\"“\u0900-\u097f]))")
-_LIST_INTRO = re.compile(r":\s*[-–]*\s*$|\bfollowing\b|:\s*\(\s*please\s+(?:attach|enclose|upload|submit)|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|\blist\s+of\s+(?:\w+\s+){0,2}(?:documents?|papers|enclosures)|निम्न\S*|नीचे|अधोलिखित", re.I)
+_LIST_INTRO = re.compile(r":\s*[-–]*\s*$|\bfollowings?\b|:\s*\(\s*please\s+(?:attach|enclose|upload|submit)|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|\blist\s+of\s+(?:\w+\s+){0,2}(?:documents?|papers|enclosures)|निम्न\S*|नीचे|अधोलिखित", re.I)
 # What makes the list one of papers for the bid: a verb of giving, a checklist, or "Cover 1 shall contain".
 _LIST_OF_PAPERS = re.compile(r"qualification\s+information\s*:|\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|accompan\w*)\b|check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा|"
                              r"\b(?:cover|envelope|packet|folder|bid|tender|proposal|offer)\b[^.;]{0,60}\b(?:contain|compris|includ|consist|provid)\w*|"
@@ -164,7 +164,7 @@ class ListReader:
             return own[0], own[1] + 1
         style, n = level.at
         for other, k in places:
-            if other == style and n + 1 < k <= n + 5 and len(said) < 120 and _PAPER_LINE.match(said):
+            if other == style and n + 1 < k <= n + 5 and len(said) < 120 and _PAPER_LINE.match(said) or other == style and k == n + 2 and re.search(r"check\s*-?\s*list", level.lead, re.I):
                 return other, k   # a row or two of the table could not be read
             if k == n + 1 > 1 and style.strip("().") == other.strip("()."):
                 return other, k   # "a) ... b. ... c)": one list, typed carelessly
@@ -173,6 +173,37 @@ class ListReader:
                     and int(o[1]) == int(m[1]) + 1 and k <= 1 and re.search(r"qualification|experience|evidence|report|information|proposed|programme|equipment|personnel", said[:80], re.I):
                 return other, k
         return None
+
+
+# The portal's own table of covers: "Cover Details, No. Of Covers - 3", with ".pdf" or ".xls" in every row.
+_COVER_TABLE = re.compile(r"cover\s+details\b.{0,20}\bno\.?\s*of\s+covers", re.I | re.S)
+_FILE_TYPE = re.compile(r"\s\.(?:pdf|xlsx?|docx?|rar|zip|jpe?g|dwfx?)\b", re.I)
+_COVER_NAME = re.compile(r"\n\s*(?:(?P<n>[1-6])\s+)?(?:fee|pre\s*-?\s*qual\w*|technical|financ\w*|price\s+bid)\b[^\n]{0,40}(?:\n[^\n]{0,20}){0,2}$", re.I)
+_OTHER_PAPERS = re.compile(r"\bOID\s+Bid\b|other\s+important\s+documents\s+to\s+be\s+uploaded", re.I)
+_ROW_TAIL = re.compile(r"\s+\d{1,2}\s+(?:certificate|statutory|bidder|miscellaneous)\s+details\b.*$|\s+OID\s+Bid\b.*$", re.I | re.S)
+
+
+def cover_table(text: str) -> list[tuple[str, str]]:
+    """[(opening line, row)] of the portal's table of covers on this page, each row in the tender's own words."""
+    if not (m := _COVER_TABLE.search(text)):
+        return []
+    parts = _FILE_TYPE.split(text[m.end():])
+    out, cover, other = [], 0, False
+    for n, part in enumerate(parts):
+        row = part
+        if n and _OTHER_PAPERS.search(parts[n - 1]):
+            other = True
+        if name := None if other else _COVER_NAME.search(part):
+            row = part[:name.start()]
+        if n and (row := re.sub(r"\s+", " ", _ROW_TAIL.sub("", row)).strip()):
+            # The checklist is named in the last column only.
+            if c := re.search(r"duly\s+filled\b.*check\s*-?\s*list", row, re.I):
+                row = row[c.start():]
+            if not re.match(r"(?:technical\s+bid\s+)?tender\s+documents?\s*(?:&|and)", row, re.I):
+                out.append(("Other important documents to be uploaded with the bid" if other else f"Cover {cover} shall contain the following documents", row[:400]))
+        if name:
+            cover = int(name["n"] or 0) if int(name["n"] or 0) > cover else cover + 1
+    return out
 
 
 def _tidy_pages(texts: list[str]) -> list[str]:
@@ -221,6 +252,9 @@ class Corpus:
         for d in docs:
             lists, whole = ListReader(), None
             for pno, text in enumerate(_tidy_pages(d.texts), 1):
+                for lead, row in cover_table(text.translate(LIGATURES)):
+                    self.items.append(Sentence(d.doc_id, pno, row, lead))
+                    self.listed.append(Listed(d.doc_id, pno, row, lead))
                 for mark, said in _sentences(text.translate(LIGATURES)):
                     lead = lists.lead_for(mark, said)
                     if len(said) > 3:

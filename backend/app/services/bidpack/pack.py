@@ -35,7 +35,7 @@ CHECK_NEED = "check_need"  # the tender may not ask for it: the user says so, or
 NOT_IN_FILE = (AFTER_AWARD, LEFT_OUT, CHECK_NEED)
 SKIP_CATEGORIES = {"boq", "prebid", "company"}
 ANSWERS_FACT = "bid_pack_answers"
-READER = "5"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
+READER = "6"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
 _MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.(?:value|share_value)|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
 _REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
 
@@ -149,6 +149,13 @@ _PROOF_ONLY = re.compile(r"^(?!.*(?:\blists?\b|statement|\bdetails?\b|particular
                          r".*(?:cop(?:y|ies)\s+of\s+[^.;]{0,40}(?:work\s+orders?|completion|experience)|completion\s+certificates?|experience\s+certificates?|work\s+orders?\s+(?:and|with)|कार्य\s*आदेश|पूर्णता\s*-?\s*प्रमाण)", re.I | re.S)
 
 
+# "The tender document need not be signed and uploaded", "no need to submit separate signed copy of tender document"
+_NO_SIGNED_TENDER = re.compile(r"(?:tender|bid)\s+documents?\s+(?:need\s+not|(?:is|are)\s+not\s+(?:required\s+)?to)\s+be\s+(?:signed|uploaded)|no\s+need\s+(?:to|of)\s+(?:submit|upload|enclos|attach)\w*\s+(?:\w+\s+){0,3}signed\s+(?:copy|copies)\s+of\s+(?:the\s+)?(?:tender|bid)", re.I)
+
+
+_ELECTRICAL = re.compile(r"electrical[^.;]{0,30}licen[cs]e", re.I)
+
+
 def _named(title: str, topics: list[str]) -> str:
     """"Form-I" says nothing in an index: "Form-I: Statement of similar works"."""
     if not re.fullmatch(r"\W*(?:form|annexure|appendix|pro\s?-?forma|profoma|schedule|exhibit)\s*[-–:]?\s*(?:no\.?\s*)?[\w\s'\"“”‘’()./–-]{0,8}", title, re.I):
@@ -157,10 +164,13 @@ def _named(title: str, topics: list[str]) -> str:
     return f"{title.strip(' -–:')}: {about[0]}" if about else title
 
 
-def _licence_title(papers: list[dict]) -> None:
+def _licence_title(papers: list[dict], corpus: tr.Corpus) -> None:
     """The name the tender uses, where ours covers several papers."""
+    named = next((x for x in corpus.listed if lists.for_the_bid(x.lead) and _ELECTRICAL.search(x.text)), None)
     for p in papers:
-        if p["id"] == "doc-licence" and re.search(r"electrical[^.;]{0,30}licen[cs]e", (p["source"] or {}).get("quote") or "", re.I):
+        if p["id"] == "doc-licence" and named:
+            p["source"] = {"doc_id": named.doc_id, "page": named.page, "quote": named.text[:400], "unsure": False}
+        if p["id"] == "doc-licence" and _ELECTRICAL.search((p["source"] or {}).get("quote") or ""):
             p["title"] = "Electrical contractor licence"
 
 
@@ -210,7 +220,7 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
                 ids.append(k)
         mine = [k for k in ids if k in SPEC or claimed.setdefault((x.lead, k), x.title) == x.title]
         on_form = any(f["source"]["doc_id"] == x.cite["doc_id"] and f["source"]["page"] <= x.cite["page"] <= (f["source"]["page_end"] or 0) for f in forms)
-        if x.own_line and not (on_form and not re.search(r"check\s*-?\s*list|documents", x.lead, re.I)) and (not ids or not mine):
+        if x.own_line and not (on_form and not re.search(r"check\s*-?\s*list|documents", x.lead, re.I)) and (not ids or not mine and "doc-epf" not in ids):
             # Not known, or the list already has another line for the only paper it could be.
             twin = next((p for p in own if lists.alike(p["title"], x.title)), None)
             if twin is None and not any(lists.alike(claimed.get((x.lead, k), ""), x.title) for k in ids):
@@ -262,8 +272,9 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
         asked["cover_letter"] = None
 
     papers: list[dict] = []
+    waived = {"signed_tender"} if corpus.find(_NO_SIGNED_TENDER) else set()
     for p in PAPERS:
-        if p.id not in prescribed and (found_ask := asking.find(corpus, p.asks, p.strict)):
+        if p.id not in prescribed | waived and (found_ask := asking.find(corpus, p.asks, p.strict)):
             hit, unsure = found_ask
             papers.append({"id": f"doc-{p.id}", "spec": p.id, "title": p.title, "kind": p.kind, "source": {**hit, "unsure": unsure}})
     known = [re.compile(x.asks, re.I) for x in (*PAPERS, *SPECS) if x.asks] + list(ax.TOPICS.values()) + [re.compile(r"\bEMD\b|earnest|tender\s+fee|cost\s+of\s+tender|\bBOQ\b|price\s+bid", re.I)]
@@ -278,7 +289,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     if not dec(s.get("tender_fee_inr")) and (fee := next((x for x in corpus.listed if lists.for_the_bid(x.lead) and lists.is_fee(x.text)), None)):
         papers.append({"id": "doc-tender_fee", "spec": None, "title": "Proof of tender fee payment", "kind": "fee", "source": {"doc_id": fee.doc_id, "page": fee.page, "quote": fee.text[:400], "unsure": False}})
     places = _from_lists(corpus, forms, asked, papers, prescribed, assumed=covers["assumed"])
-    _licence_title(papers)
+    _licence_title(papers, corpus)
 
     mse = exemption.read(tender, i.facts, i.requirements, corpus)
     # The look-back for similar works: the shortest is not safer, so take the longest the tender names.

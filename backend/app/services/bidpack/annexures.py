@@ -21,8 +21,14 @@ _HI_KW = "प्रपत्र|परिशिष्ट|अनुलग्न�
 _NUM = (r"(?:[A-Z]{1,3}\s?[-–/.]?\s?\d{1,3}(?:\.\d{1,2})?[A-Za-z]?|\d{1,3}(?:\.\d{1,2})?(?:\s?[-(]?\s?[A-Za-z]\)?)?"
         r"|[IVXLC]{1,6}(?:\s?[-(]\s?[A-Za-z0-9]{1,2}\)?)?|[A-Z](?:\s?[-(]?\s?\d{1,2}\)?)?|[०-९]{1,3}|[अ-ह])(?![A-Za-z0-9])")
 _LABELLED = re.compile(
-    rf"^[\s\"'“(\[*]*(?P<kw>(?i:{_KW})|{_HI_KW})\s*(?i:no\.?|number|क्रमांक|संख्या|सं\.?)?\s*[-–—:.]?\s*[\"'“(\[]?\s*(?P<num>{_NUM})"
-    rf"[\"'”)\]]*(?P<rest>.*)$")
+    rf"^[\s\"'“(\[*]*(?P<kw>(?i:{_KW})|{_HI_KW})\s*(?i:no\.?|number|क्रमांक|संख्या|सं\.?)?\s*[-–—:.]?\s*[\"'“”‘’(\[]?\s*(?P<num>{_NUM})"
+    rf"[\"'“”‘’)\]]*(?P<rest>.*)$")
+# "SCHEDULE – E", also typed "SC H EDU LE-A": a form only when its name says so, for a contract has schedules of its own.
+_SCHEDULE = re.compile(r"^\W*(?:S\s?C\s?H\s?E\s?D\s?U\s?L\s?E|SCHEUDLE|Schedule)\s*[-–—:.]*\s*[\"'“”‘’(]?\s*(?P<num>[A-Z])\b[\"'“”‘’)]*(?P<rest>.*)$")
+_SCHEDULE_FORM = re.compile(r"certificate|affidavit|declaration|under\s?taking|information\s+(?:regarding|on|about)|statement|\blist\s+of|\bdetails?\s+of|sample\s+format", re.I)
+# "(Proforma –V)." on a line of its own closes a clause; it heads nothing.
+_IN_BRACKETS = re.compile(r"^\([^()]*\)?\s*\.$")
+_NO_FORM = re.compile(r"^\W*(?:general\s+)?(?:instructions?|guidelines?|guidance|procedure)\b", re.I)
 _UNLABELLED = re.compile(
     r"^\W*(?:(?:draft|model|sample|standard|specimen|prescribed)\s+)?(?:"
     r"(?:pro-?\s?forma|format|form|specimen|draft)\s+(?:of|for)\s+\w.*"
@@ -55,8 +61,8 @@ _AFTER_AWARD = re.compile(
     r"performance\s+(?:bank\s+)?(?:guarantee|security)|(?:additional|contract)\s+performance|(?:advance|mobili[sz]ation)\s+(?:payment|advance)|"
     r"\bagreement\b|contract\s+form|letter\s+of\s+(?:acceptance|award|intent)|notice\s+to\s+proceed|work\s+order\s+form|completion\s+certificate\s+(?:form|format)|"
     r"indemnity\s+bond|running\s+(?:account\s+)?bill|secured\s+advance|retention\s+money|measurement|extension\s+of\s+time|handing\s+over|"
-    r"withholding|security\s+deposit\s+(?:release|refund)", re.I)
-_NOT_AFTER_AWARD = re.compile(r"integrity|joint\s+venture|\bJV\b|consorti|non[\s-]*disclosure|earnest|bid\s+security|\bEMD\b|undertak|declar|willing", re.I)
+    r"withholding|security\s+deposit\s+(?:release|refund)|guarantee\s+(?:for|towards|against)\s+(?:the\s+)?security\s+deposit|\bregister\W*$", re.I)
+_NOT_AFTER_AWARD = re.compile(r"form\s+of\s+(?:tender|bid)|integrity|joint\s+venture|\bJV\b|consorti|non[\s-]*disclosure|earnest|bid\s+security|\bEMD\b|undertak|declar|willing", re.I)
 _FINANCIAL = re.compile(r"(?:price|financial|commercial)\s+(?:bid|offer|proposal|schedule|part)|schedule\s+of\s+(?:rates|prices)|\bBOQ\b|bill\s+of\s+quantit|"
                         r"(?:rate|price)\s+(?:quoted|quotation)|quoted\s+(?:rate|price|percentage)|\b(?:rate|price|cost)\s+(?:analysis|break\s*-?\s*(?:up|down))|analysis\s+of\s+rates?|वित्तीय\s+(?:बोली|निविदा)", re.I)
 _FEE = re.compile(r"earnest\s+money|bid[\s-]*secur|\bEMD\b|tender\s+fee|cost\s+of\s+tender|बयाना", re.I)
@@ -85,6 +91,10 @@ TOPICS: dict[str, re.Pattern] = {k: re.compile(v, re.I) for k, v in {
 }.items()}
 
 
+_QUESTIONS = re.compile(r"\byes\s*/\s*no\b|give\s+(?:the\s+)?details|legal\s+status", re.I)
+_SIGNED = re.compile(r"signature", re.I)
+_BIDDER_SIGNS = re.compile(r"signature\s+of\s+(?:the\s+)?(?:applicant|tenderer|bidder)", re.I)
+_TABLES = ("turnover", "similar_works", "works_in_hand", "machinery", "performance_report")
 _KEEP_CAPS = {"EMD", "JV", "GST", "GSTIN", "PAN", "BOQ", "MSE", "MSME", "UDIN", "CA", "NIT", "CV", "OEM", "RFP", "MII", "EPF", "ESI", "ESIC", "ITR", "PWD", "CPWD"}
 _SMALL = {"of", "the", "and", "for", "to", "in", "on", "by", "or", "with", "a", "an", "as", "at", "from"}
 
@@ -221,6 +231,28 @@ class _Mark:
     raw: str
 
 
+def _schedule(lines: list[str], real: list[int], pos: int) -> tuple[int, str, str, str] | None:
+    """(line, label, key, title) of a lettered schedule that is a form to fill. Its name stands below it, or above."""
+    if not (m := _SCHEDULE.match(lines[real[pos]].strip())) or m["rest"].strip(" .:-–—"):
+        return None
+    if pos and _LABELLED.match(lines[real[pos - 1]].strip()):
+        return None  # "ANNEXURE-I / SCHEDULE - C": the form already has its number
+    label, key = f"Schedule {m['num']}", f"schedule-{m['num'].lower()}"
+    below = []
+    for i in real[pos + 1:pos + 4]:
+        line = lines[i].strip()
+        if not _title_like(line) or not _caps(line) or _SCHEDULE.match(line):
+            break
+        below.append(line)
+    title = re.sub(r"\s+", " ", " ".join(below))
+    if _SCHEDULE_FORM.search(title):
+        return real[pos], label, key, title[:140]
+    above = lines[real[pos - 1]].strip() if pos else ""
+    if _SCHEDULE_FORM.search(above) and _title_like(above) and _caps(above):
+        return real[pos], label, key, re.sub(r"\s+", " ", above)
+    return None
+
+
 def _marks(texts: list[str], furniture: set[str]) -> tuple[list[_Mark], list[tuple[int, int, str]]]:
     """Heading marks and hard stops (a new section of the tender), in reading order."""
     marks: list[_Mark] = []
@@ -235,19 +267,24 @@ def _marks(texts: list[str], furniture: set[str]) -> tuple[list[_Mark], list[tup
                 continue
             prev = lines[real[pos - 1]].strip() if pos else ""
             m = _LABELLED.match(s)
+            if mark := _schedule(lines, real, pos):
+                page_marks.append(_Mark(pno, *mark, s))
+                continue
+            if _IN_BRACKETS.match(s):
+                continue
             if m and not _TOC_LINE.search(s) and not _REFERENCE.match(m["rest"]) and not (prev and _DANGLING.search(prev)):
                 rest = m["rest"].strip(" \t:-–—.\"'“”)]")
                 keyword = m["kw"]
                 # "Form A" inside a sentence starts with a lower-case keyword; a heading never does.
                 if keyword[:1].islower() or (len(rest) > 70 and not _caps(rest) and rest.endswith(".")):
                     continue
-                label = re.sub(r"\s+", " ", s[: m.end("num")]).strip(" \"'“([*")
+                label = re.sub(r"[\"“”‘’]|(?<=\s)'|\s+(?=\s)", "", s[: m.end("num")]).strip(" \"'“([*")
                 key = _form_key(keyword, m["num"])
                 title = "" if _CONTD.search(rest) else rest
                 j = pos + 1
                 while not _CONTD.search(rest) and j < len(real) and j <= pos + 3 and len(title) < 110:
                     nxt = re.sub(r"^\d{1,2}(?:\.\d{1,2})+\.?(?:\s+|$)", "", lines[real[j]].strip())   # "9.10. ARTICLES OF AGREEMENT"
-                    if not nxt or _ON_PAPER.match(nxt):
+                    if not nxt or _ON_PAPER.match(nxt) or _SCHEDULE.match(nxt):
                         j += 1
                         continue
                     if not _title_like(nxt) or _LABELLED.match(nxt) or (title and not _caps(nxt)):
@@ -305,10 +342,16 @@ def find_annexures(docs: list[DocPages]) -> list[Annexure]:
             hits = sum(bool(rx.search(line)) for rx in _SIGNALS for line in [text])
             blanks = len(re.findall(r"_{4,}|\.{8,}|…{3,}", text))
             fillable = hits >= 3 or blanks >= 3 or (hits >= 2 and blanks >= 1)
+            # A named table or a set of questions, with little text of its own: "FORM 'D' PERFORMANCE REPORT" and a line for the signature.
+            if m.key.startswith(("form-", "proforma-", "schedule-")) and (any(TOPICS[k].search(m.title) for k in _TABLES) and _SIGNED.search(text)
+                                                                          or _QUESTIONS.search(text) and (_BIDDER_SIGNS if m.key[0] != "s" else _SIGNED).search(text)):
+                fillable = True
             if not m.key and not fillable:
                 continue
             title = m.title or next((x.strip() for x in body[1:6] if _title_like(x)), "")
             key = m.key or (re.sub(r"[^a-z0-9]+", "-", m.title.lower()).strip("-")[:40].strip("-") or f"form-p{m.page}")
+            if _NO_FORM.search(title):
+                continue
             a = Annexure(id=key, label=m.label, title=title[:180], doc_id=d.doc_id, filename=d.filename, page_start=m.page,
                          page_end=page_end, text=text, fillable=fillable, is_corrigendum=d.is_corrigendum,
                          start_line=m.raw, stop_line=end[2] if end and end[0] <= last else "")
