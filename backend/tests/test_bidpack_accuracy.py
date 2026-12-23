@@ -467,3 +467,33 @@ def test_a_contents_page_opens_no_list():
 def test_a_table_read_cell_by_cell_is_a_list():
     found = listed("CHECK LIST OF DOCUMENTS SUBMITTED:\nSr No.\nParticulars\nSubmitted\n1 \nCopy of PAN card\n2 \nDetailed tentative BAR Chart\n3\nCopies of work orders with\ncompletion certificate\n")
     assert [x.text for x in found] == ["Copy of PAN card", "Detailed tentative BAR Chart", "Copies of work orders with completion certificate"]
+
+
+IN_PARTS = ("Earnest Money Deposit of Rs.1,98,900/- (Rupees One Lakh Ninety Eight Thousand & Nine Hundred only; includes Rs.19,890/- to be paid online & Rs.1,79,010/- to be paid by DD only "
+            "before the due date & time of the tender).")
+
+
+def in_parts(*rows):
+    i = inputs(instruments=list(rows))
+    i.tender.emd_inr = 198900
+    checks, items = run(i, pack.build_sources(i, [DocPages("d", "nit.pdf", [IN_PARTS])]))
+    return {k: c for k, c in checks.items() if k.startswith("emd")}, items
+
+
+def test_emd_recorded_in_two_parts_is_added_up():
+    checks, items = in_parts(emd(amount_inr=179010, mode="dd"), emd(amount_inr=19890, mode="online", reference_no="UTR99"))
+    assert "emd_amount" not in checks and "emd_mode" not in checks
+    letter = blocks_text(next(x for x in items if x.id == "cover_letter").blocks)
+    assert "1,79,010" in letter and "19,890" in letter and "UTR99" in letter
+
+
+def test_one_part_of_the_emd_asks_for_the_other_part():
+    checks, _ = in_parts(emd(amount_inr=179010, mode="dd"))
+    assert checks["emd_amount"].severity == "warning" and "19,890" in checks["emd_amount"].detail
+
+
+def test_an_emd_that_is_no_stated_part_is_still_short():
+    checks, _ = in_parts(emd(amount_inr=150000, mode="dd"))
+    assert checks["emd_amount"].severity == "blocker"
+    checks, _ = in_parts(emd(amount_inr=100000, mode="dd"), emd(amount_inr=50000, mode="online"))
+    assert checks["emd_amount"].severity == "blocker" and "1,50,000" in checks["emd_amount"].detail

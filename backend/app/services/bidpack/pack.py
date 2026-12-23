@@ -144,6 +144,11 @@ def _supported(corpus: tr.Corpus, name: str) -> tr.Sentence | None:
     return None
 
 
+# "Work orders and completion certificates to show experience": the papers themselves, no statement to write.
+_PROOF_ONLY = re.compile(r"^(?!.*(?:\blists?\b|statement|\bdetails?\b|particulars|pro-?forma|\bforms?\b|\bformat\b|annexure|schedule|सूची|विवरण|प्रपत्र|प्रारूप))"
+                         r".*(?:cop(?:y|ies)\s+of\s+[^.;]{0,40}(?:work\s+orders?|completion|experience)|completion\s+certificates?|experience\s+certificates?|work\s+orders?\s+(?:and|with)|कार्य\s*आदेश|पूर्णता\s*-?\s*प्रमाण)", re.I | re.S)
+
+
 def _named(title: str, topics: list[str]) -> str:
     """"Form-I" says nothing in an index: "Form-I: Statement of similar works"."""
     if not re.fullmatch(r"\W*(?:form|annexure|appendix|pro\s?-?forma|profoma|schedule|exhibit)\s*[-–:]?\s*(?:no\.?\s*)?[\w\s'\"“”‘’()./–-]{0,8}", title, re.I):
@@ -153,6 +158,7 @@ def _named(title: str, topics: list[str]) -> str:
 
 
 def _licence_title(papers: list[dict]) -> None:
+    """The name the tender uses, where ours covers several papers."""
     for p in papers:
         if p["id"] == "doc-licence" and re.search(r"electrical[^.;]{0,30}licen[cs]e", (p["source"] or {}).get("quote") or "", re.I):
             p["title"] = "Electrical contractor licence"
@@ -181,6 +187,8 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
                 ids.append(f["id"])
         for k in topics_in(x.said):
             topic = k.removeprefix("doc-")
+            if k == "similar_works" and k not in asked and _PROOF_ONLY.search(x.said):
+                continue
             holders = [f for f in forms if topic in f["topics"] and f["kind"] != "after_award"]
             # A form with no title is only guessed to be about this; a list that names another number says it is not.
             guessed = topic in prescribed and here and not any(here & lists.labels(f["title"]) or f["titled"] for f in holders)
@@ -200,7 +208,7 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
                 there = {**there, k: True}
             if k in there:
                 ids.append(k)
-        mine = [k for k in ids if claimed.setdefault((x.lead, k), x.title) == x.title]
+        mine = [k for k in ids if k in SPEC or claimed.setdefault((x.lead, k), x.title) == x.title]
         on_form = any(f["source"]["doc_id"] == x.cite["doc_id"] and f["source"]["page"] <= x.cite["page"] <= (f["source"]["page_end"] or 0) for f in forms)
         if x.own_line and not (on_form and not re.search(r"check\s*-?\s*list|documents", x.lead, re.I)) and (not ids or not mine):
             # Not known, or the list already has another line for the only paper it could be.
@@ -247,7 +255,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
 
     asked: dict[str, dict | None] = {}
     for spec in SPECS:
-        if spec.asks and spec.id not in prescribed and (found_ask := asking.find(corpus, spec.asks, spec.strict)):
+        if spec.asks and spec.id not in prescribed and (found_ask := asking.find(corpus, spec.asks, spec.strict, _PROOF_ONLY if spec.id == "similar_works" else None)):
             hit, unsure = found_ask
             asked[spec.id] = {**hit, "unsure": unsure, "stamp_paper": "stamp_paper" in ax.needs(hit["quote"]), "notary": "notary" in ax.needs(hit["quote"])}
     if "cover_letter" not in prescribed:
@@ -359,9 +367,26 @@ def emd_instrument(i: Inputs) -> Any | None:
     return max(rows, key=lambda x: (x.kind == "emd", x.created_at), default=None)
 
 
-def _emd_line(inst: Any, i: Inputs) -> str:
-    if inst is None:
+def emd_rows(i: Inputs) -> list[Any]:
+    """The live EMD, as one instrument or as the parts that make it up. A single one that covers the whole amount stands alone."""
+    inst, need = emd_instrument(i), dec(i.tender.emd_inr)
+    if inst is None or inst.mode == "exempt" or not need or (dec(inst.amount_inr) or 0) >= need:
+        return [inst] if inst else []
+    more = sorted((x for x in i.instruments if x is not inst and x.kind == "emd" and x.status == "active" and x.mode != "exempt"), key=lambda x: x.created_at, reverse=True)
+    whole = next((x for x in more if (dec(x.amount_inr) or 0) >= need), None)
+    return [whole] if whole else [inst, *more]
+
+
+def _emd_line(i: Inputs) -> str:
+    rows = emd_rows(i)
+    if len(rows) < 2:
+        return _emd_words(rows[0], i) if rows else ""
+    if not all(real(x.reference_no) for x in rows):
         return ""
+    return "The Earnest Money Deposit is furnished in parts. " + " ".join(_emd_words(x, i).replace("The Earnest Money Deposit of Rs.", "Rs.") for x in rows)
+
+
+def _emd_words(inst: Any, i: Inputs) -> str:
     if inst.mode == "exempt":
         return ""  # said with the claim itself, see assemble
     if not real(inst.reference_no):
@@ -376,7 +401,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     """(papers of the pack in order, computed price)."""
     covers = sources["covers"]["covers"]
     prof = Profile.from_json(sources.get("profile"))
-    inst = emd_instrument(i)
+    rows = emd_rows(i)
+    inst = rows[0] if rows else None
     values = {**prof.values, **sources.get("tender_values", {}), **{k: v for k, v in tender_values(i.tender, inst).items() if k.startswith("emd_")}}
     low, high = bid_validity_range(i.tender, sources)
     if low and low == high:
@@ -443,7 +469,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     if claim_mse and "mse_claim" not in prescribed:
         want["mse_claim"] = mse.get("quote")
     ctx = FormContext(
-        corrigenda=sources["corrigenda"], covers=0 if sources["covers"].get("assumed") else len(covers), validity=(sources["rules"] or {}).get("validity"), emd_line=_emd_line(inst, i), turnover_years=sources.get("turnover_years", 3),
+        corrigenda=sources["corrigenda"], covers=0 if sources["covers"].get("assumed") else len(covers), validity=(sources["rules"] or {}).get("validity"), emd_line=_emd_line(i), turnover_years=sources.get("turnover_years", 3),
         period_years=str(i.tender.contract_period_years) if i.tender.contract_period_years else None, capacity=(sources["rules"] or {}).get("capacity"),
         asks_net_worth=any(p["id"] == "doc-net_worth" and not (p["source"] or {}).get("unsure") for p in sources["papers"]), asks_solvency=False, requirements=sources.get("requirements") or [],
         mse_quote=(mse.get("quote") or {}).get("quote", "") if mse.get("sure") == "clear" else "", relief_as=mse.get("as") or "mse", startup_no=mse.get("startup_no") or "")
@@ -457,7 +483,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
             continue
         cite = want[spec.id]
         formal = [k for k in ("stamp_paper", "notary") if (cite or {}).get(k)]
-        if spec.id == "authorisation" and re.search(r"power\s+of\s+attorney", (cite or {}).get("quote", ""), re.I):
+        if spec.id == "authorisation" and re.search(r"power[\s-]+of[\s-]+attorney", (cite or {}).get("quote", ""), re.I):
             formal = ["stamp_paper", "notary"]  # a power of attorney is always executed that way
         ctx.stamp_paper = bool(formal)
         note, state = "", READY
@@ -471,7 +497,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         elif spec.id in _DECLARES:
             note = _DECLARES[spec.id]
         blocks = spec.build(Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None, due=i.tender.closing_at, work_years=sources.get("work_years")), ctx)
-        finish(Item(spec.id, "standard", spec.title, place(spec.id, spec.kind), state, note, needs=formal, source=cite, blocks=blocks, ai=spec.ai,
+        title = "Power of attorney to sign the bid" if spec.id == "authorisation" and "stamp_paper" in formal and "notary" in formal else spec.title
+        finish(Item(spec.id, "standard", title, place(spec.id, spec.kind), state, note, needs=formal, source=cite, blocks=blocks, ai=spec.ai,
                     on_letterhead=spec.letterhead and not formal and ("all" if spec.id != "cover_letter" else True)), spec.third)
 
     # Fee and EMD
@@ -483,7 +510,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
             it.state, it.note = NEEDS_YOU, "Record your EMD in the EMD tracker and upload its scan here."
             if mse.get("outcome") == "exempt":
                 it.note += " Your firm may be exempt, but this tender does not say so clearly. Ask the department before you rely on it."
-        elif inst.mode != "online" or not real(inst.reference_no):
+        elif any(x.mode != "online" or not real(x.reference_no) for x in emd_rows(i)):
             it.state, it.note = NEEDS_YOU, "Upload the scan of the EMD instrument."
         finish(it)
     fee = dec(summary.get("tender_fee_inr"))

@@ -20,12 +20,12 @@ _PART_HOLDS = re.compile(r"\b(?:cover|envelope|packet|technical\s+bid|techno[\s-
 # The lead itself speaks of the bidder, the bid or an upload. A bare "Check list:" or "Certificates required:" can belong to a machine.
 _OF_THE_BID = re.compile(r"bidder|tenderer|applicant|upload|scanned|check\s*-?\s*list\s+(?:of|for)\s+(?:\w+\s+){0,2}documents|qualification|submi|निविदा|with\s+(?:the\s+|their\s+|your\s+)?(?:bid|tender|offer|quotation)", re.I)
 _PAPER = re.compile(r"certificat|\bcard\b|\battorney\b|\bcop(?:y|ies)\b|\bproof|evidence|\bletters?\b|undertak|affidavit|declarat|licen[cs]e|registration|\blists?\b|\bdetails?\b|\bstatement|\bforms?\b|drawing|catalog|brochure|leaflet|literature|data\s*-?\s*sheet|\breports?\b|\bplans?\b|\bcharts?\b|programme|\bprogram\b|"
-                    r"\bdocuments?\b|\binformation|\bstructure|\borgani[sz]ation|\bagreement|\bdeed\b|\bpact\b|\bbonds?\b|\breturns?\b|acknowledge?ment|\breceipt|profile|\bCVs?\b|bio-?\s?data|resume|qualifications?\s+and\s+experience|access\s+to|photograph|\bminutes\b|approvals?\b|authori[sz]ation|approach|"
+                    r"\bdocuments?\b|\binformation|\bstructure\s+(?:of|and)\b|\borgani[sz]ation|\bagreement|\bdeed\b|\bpact\b|\bbonds?\b|\breturns?\b|acknowledge?ment|\breceipt|profile|\bCVs?\b|bio-?\s?data|resume|qualifications?\s+and\s+experience|access\s+to|photograph|\bminutes\b|approvals?\b|authori[sz]ation|approach|"
                     r"presentation|\bscans?\b|specifications?\b|acceptance\s+(?:on|of)|\bCPWD\s*-?\s*\d|प्रमाण|पत्र|प्रति|विवरण|सूची|शपथ|लाइसेंस|पंजी", re.I)
 _MODAL = re.compile(r"\b(?:shall|should|must|will|has|have|is|are|may|was|were|can(?:not)?)\b", re.I)
-_NO_PAPER = re.compile(r"^\W*(?:any\s+other\b|other\s+(?:relevant\s+)?(?:documents?|papers?|information)|(?:forms?|annexures?)\s*(?:/|and|&)\s*(?:forms?|annexures?)\W*$|(?:the\s+)?(?:bidders?\s+)?(?:shall\s+)?(?:upload\s+)?all\s+(?:the\s+)?(?:other\s+)?(?:relevant\s+)?(?:documents|papers)\b|deleted|nil\b|(?:in\s+case|if(?!\s+applicable)|where|when|has|have|had|receipt\s+by|name\s+of\s+(?:the\s+)?(?:work|firm|bidder)|(?:estimated|tendered)\s+cost|important)\b|(?:list\s+of\s+)?all\s+(?:the\s+)?(?:supporting\s+)?documents|n\.?a\.?\W*$|not\s+(?:applicable|used)|note\b|"
+_NO_PAPER = re.compile(r"\bhereinafter\b|^\W*[a-z]+ed\s+to\b|^\W*(?:any\s+other\b|other\s+(?:relevant\s+)?(?:documents?|papers?|information)|(?:forms?|annexures?)\s*(?:/|and|&)\s*(?:forms?|annexures?)\W*$|(?:the\s+)?(?:bidders?\s+)?(?:shall\s+)?(?:upload\s+)?all\s+(?:the\s+)?(?:other\s+)?(?:relevant\s+)?(?:documents|papers)\b|deleted|nil\b|(?:in\s+case|if(?!\s+applicable)|where|when|has|have|had|receipt\s+by|name\s+of\s+(?:the\s+)?(?:work|firm|bidder)|(?:estimated|tendered)\s+cost|important)\b|(?:list\s+of\s+)?all\s+(?:the\s+)?(?:supporting\s+)?documents|n\.?a\.?\W*$|not\s+(?:applicable|used)|note\b|"
                        r"(?:two|three)\s+separate\s+(?:bids|covers|envelopes)|one\W+(?:original|copy)|envelope|cover\s*-?\s*\d|packet|part\b|(?:technical|financial|price)\s+(?:bid|proposal)\W*$|application\s+form\s+along)", re.I)
-_MONEY = re.compile(r"^\W*(?:PDF\s+)?(?:insurance\s+surety|surety\s+insurance|demand\s+draft|treasury\s+challan|bank\s+guarantee|receipt\s*/\s*FDR)|\b(?:receipt|proof|details?)\b[^.;]{0,40}\b(?:EMD|earnest\s+money|bid\s+security|fee|cost\s+of\s+(?:bid|tender|rfs))\b|^\W*(?:(?:scan(?:ned)?\s+)?cop(?:y|ies)\s+of\s+|proof\s+of\s+(?:payment\s+of\s+)?|details\s+of\s+|(?:payment|receipt)\s+(?:receipt\s+)?of\s+|original\s+)*(?:the\s+)?(?:e-?\s?challan|EMD\b|E\.M\.D|earnest|bid\s+security|tender\s+(?:document\s+)?(?:fee|cost)|cost\s+of\s+(?:tender|bid)|(?:document|processing|bid)\s+fee|बयाना|धरोहर)", re.I)
+_MONEY = re.compile(r"\b(?:towards|against)\s+(?:the\s+)?(?:EMD|earnest)|^\W*(?:PDF\s+)?(?:insurance\s+surety|surety\s+insurance|demand\s+draft|treasury\s+challan|bank\s+guarantee|receipt\s*/\s*FDR)|\b(?:receipt|proof|details?)\b[^.;]{0,40}\b(?:EMD|earnest\s+money|bid\s+security|fee|cost\s+of\s+(?:bid|tender|rfs))\b|^\W*(?:(?:scan(?:ned)?\s+)?cop(?:y|ies)\s+of\s+|proof\s+of\s+(?:payment\s+of\s+)?|details\s+of\s+|(?:payment|receipt)\s+(?:receipt\s+)?of\s+|original\s+)*(?:the\s+)?(?:e-?\s?challan|EMD\b|E\.M\.D|earnest|bid\s+security|tender\s+(?:document\s+)?(?:fee|cost)|cost\s+of\s+(?:tender|bid)|(?:document|processing|bid)\s+fee|बयाना|धरोहर)", re.I)
 _PRICE = re.compile(r"\bBOQ\b|price\s+bid|financial\s+bid|bill\s+of\s+quantit(?!\w*\s+with)|schedule\s+of\s+(?:rates|prices|quantit)|priced\s+", re.I)
 # Needed by some firms only: the user must say so.
 _DEPENDS = re.compile(r"\bif\s+(?:any|applicable)\b|\bin\s+case\s+of\b|\bLLP\b|\bsociety\b|\btrust\b|\bHUF\b|joint\s+venture|\bJV\b|proprietary\s+concern|partners\b|resolutions?\s+of\s+(?:the\s+)?directors", re.I)
@@ -64,6 +64,9 @@ def stated_cover(text: str) -> str | None:
 
 def for_the_bid(lead: str) -> bool:
     """The opening line asks for papers with the bid: not for bills, drawings for approval, or reasons to reject."""
+    # A paragraph can run into the opening line; only the line itself counts.
+    ends = [m.end() for m in re.finditer(r"[a-z)]{2}[.;]\s+(?=[A-Z])|[\uf000-\uf0ff•]\s*|(?=\bPART\s*[-–]?\s*[A-C1-3]\b)", lead) if len(lead) - m.end() > 25 and _PAPERS.search(lead[m.end():] + " ") or _PART_HOLDS.search(lead[m.end():])]
+    lead = lead[max(ends, default=0):]
     if _NOT_A_LIST.search(lead) or asking.not_now(lead) or not (_PAPERS.search(lead) or _PART_HOLDS.search(lead)):
         return False
     return not asking.under_contract(lead)
@@ -72,12 +75,12 @@ def for_the_bid(lead: str) -> bool:
 def is_fee(text: str) -> bool:
     """The line asks for proof that the tender fee was paid."""
     return bool(re.search(r"(?:tender|bid|rfs|rfp)\s+(?:documents?\s+)?(?:fees?|cost)\b|cost\s+of\s+(?:the\s+)?(?:tender|bid|rfs|rfp)|(?:document|processing)\s+fee|e-?\s?challan", text, re.I)
-                and not re.search(r"exempt|refund", text, re.I))
+                and not re.search(r"exempt|(?<!non-)(?<!non )refund", text, re.I))
 
 
 def _title(said: str) -> str:
     """The tender's words as a heading: without "The bidder shall submit", and without the second column of a table."""
-    text = _ASKS.sub("", re.sub(r"\s+", " ", said)).strip(" .:;,-–*•\uf0b7")
+    text = _ASKS.sub("", re.sub(r"^\W*PDF\s+", "", re.sub(r"\s+", " ", said))).strip(" .:;,-–*•\uf0b7")
     for stop in re.finditer(r"(?<=[a-z)\d]{3})[.;:]\s+(?=[A-Z(])|\s+[\uf000-\uf0ff•]\s|\s+\*\*|(?<=[\w)])\s+(?=(?:Bidders?|Tenderers?)\s+(?:shall|should|must)\b)|(?<=[\w)])\s+(?=Duly\s+[Ss]igned\s+[A-Z])|\s+(?=[Ii]n\s+(?:the\s+)?prescribed\b)", text):
         if stop.start() > 5 and not ("." in stop.group() and ends_in_abbreviation(text[:stop.start() + 1], text[stop.end():])):
             text = text[:stop.start()]
@@ -114,7 +117,9 @@ def _item(x: Listed) -> ListItem | None:
     if not financial and _PRICE.search(title) and not _UNPRICED.search(title):
         return None
     criteria = asking.of_conditions(x.lead)
-    heading = re.search(r":\W*$", x.text) and len(x.text) < 120 and not _PAPER.search(title)
+    if re.search(r"\.{6,}|…{3,}|_{5,}", x.text) or "hereinafter" in x.text:
+        return None  # a line to fill in, or the tender speaking of itself
+    heading = re.search(r":\W*$", x.text) and len(x.text) < 120 and not _PAPER.search(title) and not _UNPRICED.search(title)
     if heading or re.search(r"\[\d+\]", title):
         return None  # "HUF:", "Sole proprietorship firm:", a line of the contents
     head = re.split(r"\b(?:that|which|who|as)\b", title)[0]

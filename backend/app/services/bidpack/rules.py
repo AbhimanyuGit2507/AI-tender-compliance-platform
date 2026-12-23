@@ -290,6 +290,8 @@ def emd_rules(c: Corpus) -> dict[str, Any]:
         out["payee_unclear" if cut(first) else "beneficiary"] = {"name": first[0], **first[1].cite()}
     if ways := emd_payment.read(c.items):
         out["ways"] = ways
+    if split := emd_payment.parts(c.items):
+        out["parts"] = split
     if sums := emd_payment.amounts(c.items):
         out["amounts"] = sums
     return out
