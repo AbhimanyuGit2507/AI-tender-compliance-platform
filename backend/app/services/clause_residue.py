@@ -45,20 +45,27 @@ category categories following any applying apply able order inter alia clearly f
 immediate immediately present participate participation participating eligible entitled undertaken indian
 herein hereof hereto thereto thereunder hereinabove hereinbelow wherein whereby thereafter hereafter interalia viz latest recent table note notes kindly aforementioned foregoing pertaining concerning
 strictly necessarily invariably properly adequately adequate sufficient sufficiently capable sound reputed experienced established establish demonstrate demonstrated prove proved proven confirm confirming
-ensure credentials credential capability undersigned signatory data applicable manner techno commercial annexed appended placed regards counted reckoned arrive arriving arrived against purpose purposes case cases accordingly
+ensure credentials credential capability undersigned signatory entity entities he him himself they them themselves we us our me you your website url portal web gov procuring procurement officer officers engineer seal signature information list section sections page part parts paragraph
+stipulated defined refer reference indicating specifying mentioning demonstrating calculate calculating ascertain ascertained determine determined determining derive derived derivation methodology basis deadline stage magnitude
+address behalf name names vide according accordance adjudged judged judge judging assessed assessing opinion word words thousand hundred supplementary illustrative undersigned forthwith
+data applicable manner techno commercial annexed appended placed regards counted reckoned arrive arriving arrived against purpose purposes case cases accordingly
 निविदादाता निविदादाताओं निविदाकर्ता निविदादाताओ बोलीदाताओं आवेदक इच्छुक छायाप्रति छायाप्रतियां स्वप्रमाणित सत्यापित अपलोड प्रस्तुत संलग्न चार्टर्ड अकाउंटेंट अकाउण्टेंट एकाउंटेंट लेखाकार सीए प्रमाणित लेखा परीक्षित
-बैलेंस शीट सफलतापूर्वक संतोषजनक संतोषप्रद स्वयं अपने उसके उसकी उनके जाना जाएगा जायेगा जावेगा अपेक्षित पात्रता शर्त शर्तें शर्तों हेतु लिए साथ गये हों हुए हुये हुआ हुई किए गए चुका चुके करता करते करनी करने ने किया पूर्णता पूरा पूरी पूरे कर लिया कार्यादेश रखता रखते धारक दस्तावेज अभिलेख
+बैलेंस शीट सफलतापूर्वक संतोषजनक संतोषप्रद स्वयं अपने उसके उसकी उनके जाना जाएगा जायेगा जावेगा अपेक्षित पात्रता शर्त शर्तें शर्तों हेतु लिए साथ गये हों हुए हुये हुआ हुई किए गए चुका चुके करता करते करनी करने ने किया पूर्णता पूरा पूरी पूरे कर लिया कार्यादेश नंबर नम्बर क्रमांक रखना रखती वाले वाली वाला आवेदन करें ऐसे ऐसी रखता रखते धारक दस्तावेज अभिलेख
 mentioned respectively hereunder hereinafter called referred therefore thereof respective
 """)
 
 # Condition words are understood only inside these phrases.
 _COMMON_PHRASES = tuple(re.compile(p, re.I) for p in (
-    r"\b(?:shall|should|must|will)?\s*not\s+(?:be\s+)?(?:less(?:er)?|lower|below)\b(?:\s+than)?|\bno(?:t)?\s+less\s+than\b|(?:से\s+)?कम\s+(?:न|नहीं)\s+(?:हो\w*)|कम\s+से\s+कम",
+    r"\b(?:shall|should|must|will)?\s*not\s+(?:be\s+)?(?:less(?:er)?|lower|below)\b(?:\s+than)?|\bno(?:t)?\s+less\s+than\b|(?:से\s+)?कम\s+(?:न|नहीं)\s+(?:हो[ऀ-ॿ]*)|कम\s+से\s+कम",
     r"\bequal\s+to\s+or\s+(?:more|greater|higher)\s+than\b|\b(?:more|greater|higher)\s+than\s+or\s+equal\s+to\b|\bequal\s+to\b",
     r"\b(?:clause|section|para(?:graph)?|annexure|annex|appendix|form|schedule|item|table|chapter|volume|page|sl|sr|s)\b\s*[-–:.]*\s*(?:no\.?\s*)?"
     r"[-–'\"“]?(?:\d[\d.]*(?:\s*\([a-z0-9]{1,4}\))*(?:[-/]?(?-i:[A-Z]))?|(?-i:[IVX]+(?:-[A-Z])?|[A-Z](?:-?\d+)?))(?![\w])['\"”]?",
     r"\bas\s+(?:given|mentioned|specified|stated|detailed|described|indicated|required|prescribed)\s+(?:above|below|under|herein)?\b",
     r"\b(?:at\s*least\s+)?(?:any\s+one|either(?:\s+one)?|one)\s+of\s+(?:the\s+)?(?:following|above|below)\b", r"\bin\s+(?:his|its|their)\s+own\s+name\b", r"\bi\s*\.?\s*e\b\.?|\be\s*\.\s*g\b\.?",
+    # "in any industry", "for any client": this widens what counts.
+    r"\b(?:in|for|with|from|to|by|of)\s+any\s+(?:(?:kind|type|class)s?\s+of\s+)?(?!one\b|two\b|three\b|of\b|year|financial|single\b)[a-z]+(?=\s*(?:[,.;)]|$|\b(?:within|during|in\s+the\s+last|completed|having|costing)\b|\x01))",
+    r"\b(?:from|by)\s+(?:the\s+)?(?:respective|concerned)\s+(?:clients?|employers?|owners?|departments?)\b",
+    r"\b(?:as\s+)?(?:at|on)\s+(?:the\s+)?(?:current|present|today's)\s+date\b",
     r"\(\s*(?:[a-z]+[\s-]*){1,3}?per\s*cent\s*\)", r"\(\s*or\s*\)",
     r"\bor\s+(?:more|above|higher)\b", r"\b(?:indian\s+)?rupees\b[^()0-9.;]{0,120}\bonly\b",
     r"\bgiven\s+(?:above|below)\b|\bas\s+(?:under|below|follows)\b|\bfollowing\b",
@@ -68,7 +75,7 @@ _COMMON_PHRASES = tuple(re.compile(p, re.I) for p in (
 _MARKER_RE = re.compile(rf"\((?:[ivx]{{1,4}}|[a-hA-H]|\d{{1,2}})\)|(?:(?<=^)|(?<=[;:.,]\s)|(?<=\sor\s)|(?<=/\s)|(?<={BLANK}\s))(?:[ivx]{{1,4}}|[a-hA-H]|\d{{1,2}})[.)](?=\s)")
 # "4.2.1 The Bidder shall ...": the clause's own number.
 # "(or) ii. Two similar works", "OR C.One similar work": the label of an option in a list.
-_OPTION_MARK_RE = re.compile(r"(?<![\w.])\(?(?:[ivx]{1,4}|[a-h]|\d)\s*[.)]\s*(?=(?:at\s*least\s+)?(?:one|two|three|four|single|any|similar|completed|work)\b)", re.I)
+_OPTION_MARK_RE = re.compile(r"(?<![\w.])\(?(?:[ivx]{1,4}|[a-h]|\d)\s*[.)]\s*(?=(?:at\s*least\s+)?(?:0?[1-4]\b(?!\s*(?:%|years?|months?))|one|two|three|four|single|any|similar|completed|work)\b)", re.I)
 _CLAUSE_NO_RE = re.compile(r"(?:(?<=^)|(?<=;\s)|(?<=\.\s))\d{1,2}(?:\.\d{1,2}){1,4}\.?(?=\s+(?!(?:Crores?|Cr|Lakhs?|Lacs?|MW|MLD|KLD|KM|Km|MT|Mtrs?|M|KV|kV|KVA|MVA|Nos?|Ha|Sqm|Cum)\b)[A-Z])")
 _WORD_FIGURE_RE = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s*\(\s*\d{1,2}\s*\)|\b\d{1,2}\s*\(\s*(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s*\)", re.I)
 _MONEY_TAIL_RE = re.compile(r"\s*(?:\(s\)\s*)?(?:/-|/=)?\s*(?:\)\s*)?(?:only\b)?\s*(?:\(\s*(?:rupees|rs)?[^()0-9]{0,90}\bonly\s*\)?)?\s*(?:(?:or|and)\s+(?:more|above|higher)\b)?|\s*मात्र", re.I)
@@ -76,7 +83,7 @@ _MONEY_HEAD_RE = re.compile(r"(?:\b(?:more|greater|higher)\s+than|\bexceed(?:s|i
 _PCT = r"\d{1,3}(?:\.\d+)?\s*(?:%|per\s*cent\b|percent\b|प्रतिशत)"
 _BASE = (r"(?:(?:amount|value|cost)\s+of\s+(?:the\s+)?)?\b(?:ecv|ecpt|pac)\b|(?:total\s+)?(?:estimated|advertised|tendered|approximate|probable|nit|bid|tender|contract|project)?\s*(?:cost|value|amount|price)\s*(?:of\s+(?:the\s+)?(?:work|works|"
          r"tender|contract|project|bid|nit|package)s?|put\s+to\s+(?:tender|bid))*|अनुमानित\s+(?:लागत|राशि)")
-PCT_OF_BASE_RE = re.compile(rf"{_PCT}\s*(?:\([\w\s%-]{{0,30}}\)\s*)?(?:of\s+|का\s+|की\s+|के\s+)?(?:the\s+|a\s+)?(?:{_BASE})", re.I)
+PCT_OF_BASE_RE = re.compile(rf"(?:अनुमानित|प्राक्कलित|निविदा)\s+(?:लागत|राशि|मूल्य)\s+(?:का|की|के)\s+{_PCT}|{_PCT}\s*(?:\([\w\s%-]{{0,30}}\)\s*)?(?:of\s+|का\s+|की\s+|के\s+)?(?:the\s+|a\s+)?(?:{_BASE})", re.I)
 
 _CERTIFIED = _words("""audited balance sheet sheets profit loss account accounts statement statements chartered accountant accountants ca udin certified duly certificate
 certificates statutory auditor auditors signed issued seal books finance annual report""")
@@ -131,7 +138,7 @@ _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for 
                  PCT_OF_BASE_RE.pattern),
     "working_capital": (_AUDIT_DAY, _LAST_AUDIT, r"\b(?:nationali[sz]ed|scheduled|commercial)\s+banks?", PCT_OF_BASE_RE.pattern),
     "profit": (r"\b(?:ending|ended)\s+(?:on\s+|with\s+)?(?:the\s+)?(?:financial\s+year|fy)\b(?!\s*\d)", _AUDIT_DAY, _LAST_AUDIT, r"\(?\s*\bprofit\s+after\s+tax\s+(?:should|shall|must)\s+be\s+positive\s*\)?", r"\bavailable\b", r"\(?\s*standalone\s+(?:financial\s+)?(?:statements?|accounts?|balance\s+sheets?)\s*\)?", r"\bnot\s+(?:have\s+)?(?:incurred|incur|suffered|suffer|sustained|reported)\s+(?:any\s+)?(?:loss\w*)?", r"\bconsecutive\b", r"\bin\s+(?:not\s+)?more\s+than\s+(?:one|two|three|\d)\s*(?:\(\s*\w+\s*\)\s*)?years?"),
-    "bid_capacity": (r"\bat\s+(?:the\s+)?current\s+price\s+level", r"\bmore\s+than\s+(?=(?:the\s+)?(?:total\s+)?(?:bid|estimated|tender|amount|value))", r"\bin\s+any\s+one\s+(?:financial\s+)?year\b",
+    "bid_capacity": (r"\bat\s+(?:the\s+)?current\s+price\s+level", r"\bmore\s+than\s+(?=(?:the\s+)?(?:total\s+)?(?:bid|estimated|tender|amount|value))", r"\bin\s+any\s+one\s+(?:of\s+(?=(?:the\s+)?(?:last|preceding|previous)\b|\x01)|(?=\x01)|(?:financial\s+)?year\b)",
                      r"\bduring\s+(?:the\s+)?(?:next\s+)?n\s+years?|\bduring\s+(?:the\s+)?(?:completion\s+)?period\s+of\s+completion\b|\bfor\s+(?:which\s+)?(?:the\s+)?(?:bids?|tenders?)\s+(?:is|are|has\s+been)?\s*invited",
                      r"\bas\s+well\s+as\b", r"\bonly\s+if\b", r"\bnext\b(?=[^.;]{0,20}\byears?)"),
     "similar_work": (r"\bof\s+aggregate\s+(?=value|cost|amount)", r"\bof\s+magnitude\b", r"\b(?:one|a)\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)", r"\bnon\s*-?\s*(?:cpwd\s+)?(?:registered|enlisted)\s+(?:contractors?|bidders?|firms?)\b", r"\b(?:any\s+(?:one\s+)?|either\s+(?:one\s+)?|one\s+)of\s+the\s+(?:following|above|below)(?:\s+(?:criteria|conditions|options))?|\beither\b", r"\bcompleted\s+or\s+substantially\s+completed\b",
@@ -141,7 +148,7 @@ _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for 
                      r"\b(?:the\s+)?(?:(?:work|completion|experience|performance)\s+)*certificates?\s+(?:to\s+be\s+|shall\s+be\s+|should\s+be\s+|must\s+be\s+|duly\s+)*(?:signed|issued|certified|countersigned)\s+by\s+"
                      r"(?:an?\s+|the\s+)?(?:officer|authority)?\s*(?:not\s+below|of|in)?\s*(?:the\s+)?(?:rank\s+of\s+)?(?:an?\s+|the\s+)?(?:executive\s+engineer|competent\s+authority|engineer\s*-?\s*in\s*-?\s*charge|client|employer)"
                      r"(?:\s+or\s+(?:equivalent|above|its\s+equivalent))?", r"\b(?:signed|issued)\s+by\s+(?:an?\s+)?officer\s+not\s+below\s+(?:the\s+)?(?:rank\s+of\s+)?executive\s+engineer"),
-    "certificate": (r"\balong\s*-?\s*with\s+(?:the\s+)?(?:technical\s+|online\s+)?(?:bid|tender|offer)s?\b", _BID_DAY, r"\bissued\s+by\s+(?:the\s+|any\s+)?(?:(?:central|state)\s*(?:government|govt)?\s*(?:/|or|and)\s*(?:the\s+)?){1,2}(?:(?:central|state|electricity|electrical|government|govt)\.?\s*)*(?:authority|authorities|government|govt|board|department)\b",
+    "certificate": (r"\bof\s+both\b|,?\s*\bif\s+(?:so\s+)?(?:registered|enrolled|available)(?:\s+(?:as|under|with)\s+(?:an?\s+)?(?:mses?|msmes?|start\s*-?\s*ups?|micro\s+(?:and|or|/)\s+small\s+enterprises?))?\b", r"\((?:quality|occupational|environmental?|information|food|energy)\s+(?:health\s+(?:and|&)\s+safety|management|security|safety)[^()]{0,40}\)", r"\balong\s*-?\s*with\s+(?:the\s+)?(?:technical\s+|online\s+)?(?:bid|tender|offer)s?\b", _BID_DAY, r"\bissued\s+by\s+(?:the\s+|any\s+)?(?:(?:central|state)\s*(?:government|govt)?\s*(?:/|or|and)\s*(?:the\s+)?){1,2}(?:(?:central|state|electricity|electrical|government|govt)\.?\s*)*(?:authority|authorities|government|govt|board|department)\b",
                     r"\bin\s+the\s+name\s+of\s+(?:the\s+)?(?:bidder|tenderer|contractor|firm|agency|company|applicant)\b", r"\bissued\s+by\s+(?:the\s+)?(?:income\s*-?\s*tax\s+(?:department|authorit\w+)|(?:competent|concerned|appropriate|respective)\s+(?:\w+\s+)?(?:authorit\w+|department)|(?:an?\s+)?(?:accredited|recogni[sz]ed)\s+(?:body|agency|certification\s+body))",
                     r"\bfrom\s+(?:an?\s+)?(?:accredited|recogni[sz]ed)\s+(?:body|agency|certification\s+body)", r"\bemployees?['’]?s?\s+provident\s+fund(?:\s+organi[sz]ation)?", r"\bemployees?['’]?s?\s+state\s+insurance(?:\s+corporation)?", r"\bto\s+participate\b", r"\(\s*regulation\s+(?:and|&)\s+abolition\s*\)", r"\bunder\s+(?:the\s+)?(?:centrali[sz]ed|single\s+window|unified|online|electronic|e)\s*-?\s*registration(?:\s+(?:system|scheme|process))?\b", r"\b(?:or|and)\s+(?:above|higher)(?:\s+(?:class|category|grade))?\b", r"\bif\s+(?:applicable|any)\b|\bwherever\s+applicable\b", r"\bact,?\s*(?:19|20)\d\d\b",
                     r"\bor\s+(?:its\s+)?equivalent\b", r"\b(?:any\s+)?(?:(?:central|state)\s*(?:/|or|and)?\s*){0,2}(?:government|govt)\s+(?:departments?|organi[sz]ations?|bod(?:y|ies))",
@@ -149,7 +156,7 @@ _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for 
     "emd": (r"\bin\s+favou?r\s+of\s+[^.;]{0,120}", r"\bpayable\s+at\s+[^.;,]{0,60}", r"\b(?:valid(?:ity)?|beyond)\b[^.;]{0,40}?\d{2,3}\s*(?:\(\s*[\w ]+\s*\)\s*)?days(?:\s+(?:beyond|from|after)\s+[^.;]{0,70})?",
             r"[^.;]*\b(?:refund|return|forfeit|releas)\w*\b[^.;]*", r"\bno\s+interest\b|\b(?:mode|portal|gateway|online|transfer)\s+only\b", r"\bin\s+(?:the\s+)?(?:form|shape)\s+of\b|\bany\s+(?=(?:nationali|schedul|commerc|bank|of\s+the\s+follow))|\bin\s+lieu\s+of\b", PCT_OF_BASE_RE.pattern,
             _PCT + r"\s*gst"),
-    "jv_terms": (r"संयुक्त\s+(?:उपक्रम|उद्यम)|(?:मान्य|अनुमत|स्वीकार्य|अनुमति)\s+(?:नहीं|नही)(?:\s+(?:है|होगा|होगी|हैं))?", r"\bspecial\s+purpose\s+vehicles?\b|\bspvs?\b", r"\bnot\b(?=\s+(?:be\s+)?(?:allowed|permitted|accepted|eligible))", r"\bup\s*to\s+(?:a\s+)?(?:maximum\s+(?:of\s+)?)?(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)", r"\bincluding\s+(?=(?:joint|jv|consort))", r"\bmaximum\s+(?:of\s+)?(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)", r"\b(?:not\s+(?:be\s+)?(?:more\s+than|exceed(?:ing)?)|up\s*to)\s+(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)"),
+    "jv_terms": (r"\b(?:sub\s*-?\s*(?:letting|contracting|contacting|contracts?)|and\s*/?\s*or)\b(?=[^.;]*\bnot\b)", r"संयुक्त\s+(?:उपक्रम|उद्यम)|(?:मान्य|अनुमत|स्वीकार्य|अनुमति)\s+(?:नहीं|नही)(?:\s+(?:है|होगा|होगी|हैं))?", r"\bspecial\s+purpose\s+vehicles?\b|\bspvs?\b", r"\bnot\b(?=\s+(?:be\s+)?(?:allowed|permitted|accepted|eligible))", r"\bup\s*to\s+(?:a\s+)?(?:maximum\s+(?:of\s+)?)?(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)", r"\bincluding\s+(?=(?:joint|jv|consort))", r"\bmaximum\s+(?:of\s+)?(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)", r"\b(?:not\s+(?:be\s+)?(?:more\s+than|exceed(?:ing)?)|up\s*to)\s+(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)"),
     "mse_relief": (r"\breservation\b|\bwhose\s+credentials\s+are\s+validated\s+online\s+through\b", r"\bstart\s*-?\s*ups?\b", r"\bsubject\s+to\s+(?:meeting|their\s+meeting|fulfil\w*)\s+[^.;]{0,30}?quality\s+(?:and|&)\s+technical\s+specifications?",),
 }.items()}
 _PHRASES["registration"], _PHRASES["tender_fee"] = _PHRASES["certificate"], _PHRASES["emd"]

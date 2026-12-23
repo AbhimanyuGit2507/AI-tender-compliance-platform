@@ -163,13 +163,15 @@ def money_threshold(text: str, *, extracted: int | None, estimated_inr: float | 
 _WINDOW_RE = re.compile(
     rf"(?:last|previous|preceding|past|immediate(?:ly)?|पिछले|विगत|गत)\s+(?:[a-zऀ-ॿ]+\s+){{0,2}}?"
     rf"(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:[a-zऀ-ॿ]+\s+){{0,3}}?(?:years?|yrs?|वर्ष|वर्षों|साल)", re.I)
+# "during 5 (five) years prior to the date of issue of the notice"
+YEARS_PRIOR_RE = re.compile(rf"\b(?:during|within|in)\s+(?:the\s+)?(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:years?|yrs?)\s+(?:immediately\s+)?(?:prior\s+to|preceding|before)\b", re.I)
 _FY_RE = re.compile(r"(?<!\d)(20\d\d)\s*[-–/]\s*(20\d\d|\d\d)(?!\d)")
 _YEAR_END_RE = re.compile(r"(?:31(?:st)?\s*(?:of\s+)?march,?\s*|31[./-]0?3[./-])(20\d\d)", re.I)
 
 
 def window_years(text: str) -> int | None:
     """"last 7 years" / "previous three financial years" -> 7 / 3; None when the text names no period."""
-    m = _WINDOW_RE.search(text or "")
+    m = _WINDOW_RE.search(text or "") or YEARS_PRIOR_RE.search(text or "")
     if not m:
         return None
     g = m.group(1).lower()

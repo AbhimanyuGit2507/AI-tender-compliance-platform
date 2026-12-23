@@ -22,6 +22,7 @@ from app.services import credentials as creds
 from app.services import relief_fields, work_nature, work_size
 from app.services.clause_text import (
     WORD_NUM,
+    YEARS_PRIOR_RE,
     Threshold,
     find_dates,
     first_date,
@@ -170,7 +171,7 @@ _RESERVED_RE = re.compile(rf"\b(?:tender|bid|procurement|participation|work|cont
                           rf"\bonly\s+(?:the\s+)?(?:registered\s+|eligible\s+)?{_MSE_WORDS}\b[^.;]{{0,60}}?\b(?:participate|eligible|bid|quote|apply|allowed|permitted)", re.I)
 _SIMILAR_RE = re.compile(r"\bsimilar\b|\bcompleted\s+works?\b|समान\s+कार्य", re.I)
 _HINDI_KINDS = (("turnover", "टर्नओवर|वार्षिक कारोबार"), ("net_worth", "नेट वर्थ|शुद्ध संपत्ति"), ("solvency", "सॉल्वेंसी|हैसियत प्रमाण"),
-                ("similar_work", "समान कार्य|कार्य अनुभव"), ("emd", "धरोहर राशि|बयाना"), ("registration", "पंजीयन|पंजीकृत|पंजीकरण"))
+                ("similar_work", "समान कार्य|कार्य अनुभव"), ("emd", "धरोहर राशि|बयाना"), ("registration", "पंजीयन|पंजीकृत|पंजीकरण"), ("profit", "हानि|घाटा"))
 _FROM_ROUTE = {"personnel": "manpower"}
 
 
@@ -519,6 +520,13 @@ def _profit(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation:
                        shortfall={"text": f"Profit or loss for {', '.join(fy_label(y) for y in missing)} not added"},
                        rationale=f"The tender looks at {', '.join(fy_label(y) for y in span.years)}. Some years are not marked as profit or loss.")
     losses = [y for y in span.years if not p[y]]
+    if hi := re.search(r"(एक|दो|तीन)\s+(?:वर्ष(?:ों)?|साल)\s+से\s+अधिक\s+(?:की\s+)?(?:हानि|घाटा)\s+(?:नहीं|न(?=\s))", clause):
+        n = {"एक": 1, "दो": 2, "तीन": 3}[hi.group(1)]
+        row.read.append(hi.group(0))
+        return replace(row, status="COMPLIANT" if len(losses) <= n else "NON_COMPLIANT", confirmable=False, how_to_fix=None,
+                       evidence=_ev("finance", f"Loss in {len(losses)} of {len(span.years)} years") if len(losses) <= n else [],
+                       rationale=f"The tender allows a loss in up to {n} years. You had {len(losses)}.",
+                       disqualifier=None if len(losses) <= n else f"Profit record: loss in {len(losses)} years, {n} allowed")
     allowed = re.search(r"\bloss\w*\s*(?:\([^()]{0,80}\)\s*)?(?:in|for|during)\s+(?:not\s+)?more\s+than\s+(\w+)", clause, re.I)
     if not losses:
         return replace(row, status="COMPLIANT", confirmable=False, rationale="You made a profit in every year the tender looks at.",
@@ -841,6 +849,18 @@ def _barred(text: str, name: str) -> bool:
     return False
 
 
+def _maybe_barred(text: str, name: str) -> str | None:
+    """The clause leaves out several kinds ("temporary / semi permanent works") and the name shows one of them."""
+    mine = _spelled(name)
+    for s in sentences(text):
+        if m := _BARRED_RE.match(s):
+            for kind in re.split(r"/|,|&|\band\b|\bor\b", m.group("x"), flags=re.I):
+                named = [x for x in re.findall(r"[a-z]{2,}", kind.lower()) if x not in _BARRED_PLAIN]
+                if named and all(x in mine or residue.singular(x) in mine for x in named):
+                    return squash(kind)
+    return None
+
+
 def _count_work(w: CompanyWork, text: str, spec: Any, windows: list[tuple[date, date]], need: work_nature.Nature,
                 ctx: Context, sub_rule: str, definitions: list[str], sizes: work_size.Needed, jv_rule: str) -> _Counted | None:
     """None when the work can never count: still running, outside a stated period, too small, or of a kind the clause shuts out."""
@@ -855,6 +875,8 @@ def _count_work(w: CompanyWork, text: str, spec: Any, windows: list[tuple[date, 
             return None
         if big is None:
             why.append(reason)
+    if not w.hypothetical and (word := _maybe_barred(text, w.name)):
+        why.append(f"the clause does not count “{word}” works and the name of this work mentions it")
     if w.status == "substantial" and not _SUBSTANTIAL_RE.search(text):
         why.append("it is substantially complete, not complete")
     value = full = float(w.value_inr)
@@ -1011,6 +1033,7 @@ def _answered(row: Evaluation, solo: str, own: str, texts: list[str], spec: Any,
     for m in _PERIOD_RE.finditer(solo):
         if window_years(m.group(0)) == spec.window_years:
             row.read.append(m.group(0))
+    row.read += [re.sub(r"\s+\S+$", "", m.group(0)) for m in YEARS_PRIOR_RE.finditer(solo) if window_years(m.group(0)) == spec.window_years]
     for s in sentences(own):
         if rules._ESC_RE.search(s) and spec.escalation_stated:
             row.read.append(s)
@@ -1026,6 +1049,7 @@ def _answered(row: Evaluation, solo: str, own: str, texts: list[str], spec: Any,
     if works and not sizes.unclear:
         row.read += [_size_words(solo, s) for s in sizes.sizes]
     if all(_is_govt(w.client) for w in works):
+        row.read.append(re.compile(r"(?:शासकीय|सरकारी)(?:\s*/\s*अर्[धद्]*\s*-?\s*(?:शासकीय|सरकारी))?\s+विभाग(?:ों)?(?:\s+में)?"))
         row.read += [_GOVT_WORDS_RE, re.compile(_NAMED_GOVT_RE.pattern + r"(?:(?:central|state|semi|local|public|sector|govt|government|psus?|undertakings?|departments?|bod(?:y|ies)|organi[sz]ations?)\b[\s,./&()-]*(?:or\s+)?)+", re.I)]
         row.read.append(re.compile(r"\b(?:or|/|and/or)\s*(?:any\s+|for\s+|in\s+)?(?:reputed\s+)?private\s+(?:limited\s+|ltd\s+)?(?:organi[sz]ations?|compan(?:y|ies)|sector|firms?|bod(?:y|ies)|clients?|parties)\b", re.I))
         blank_govt = lambda d: _GOVT_WORDS_RE.sub(" ", d)  # noqa: E731
@@ -1129,6 +1153,8 @@ def _added_up(row: Evaluation, counted: list[_Counted], bar: int, spec: Any, sol
 def _similar_work(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation:
     own = " ; ".join(s for s in sentences(text) if not re.search(r"turn\s*-?\s*over|net\s*-?\s*worth|solvency", s, re.I)) or text
     solo = " ; ".join(s for s in sentences(own) if not _JV_SENT_RE.search(s)) or own
+    # "credentials of a similar nature of completed work of the minimum value of 40%": one work
+    solo = re.sub(r"\b(?:a|any)\s+(?=(?:similar\s+nature\s+of\s+(?:completed\s+)?|similar\s+(?:completed\s+)?)works?\s+of\b)", "one ", solo, flags=re.I)
     pseudo = SimpleNamespace(title="", exact_snippet=solo, numeric_value=getattr(req, "numeric_value", None) if primary else None,
                              unit=getattr(req, "unit", None))
     spec = rules.similar_work_spec_from_requirement(pseudo, estimated_inr=ctx.tender.estimated_inr, authority=ctx.tender.authority)
