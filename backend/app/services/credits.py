@@ -833,9 +833,13 @@ ITR_TRIAL_OP = "itr_trial_import"
 
 
 def paid_tenant_ids():
-    """Tenants with at least one completed credit purchase. Signup bonus and admin grants do not count."""
+    """Tenants with a completed credit purchase that was not refunded in full. Signup bonus and admin grants do not count."""
+    returned = select(func.coalesce(func.sum(PaymentReversal.amount_paise), 0)).where(
+        PaymentReversal.payment_id == PaymentOrder.payment_id, PaymentReversal.status == "applied").scalar_subquery()
+    refunded = select(PaymentOrder.id).where(
+        CreditLedgerEntry.idempotency_key == "rzp-" + PaymentOrder.payment_id, returned >= PaymentOrder.amount_paise).exists()
     return select(CreditLedgerEntry.tenant_id).where(
-        CreditLedgerEntry.operation_type.in_(TOPUP_OPS), CreditLedgerEntry.credits_delta > 0)
+        CreditLedgerEntry.operation_type.in_(TOPUP_OPS), CreditLedgerEntry.credits_delta > 0, ~refunded)
 
 
 def customer_tenant_ids():

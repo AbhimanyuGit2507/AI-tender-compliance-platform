@@ -218,3 +218,21 @@ async def test_two_broken_files_failing_together_are_refunded(monkeypatch):
     docs = [await reading.add_doc(t, tid, b"%PDF-1.4 broken", f"{n}.pdf") for n in "ab"]
     await asyncio.gather(*[ingestion.fail_document(d["tenant_id"], d["tender_id"], d["doc_id"], "broken", "parse_failed") for d in docs])
     assert (await reading.load(tid)).status == "error" and await reading.balance(t) == paid + cs.PRODUCT_COSTS["read"]
+
+
+async def test_a_payment_refunded_in_full_no_longer_counts_as_a_purchase():
+    t, u, _ = await company()
+
+    async def bought():
+        async with db_session() as db:
+            return await cs.has_purchased(db, t)
+    async with client() as c:
+        _, pay = await buy(c, t, u)
+        half = {"payment_id": pay, "amount": 24950}
+        assert await bought()
+        await webhook(c, "refund.processed", refund={"id": ref("rfnd"), **half})
+        assert await bought()
+        await webhook(c, "refund.processed", refund={"id": ref("rfnd"), **half})
+        assert not await bought()
+        await buy(c, t, u)
+        assert await bought()
