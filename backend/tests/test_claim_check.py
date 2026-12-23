@@ -112,7 +112,8 @@ def test_units_rates_and_sums(source, sentence, level):
     ("You cannot withdraw", "Withdrawal is not permitted", None), ("The EMD is Rs. 2 lakh", "Earnest Money Deposit: Rs. 2,00,000/-", None),
 ])
 def test_the_readers_proof_is_held_to_the_same_figures_and_the_same_yes_or_no(sentence, proof, why):
-    assert objection(sentence, proof) == why
+    page = f"{proof}. The turnover must be Rs. 5 crore."  # the figure is in the source, but not in the words offered as proof
+    assert objection(sentence, proof, [page]) == why
 
 
 def test_only_the_cited_source_counts():
