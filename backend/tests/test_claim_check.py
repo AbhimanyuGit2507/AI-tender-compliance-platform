@@ -116,6 +116,32 @@ def test_the_readers_proof_is_held_to_the_same_figures_and_the_same_yes_or_no(se
     assert objection(sentence, proof, [page]) == why
 
 
+@pytest.mark.parametrize("source,sentence", [
+    ("1.3 Earnest Money Deposit: Rs. 22,45,600/-", "The EMD is ₹22,45,600"),
+    ("1.5 Last date and time of submission of bid: 14.10.2026 up to 15:00 hrs", "You must submit the bid by 3:00 PM on 14 October 2026"),
+    ("Payment: 80% of the contract value shall be released on delivery and the remaining 20% after successful installation", "80% of the contract value is paid on delivery and the remaining 20% after successful installation"),
+    ("Payment: 80% on delivery and 20% after installation", "20% is paid after installation and 80% on delivery"),
+    ("The contractor shall submit an irrevocable Performance Guarantee of 5% (Five percent) of the tendered amount within 15 days from the date of issue of letter of acceptance",
+     "Within 15 days of the letter of acceptance you must give a performance guarantee of 5% of the tendered amount"),
+    ("Water shall be arranged by the contractor at his own cost", "You arrange water at your own cost"), ("Labour cess at 1% shall be deducted from each bill", "From each bill, a labour cess of 1% is cut"),
+    ("16.(1) The Security Deposit shall be 5% of the contract value", "5% of the contract value is the security deposit"),
+    ("1.15 Validity of Tender: 120 days from the last date of submission of tenders", "The tender must stay valid for 120 days from the last date of submission"),
+])
+def test_one_sentence_of_the_tender_restated_is_certain_whatever_the_order(source, sentence):
+    assert review(sentence, [(source, None)]).level == "close" and answer(f"{sentence} [1].", source).confidence == "HIGH"
+
+
+@pytest.mark.parametrize("source,sentence", [
+    ("Payment: 80% on delivery and 20% after installation", "80% is paid after installation and 20% on delivery"), ("Payment: 80% on delivery and 20% after installation", "80% is paid on delivery"),
+    ("The PG is due within 15 days from the date of issue of letter of acceptance", "The PG is due within 15 days from the date of opening"), ("The EMD shall be released in 30 days", "The EMD shall be paid in 30 days"),
+    ("Technical bid opening: 15.10.2026 at 15:30 hrs", "You must submit the technical bid by 3:30 PM on 15 October 2026"), ("Water shall be arranged by the department", "You arrange water"),
+    ("Tenderers who are not registered are eligible", "Registered tenderers are not eligible"), ("Tenderers who are not registered are not eligible", "Registered tenderers are eligible"),
+    ("Security deposit: 5% of the contract value, not exceeding Rs. 10 lakh", "The security deposit is 5% of the contract value"),
+])
+def test_a_restatement_that_moves_or_drops_something_is_not_certain(source, sentence):
+    assert review(sentence, [(source, None)]).level != "close"
+
+
 def test_only_the_cited_source_counts():
     assert not answer("The bid is valid for 120 days [2].", claim_cases.A, claim_cases.B).answered
     assert answer("The bid is valid for 120 days [1].", claim_cases.A, claim_cases.B).answered
