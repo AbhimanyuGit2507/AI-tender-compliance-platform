@@ -20,7 +20,9 @@ from app.models import CorrigendumChange, GeneratedDocument, KnowledgeChunk, Not
 from app.services import eligibility
 from app.services.clause_split import norm_ref
 from app.services.clause_text import find_dates, fmt_inr
-from app.services.money_parse import find_amounts
+from app.services.dates_parse import When, fold_digits
+from app.services.dates_parse import find_dates as find_times
+from app.services.money_parse import find_amounts, find_money
 from app.services.requirement_rules import classify
 from app.services.search_text import tsvector
 
@@ -77,19 +79,74 @@ def field_of(name: str, text: str) -> Field | None:
     return None
 
 
+# A date that is the last date of something other than the bid itself: a download, a query, a hard copy, a validity.
+_OTHER_DATE_RE = re.compile(
+    r"\bdownload\w*|\bpurchas\w*|\bsale\b|\bsold\b|\bobtain\w*|\bcollect\w*|\bissu(?:e|ance)\s+of\b|\bquer\w+|\bclarif\w*|\bhard\s*-?\s*cop\w+|\bphysical\w*|\boriginals?\b(?!\s+(?:last|closing|due|date|bid\s+(?:due|submission)))|\bsamples?\b|"
+    r"\bopen(?:ing|ed)?\b|\bpre\s*-?\s*bid\b|\bvalid\w*|\bpublish\w*|\bpublication\b|\bcorrigend\w*\s+(?:no|dated|issued)|\bsite\s+visit|\binspect\w*|\bregistrations?\b|\bmeeting\b|\bpresentation\b|"
+    r"\bcompletion\b|\bcommenc\w*|\bstart\w*|\bwithdraw\w*|\bmodif\w*|\brefund\w*|\bseek\w*|\brais\w+|\brepl(?:y|ies)\b|\brespon\w+|\bfee\b|\bemd\b|\bearnest\b|\bsecurity\b|\bbank\s+guarantee\b|\bpay\w*|"
+    r"डाउनलोड|विक्रय|खोल|हार्ड", re.I)
+_BID_DATE_RE = re.compile(r"(?:\b(?:bids?|tenders?|offers?|online|proposals?|quotations?)\b[^.;,]{0,40}\b(?:submi\w+|receipt|received|due|clos\w+|end)|\b(?:submi\w+|receipt|clos\w+|due|end)\b[^.;,]{0,40}\b(?:bids?|tenders?|offers?|proposals?|quotations?|dates?)\b|"
+                         r"\bdate\s+(?:and\s+time\s+)?(?:of|for)\s+(?:submission|closing|receipt)\b|\blast\s+date\b|जमा|अंतिम\s+तिथि)", re.I)
+# Digits, or "noon", that look like a time of day and were not read as one.
+_CLOCK_RE = re.compile(r"\b\d{1,2}\s*[:.]\s*\d{2}\b|\b\d{1,2}\s*(?:a\.?\s?m|p\.?\s?m)\b|\b\d{3,4}\s*(?:hrs?|hours?)\b|\bnoon\b|\bmid\s*-?\s*night\b|\bo['’]?\s*clock\b|\bhrs?\b|\bhours?\b|बजे", re.I)
+
+
+def _date_value(field: Field, text: str, old: Any) -> str | None:
+    """
+    The new date, with its hour when the text gives one. None whenever another reading is possible: more than one new
+    day, an hour that is written but not understood, or a date that is the last date of something else.
+    """
+    was = (find_times(str(old).replace("T", " ")) or [None])[0] if old else None
+    t = fold_digits(text)
+    found = [w for w in find_times(t) if was is None or w.value.date() != was.value.date()]
+    if not found:
+        # Only the hour of the same day may have changed.
+        same = {w.value for w in find_times(t) if w.has_time and was is not None and w.value != was.value}
+        return same.pop().isoformat(timespec="minutes") if len(same) == 1 and field.column and not _OTHER_DATE_RE.search(text) else None
+    if len({w.value.date() for w in found}) != 1:
+        return None
+    if field.key == "closing_at" and _another_date(t, found):
+        return None
+    timed = {w.value for w in found if w.has_time}
+    if not field.column:
+        return found[0].value.date().isoformat()
+    if len(timed) == 1:
+        return timed.pop().isoformat(timespec="minutes")
+    # What is left once every date and its hour are out: an hour still standing there belongs to this change and was not read.
+    rest = list(t)
+    for w in find_times(t):
+        rest[w.start:w.end] = " " * (w.end - w.start)
+    if timed or _CLOCK_RE.search("".join(rest)):
+        return None
+    new = found[0].value
+    if was is not None:       # the text gives a new day and no hour: the hour stays as it was
+        new = new.replace(hour=was.value.hour, minute=was.value.minute)
+    return new.isoformat(timespec="minutes")
+
+
+def _another_date(t: str, found: list[When]) -> bool:
+    """Whether the date may be the last date of something else. The words that say so stand in the same sentence."""
+    for w in found:
+        start = max((m.end() for m in re.finditer(r"[.;](?=\s)", t[:w.start])), default=0)
+        end = next((w.end + m.start() for m in re.finditer(r"[.;](?=\s|$)", t[w.end:])), len(t))
+        around = t[start:end]
+        if _OTHER_DATE_RE.search(around) or not _BID_DATE_RE.search(around):
+            return True
+    return False
+
+
+_PART_RE = re.compile(r"\bbalance\b|\bremaining\b|\brest\b|\bpart(?:ly)?\b|\bnot\s+(?:less|more)\s+than\b|\bat\s*least\b|\bminimum\b|\bmaximum\b|\bup\s*to\b|\bsubject\s+to\b|\beach\b|\bper\s+(?:lot|package|group|item|bid)|\bexcluding\b|"
+                      r"\bin\s+addition\b|\badditional\b|\bincreas\w*\s+by\b|\breduc\w*\s+by\b|\b(?:enhanced|decreased|raised|lowered)\s+by\b|\bmore\s+than\b|\bexceed\w*|\blot\b|\bpackage\b|\bgroup\b", re.I)
+
+
 def read_value(field: Field, text: str, old: Any) -> Any | None:
     """The new value, only when the text leaves one possibility once the old value is set aside."""
     if field.kind == "date":
-        old_day = (find_dates(str(old).replace("T", " ")) or [None])[0] if old else None
-        dates = {d for d in find_dates(text) if old_day is None or d.date() != old_day.date()}
-        if len({d.date() for d in dates}) != 1:
-            return None
-        new = max(dates)
-        # The text gives a new day and no hour: the hour stays as it was.
-        if (new.hour, new.minute) == (0, 0) and old_day is not None:
-            new = new.replace(hour=old_day.hour, minute=old_day.minute)
-        return new.isoformat(timespec="minutes") if field.column else new.date().isoformat()
+        return _date_value(field, text, old)
     if field.kind == "money":
+        # A share, a cap or a change by some amount is not the amount itself.
+        if _PART_RE.search(text) or re.search(r"\d\s*%|per\s*cent", text, re.I) and len(find_money(text)) != 1:
+            return None
         amounts = {float(a) for a in find_amounts(text) if a >= 100 and (old is None or abs(a - float(old)) >= 1)}
         return amounts.pop() if len(amounts) == 1 else None
     if field.kind == "days":

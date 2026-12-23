@@ -194,6 +194,34 @@ def test_field_and_value_are_read_by_rule(name, text, old, key, new):
         assert ca.read_value(f, text, old) == new
 
 
+OLD = "2027-01-15T15:00"
+
+
+@pytest.mark.parametrize("name,text,old,new", [
+    ("Closing date","Last date of submission of bids is extended to 25.01.2027 (3 PM)", OLD, "2027-01-25T15:00"),
+    ("Closing date","Bid submission end date: 25.01.2027 1700 hrs", OLD, "2027-01-25T17:00"),
+    ("Closing date","Last date of submission of tender revised to 25.01.2027 at 11.30 AM", OLD, "2027-01-25T11:30"),
+    ("Closing date","The due date is extended from 15.01.2027 to 29.01.2027", OLD, "2027-01-29T15:00"),
+    ("Closing date","The due date is extended from 15.01.2027 15:00 to 29.01.2027 upto 17:00 hrs", OLD, "2027-01-29T17:00"),
+    ("Closing date","Last date of submission of bids: 25.01.2027, time half past two in the hours of afternoon", OLD, None),
+    ("Closing date","Last date for submission 25.01.2027. Time: 5 o'clock", OLD, None),
+    ("Last date","Last date for download of tender documents is 20.01.2027", OLD, None),
+    ("Last date","Last date for queries is 20.01.2027", OLD, None),("Last date","Last date of seeking clarification 20.01.2027", OLD, None),
+    ("Last date","Last date for hard copy submission 27.01.2027 at 5 PM", OLD, None),("Closing date","Last date of physical submission of EMD is 27.01.2027", OLD, None),
+    ("Closing date","Last date of submission of samples is 27.01.2027", OLD, None),("Last date","Last date for payment of tender fee is 27.01.2027", OLD, None),
+    ("Closing date","Bids can now be submitted upto 15.01.2027 18:00 hrs", OLD, "2027-01-15T18:00"),
+    ("Closing date","निविदा जमा करने की अंतिम तिथि 25.01.2027 सायं 5:30 बजे", OLD, "2027-01-25T17:30"),
+    ("Closing date","Last date of submission is 25-Jan-2027 upto 12 noon", OLD, "2027-01-25T12:00"),
+    ("Closing date","Original last date of submission 15.01.2027 now extended to 22.01.2027", OLD, "2027-01-22T15:00"),
+    ("Closing date","Closing date 22.01.2027 at 15.00 Hrs and opening on 23.01.2027", OLD, None),
+    ("EMD","EMD in the form of BG not less than Rs. 5,00,000 and balance in DD",10**6,None),("EMD","EMD is revised to Rs. 8,00,000",10**6,8e5),("EMD","EMD reduced by Rs. 2,00,000",10**6,None),
+    ("EMD","EMD shall be Rs. 8,00,000 (2% of estimated cost)",10**6,8e5),("EMD","At least Rs 3 lakh of the EMD by DD",10**6,None),("EMD","EMD Rs. 9,00,000 is revised to Rs. 4,50,000",9e5,450000),
+])
+def test_a_doubtful_date_or_amount_is_left_to_the_user(name, text, old, new):
+    f = ca.field_of(name, text)
+    assert (ca.read_value(f, text, old) if f else None) == new
+
+
 @pytest.mark.parametrize("a,b,same", [
     ("4.2", "Clause 4.2", True), ("4.2", "4.2(b)", True), ("4.2(b)", "4.2", True), ("4.2", "4.2.1", True), ("4.2", "14.2", False), ("4.2", "4.20", False),
     ("4.2(b)", "4.2(c)", False), (None, "4.2", True),

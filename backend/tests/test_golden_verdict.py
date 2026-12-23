@@ -5,7 +5,10 @@ import pytest
 
 from app.services.requirement_rules import Passage
 from app.services.verdict import assess, make_context
-from tests.golden_verdict.cases import CASES, tender
+from tests.golden_verdict.cases import CASES, PAN, req, tender
+from tests.golden_verdict.ordinary import ORDINARY
+from tests.golden_verdict.reviewed import REVIEWED
+from tests.golden_verdict.traps import ALTERNATIVES, RELIEF, TRAPS
 
 LETTER = {"ELIGIBLE": "E", "NOT_ELIGIBLE": "N", "CONDITIONALLY_ELIGIBLE": "O", "PROFILE_INCOMPLETE": "O"}
 
@@ -44,3 +47,48 @@ def test_real_read_coverage_counts_unread_pages_in_every_file():
     c = Coverage.of({"read_coverage": main, "read_coverage_by_doc": {"a": main, "b": annexure}})
     assert (c.total, c.read, c.unread) == (40, 40, 2)
     assert Coverage.of({"read_coverage": {**main, "pages_read": 38, "pages_unreadable": [7, 9]}}).unread == 2
+
+
+def test_ordinary_clauses_stay_decided():
+    """The other half of the measure: standard clauses must still get a yes or a no. Raise the floor, never lower it."""
+    got = {c.name: LETTER[run(c).verdict] for c in ORDINARY}
+    assert {c.name: (c.expect, got[c.name]) for c in ORDINARY if got[c.name] not in (c.expect, "O")} == {}
+    decided = sum(1 for c in ORDINARY if got[c.name] == c.expect)
+    assert decided / len(ORDINARY) >= 0.95, [n for n, g in got.items() if g == "O"]
+
+
+@pytest.mark.parametrize("case", TRAPS, ids=[c.name for c in TRAPS])
+def test_a_condition_that_was_not_read_is_never_passed(case):
+    a = run(case)
+    assert LETTER[a.verdict] == "O", [(r.ev.status, r.ev.rationale) for r in a.rows]
+    if case.row:
+        assert a.rows[0].ev.status == case.row
+
+
+@pytest.mark.parametrize("case", ALTERNATIVES, ids=[c.name for c in ALTERNATIVES])
+def test_another_way_in_is_never_failed(case):
+    assert run(case).verdict != "NOT_ELIGIBLE"
+
+
+@pytest.mark.parametrize("case", RELIEF, ids=[c.name for c in RELIEF])
+def test_emd_relief_is_read_from_the_whole_tender(case):
+    a = run(case)
+    assert (LETTER[a.verdict], a.rows[0].ev.status) == (case.expect, case.row), a.rows[0].ev.rationale
+
+
+def test_reviewed_cases():
+    got = {c.name: (c.expect, LETTER[run(c).verdict]) for c in REVIEWED}
+    assert {n: v for n, v in got.items() if v[0] != v[1] and v[1] != "O"} == {}
+    assert sum(1 for e, g in got.values() if e == g) >= 115
+
+
+def test_the_unread_words_are_quoted():
+    case = next(c for c in TRAPS if "snow bound" in c.reqs[0].exact_snippet)
+    ev = run(case).rows[0].ev
+    assert "snow bound areas" in ev.rationale and ev.confirmable and ev.how_to_fix
+
+
+def test_reserved_line_outside_the_requirements_holds_the_verdict():
+    ctx, everything = make_context(tender(), [req("PAN", "legal", "Copy of PAN card.")], [PAN], [], [Passage("This tender is reserved for Micro and Small Enterprises only.", 2)])
+    a = assess(ctx, everything)
+    assert a.verdict == "CONDITIONALLY_ELIGIBLE" and "micro and small" in a.holds[0]

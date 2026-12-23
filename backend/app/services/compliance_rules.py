@@ -156,6 +156,24 @@ def _parse_options(text: str, estimated_inr: int = 0) -> list[SimilarWorkOption]
     return options
 
 
+def count_phrases(text: str) -> tuple[list[str], list[str]]:
+    """(counts that carry a figure, phrases with a count and no figure) in a similar-work clause."""
+    text = re.sub(r"\b(?:any\s+)?one\s+of\s+the\b", lambda m: " " * len(m.group(0)), text, flags=re.I)
+    main = [m for rx in (_RULE_RE, _COUNT_RE) for m in rx.finditer(text)]
+    if not main:
+        return [], []
+    first = min(m.start() for m in main)
+    anchors = sorted(main + [m for m in _COUNT_ELIDED_RE.finditer(text) if m.start() > first and not any(a.start() <= m.start() < a.end() for a in main)],
+                     key=lambda m: m.start())
+    counted, bare = [], []
+    for m, nxt in zip(anchors, [*anchors[1:], None]):
+        seg = text[m.start():nxt.start() if nxt else len(text)]
+        figure = m.re is _RULE_RE or _PCT_RE.search(seg) or find_amounts(seg)
+        word = next(g for g in m.groups() if g)
+        (counted if figure else bare).append(word if figure else m.group(0).strip())
+    return list(dict.fromkeys(counted)), bare
+
+
 def similar_work_spec_from_requirement(
     req: Any, *, estimated_inr: float | None = None, authority: str | None = None,
 ) -> SimilarWorkSpec | None:
@@ -307,13 +325,14 @@ def route_requirement(req: Any) -> Route:
 @dataclass
 class Relaxation:
     kind: str            # "mse_emd"
-    value: str           # "yes" | "no"
+    value: str           # "yes" | "no" | "unclear"
     snippet: str | None = None
 
 
 _MSE_RE = re.compile(r"\b(?:mses?|msmes?|micro|small\s+(?:scale\s+)?(?:enterprises?|industr\w+|units?)|ssi|udyam|nsic)\b|लघु|सूक्ष्म|उद्यम", re.I)
-_EMD_RE = re.compile(r"\b(?:emd|earnest\s+money|bid\s+security|tender\s+(?:document\s+)?fees?|cost\s+of\s+(?:the\s+)?(?:tender|bid)|"
-                     r"e\.?m\.?d)\b|धरोहर|बयाना", re.I)
+_EMD_RE = re.compile(r"\b(?:emd|earnest\s+money|bid\s+security|e\.?m\.?d)\b|धरोहर|बयाना", re.I)
+# The tender fee is another payment: relief from one says nothing about the other.
+_TENDER_FEE_RE = re.compile(r"\b(?:tender|bid|processing)\s+(?:document\s+|processing\s+)?(?:fees?|cost)\b|\bcost\s+of\s+(?:the\s+)?(?:tender|bid)\b|निविदा\s+शुल्क", re.I)
 _RELIEF = r"(?:exempt\w*|relax\w*|waive\w*|concessions?|preferences?|benefits?|छूट)"
 _GRANT_RE = re.compile(
     r"\bexempt(?:ed)?\s+from\b|\b(?:are|is|be|been|stand)\s+(?:\w+\s+)?(?:exempt(?:ed)?|waived)\b|"
@@ -328,7 +347,7 @@ _DENY_RE = re.compile(
     rf"\b{_RELIEF}\b[^.;]{{0,120}}?\b(?:not|never|no)\s+(?:be\s+)?(?:\w+\s+)?(?:applicable|allow\w*|available|admissible|"
     rf"grant\w*|permit\w*|eligible|given|consider\w*|extend\w*|entertain\w*|provided|accept\w*|valid|appl\w+)|"
     rf"\b(?:not|never)\s+(?:be\s+)?(?:eligible|entitled|applicable|allowed|admissible)\b[^.;]{{0,60}}?{_RELIEF}|"
-    rf"\b{_RELIEF}\b\s*(?:for\s+(?:mses?|msmes?|startups?))?\s*(?:[:\-–]\s*)?(?:no|nil|n\.?a\.?|not\s+applicable|none)\b|"
+    rf"\b{_RELIEF}\b\s*(?:for\s+(?:mses?|msmes?|startups?))?\s*(?:for\s+[\w\s]{{0,50}}?)?(?:[:|\-–]\s*)?(?:no|nil|n\.?a\.?|not\s+applicable|none)\b|"
     r"\b(?:mses?|msmes?|udyam|nsic)\b[^.;]{0,80}?\b(?:shall|must|will|have\s+to|are\s+required\s+to|should)\s+(?:also\s+)?"
     r"(?:pay|submit|deposit|furnish)\s+(?:\w+\s+){0,3}?(?:emd|earnest|bid\s+security|tender\s+fee)|"
     r"\b(?:all|every)\s+(?:the\s+)?bidders?\b[^.;]{0,40}?\bincluding\b[^.;]{0,40}?\b(?:mses?|msmes?|nsic)\b|"
@@ -349,22 +368,66 @@ def _denies(sentence: str) -> bool:
     return not _CONDITION_RE.search(sentence[grant.end():max(m.end(), grant.end())])
 
 
-def nit_mse_emd_relaxation(texts: list[str | None]) -> Relaxation | None:
+# Everybody pays: "EMD must be paid by all", "irrespective of MSE status", "but not from EMD".
+_ALL_PAY_RE = re.compile(r"\b(?:by|from|for|to|upon|on)\s+(?:all|every|each)\b(?!\s+(?:the\s+)?(?:other|non|remaining))|\b(?:all|every|each)\s+(?:the\s+)?(?:bidders?|tenderers?|contractors?|participants?|firms?|agenc\w+)\b"
+                         r"(?![^.;]{0,20}\b(?:other\s+than|except|excluding)\b)[^.;]{0,60}\b(?:must|shall|should|will|have\s+to|required|need)\b|\birrespective\b|\bregardless\b|\bnotwithstanding\b|"
+                         r"\b(?:no|without(?:\s+any)?)\s+exceptions?\b|\bwhether\s+or\s+not\b|\beven\s+if\b", re.I)
+_BUT_NOT_RE = re.compile(r"\b(?:but|and|though|however)\s+(?:\w+\s+){0,2}?not\b|\bnot\s+(?:from|for|the|in\s+respect\s+of)\b|\bexcept(?:ing)?\b|\bother\s+than\b", re.I)
+
+
+# A portal field answers with one word: "MSE Exemption for EMD: No", "EMD exemption for MSEs | Not Applicable".
+_FIELD_NO_RE = re.compile(rf"{_RELIEF}[^.;]*?(?:[:|=?\-–]\s*|\s)(?:no|nil|none|n\.?\s?a\.?|n/a|false|not\s+\w+)\s*[.)]*$|{_RELIEF}[^.;]*?[:|=?]\s*(?:no|nil|none|n\.?a\.?|n/a|n|false|0)\b", re.I)
+_FIELD_YES_RE = re.compile(rf"{_RELIEF}[^.;]*?(?:[:|=?\-–]\s*|\s)yes\s*[.)]*$", re.I)
+# Relief once given and taken back, here or in a later corrigendum.
+_TAKEN_BACK_RE = re.compile(r"\b(?:withdr\w+|revok\w*|rescind\w*|cancel\w*|discontinu\w*|delet\w*|omit\w*|remov\w*|dispens\w*|suspend\w*|abolish\w*|supersed\w*|scrap\w*|void|nullif\w*|annul\w*|"
+                            r"cease\w*|laps\w*|expired|no\s+longer|no\s+more|struck\s+(?:off|out|down)|done\s+away)\b|वापस|निरस्त|समाप्त", re.I)
+_OTHER_RELIEF_RE = re.compile(r"\bexperience\b|\bturn\s*-?\s*over\b|\bperformance\s+(?:security|guarantee)|\bsecurity\s+deposit\b|\bpurchase\s+preference\b|\bprice\s+preference\b|\bgst\b|\btax", re.I)
+
+
+def _taken_back(sentence: str, mine: re.Pattern, other: re.Pattern) -> bool:
+    """"The exemption stands withdrawn", with or without the EMD being named again, unless it speaks of some other relief."""
+    if not (re.search(_RELIEF, sentence, re.I) and _TAKEN_BACK_RE.search(sentence)):
+        return False
+    return bool(mine.search(sentence)) or not (other.search(sentence) or _OTHER_RELIEF_RE.search(sentence))
+
+
+def relief_left(sentence: str) -> list[str]:
+    """What a sentence granting relief says beyond the plain grant: a share, a cap, a State, a trade."""
+    from app.services.clause_residue import leftover
+    return leftover(sentence, ["emd_relief"])
+
+
+def nit_mse_emd_relaxation(texts: list[str | None], about: Literal["emd", "tender_fee"] = "emd", who: re.Pattern = _MSE_RE) -> Relaxation | None:
     """
-    Whether the NIT itself grants (or denies) the MSE EMD exemption, read from its clause text. A denial anywhere wins
-    over a grant anywhere: a bid without EMD is rejected at opening, an EMD paid without need is only refunded.
+    Whether the NIT itself frees `who` from the EMD (or the tender fee): "yes", "no", or "unclear" when the relief is
+    partial, limited or not fully understood. The least favourable line wins: a bid without EMD is rejected at opening,
+    an EMD paid without need is only refunded.
     """
+    mine, other = (_EMD_RE, _TENDER_FEE_RE) if about == "emd" else (_TENDER_FEE_RE, _EMD_RE)
     grant: Relaxation | None = None
+    unclear: Relaxation | None = None
     for text in texts:
         for sentence in sentences(text):
-            if not _EMD_RE.search(sentence):
+            quote = sentence.strip()[:300]
+            if _taken_back(sentence, mine, other):
+                return Relaxation("mse_emd", "no", quote)
+            if not (at := mine.search(sentence)):
                 continue
-            named = _MSE_RE.search(sentence)
-            if _denies(sentence) and (named or re.search(_RELIEF, sentence, re.I)):
-                return Relaxation("mse_emd", "no", sentence.strip()[:300])
-            if named and grant is None and _GRANT_RE.search(sentence):
-                grant = Relaxation("mse_emd", "yes", sentence.strip()[:300])
-    return grant
+            named, relief = who.search(sentence), re.search(_RELIEF, sentence, re.I)
+            if _FIELD_NO_RE.search(sentence):
+                return Relaxation("mse_emd", "no", quote)
+            if _ALL_PAY_RE.search(sentence) and not (named and _GRANT_RE.search(sentence)) or _denies(sentence) and (named or relief):
+                return Relaxation("mse_emd", "no", quote)
+            if not named or not (relief or _GRANT_RE.search(sentence)):
+                continue
+            # "exempted from the tender fee but not from EMD"
+            if other.search(sentence) and (no := _BUT_NOT_RE.search(sentence)) and no.start() < at.start():
+                return Relaxation("mse_emd", "no", quote)
+            if relief_left(sentence) or _ALL_PAY_RE.search(sentence) or _BUT_NOT_RE.search(sentence):
+                unclear = unclear or Relaxation("mse_emd", "unclear", quote)
+            elif _GRANT_RE.search(sentence) or _FIELD_YES_RE.search(sentence):
+                grant = grant or Relaxation("mse_emd", "yes", quote)
+    return unclear or grant
 
 
 MseOutcome = Literal["exempt", "not_exempt", "not_stated", "unknown"]
@@ -383,6 +446,8 @@ def mse_emd_outcome(procurement_kind: str | None, msme_category: str | None,
         return "not_exempt"
     if msme_category not in ("micro", "small"):
         return "unknown"  # registered, enterprise category not known
+    if nit_relaxation is not None and nit_relaxation.value == "unclear":
+        return "unknown"  # partial or limited relief: never counted as an exemption
     kind = (procurement_kind or "").lower() or None
     if kind in ("goods", "services") or nit_relaxation is not None:
         return "exempt"
@@ -432,8 +497,8 @@ def tender_procurement_kind(tender: Any) -> str | None:
     return kind if kind in ("works", "goods", "services") else procurement_kind(summary.get("tender_category"))
 
 
-def emd_exemption_outcome(tender: Any, facts: list[Any], requirements: list[Any]) -> MseOutcome:
-    """The one MSE EMD rule shared by the eligibility matrix and the final check."""
-    texts = [getattr(r, "exact_snippet", None) for r in requirements] + [getattr(r, "title", None) for r in requirements]
+def emd_exemption_outcome(tender: Any, facts: list[Any], requirements: list[Any], extra_texts: list[str] | None = None) -> MseOutcome:
+    """The one MSE EMD rule shared by the eligibility matrix and the final check. `extra_texts`: further tender text to read for it."""
+    texts = [getattr(r, "exact_snippet", None) for r in requirements] + [getattr(r, "title", None) for r in requirements] + list(extra_texts or [])
     return mse_emd_outcome(tender_procurement_kind(tender), company_msme_category(facts), nit_mse_emd_relaxation(texts),
                            company_msme_activity(facts))
