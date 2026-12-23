@@ -20,6 +20,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,8 @@ from app.services.embeddings import get_embedding_service
 from app.services.docx_text import read_docx
 from app.services.lexical_sieve import score_page, sieve_pages
 from app.services.office_files import OfficeFileTooLarge
-from app.services.nit_facts import Fact, amount_on_pages, date_on_pages, find_facts
+from app.services.money_parse import format_inr
+from app.services.nit_facts import Fact, NitFacts, amount_on_pages, date_on_pages, date_uses, find_facts, labels_of_amount, same_amount
 from app.services.search_text import tsvector
 from app.services.extraction.schemas import ExtractionSchemaError, parse_header, parse_requirements
 from app.services.llm_router import LLMTier, LLMTruncatedError, LLMUnavailableError, get_llm_router
@@ -98,6 +100,7 @@ class TenderFacts:
     citations: dict = field(default_factory=dict)
     # Facts the AI stated that are written nowhere in the document; their values were discarded
     unverified_facts: list[str] = field(default_factory=list)
+    fact_notes: dict[str, str] = field(default_factory=dict)  # "emd" | "closing_at" ... -> what the reader must check
     # True when AI extraction failed; requirements were NOT extracted (never invented)
     extraction_failed: bool = False
 
@@ -290,7 +293,7 @@ def reader_version() -> str:
     from app.services.extraction.schemas import LegacyHeaderFacts, LegacyRequirement
     parts = [build_header_prompt([]), build_requirements_prompt([]), *LegacyHeaderFacts.model_fields,
              *LegacyRequirement.model_fields, *TenderFacts.__dataclass_fields__, *PageIR.__dataclass_fields__]
-    return "r1-" + hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+    return "r2-" + hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 
 # ── Cross-reference extractor ────────────────────────────────────────
@@ -992,42 +995,27 @@ class IngestionEngine:
 
     def reconcile_facts(self, facts: TenderFacts, page_texts: list[str]) -> None:
         """
-        Check the AI's header facts against the pages, in place. An amount or date that is written nowhere is dropped;
-        one the rules found (with its quote) fills the gap. A quote that is not on any page is replaced by a real one.
+        Check the AI's header facts against the pages, in place. An amount or date stands only when the notice states it
+        AND calls it by the right name; otherwise the value the rules found (with its quote) takes its place. Where the
+        notice gives rival values the fact is left blank and `fact_notes` says what to check.
         """
-        from datetime import datetime
-
         found = find_facts(page_texts)
         index = PageIndex(page_texts)
         cites = facts.citations if isinstance(facts.citations, dict) else {}
+        facts.citations = cites
 
-        def quoted(key: str) -> str | None:
+        def quote_of(key: str) -> str | None:
             c = cites.get(key)
             if isinstance(c, dict) and verify(c.get("source_snippet"), c.get("page_number"), index).status in (VERIFIED, RELOCATED):
                 return c["source_snippet"]
             return None
 
-        def settle(name: str, key: str, rule: Fact | None, value: Any, on_quote: bool, on_page: bool) -> Any:
-            """The value to keep. The AI's stands when its own quote or some page states it."""
-            if value is not None and (on_quote or (on_page and (rule is None or rule.value == value))):
-                if not on_quote and rule is not None:
-                    cites[key] = rule.citation()
-                return value
-            if value is not None and not on_page:
-                facts.unverified_facts.append(name)
-                cites.pop(key, None)
-            if rule is not None:
-                cites[key] = rule.citation()
-                return rule.value
-            return None
-
-        for name, key, rule in (("estimated_value_inr", "estimated_value", found.estimated_value_inr),
-                                ("emd_inr", "emd", found.emd_inr), ("tender_fee_inr", "tender_fee", found.tender_fee_inr)):
+        for name, key, label, rule, title in (
+                ("estimated_value_inr", "estimated_value", "estimated", found.estimated_value_inr, "estimated cost"),
+                ("emd_inr", "emd", "emd", found.emd_inr, "EMD"),
+                ("tender_fee_inr", "tender_fee", "fee", found.tender_fee_inr, "tender fee")):
             value = getattr(facts, name)
-            quote = quoted(key)
-            kept = settle(name, key, rule, value,
-                          on_quote=value is not None and quote is not None and amount_on_pages(value, [quote]),
-                          on_page=value is not None and amount_on_pages(value, page_texts))
+            kept = IngestionEngine._settle_amount(facts, name, key, label, title, rule, found, value, quote_of(key), page_texts)
             if name == "tender_fee_inr" and kept != value:
                 facts.tender_fee_display = None  # it described the dropped value
             setattr(facts, name, kept)
@@ -1038,24 +1026,91 @@ class IngestionEngine:
                 closing = datetime.fromisoformat(facts.closing_at).replace(tzinfo=None)
             except ValueError:
                 pass
-        quote = quoted("closing_at")
-        rule = found.closing_at
-        if closing and rule and rule.value.date() == closing.date() and (rule.value.hour or rule.value.minute):
-            closing = rule.value  # same day: the clock time comes from the page
-            cites["closing_at"] = rule.citation()
-            quote = rule.snippet
-        mixed_up = bool(closing and rule and found.opening_at and found.opening_at.value.date() == closing.date()
-                        and rule.value.date() != closing.date())  # the AI took the opening date for the deadline
-        kept = settle("closing_at", "closing_at", rule, closing,
-                      on_quote=not mixed_up and closing is not None and quote is not None and date_on_pages(closing, [quote]),
-                      on_page=closing is not None and date_on_pages(closing, page_texts))
-        facts.closing_at = kept.isoformat() if kept else None
+        kept_at = IngestionEngine._settle_closing(facts, found, closing, quote_of("closing_at"), page_texts)
+        facts.closing_at = kept_at.isoformat() if kept_at else None
         if not facts.pre_bid_meeting_date and found.pre_bid_at:
             facts.pre_bid_meeting_date = found.pre_bid_at.value.strftime("%d %b %Y, %H:%M" if found.pre_bid_at.value.hour else "%d %b %Y")
             cites["pre_bid_meeting"] = found.pre_bid_at.citation()
         if found.opening_at:
             cites.setdefault("bid_opening", found.opening_at.citation())
-        facts.citations = cites
+
+    @staticmethod
+    def _settle_amount(facts: TenderFacts, name: str, key: str, label: str, title: str, rule: Fact | None, found: NitFacts,
+                       value: Any, quote: str | None, pages: list[str]) -> Any:
+        cites = facts.citations
+
+        def blank(note: str) -> None:
+            cites.pop(key, None)
+            facts.unverified_facts.append(name)
+            facts.fact_notes[key] = note
+
+        def several(values: list) -> None:
+            blank(f"The notice gives several amounts for {title}: {', '.join(format_inr(v) for v in values[:6])}. Check which one applies to you.")
+
+        if label in found.several:
+            return several(found.several[label])
+        if value is None or not amount_on_pages(value, pages):
+            if value is not None:
+                facts.unverified_facts.append(name)
+                cites.pop(key, None)
+            if rule is None:
+                return None
+            cites[key] = rule.citation()
+            return rule.value
+        names = labels_of_amount(value, pages) if value else {label}
+        if rule is not None:
+            if same_amount(rule.value, value):
+                if not (quote and amount_on_pages(value, [quote])):
+                    cites[key] = rule.citation()
+                return value
+            if label in names and value not in found.not_this.get(label, ()):
+                return several([rule.value, value])
+            cites[key] = rule.citation()
+            return rule.value
+        if value in found.not_this.get(label, ()) or (names and None not in names and label not in names):
+            return blank(f"We could not tell the {title} from other amounts in the notice. Check it yourself.")
+        if label not in names:
+            facts.fact_notes[key] = f"The notice does not clearly name this amount as the {title}. Check it before you use it."
+        return value
+
+    @staticmethod
+    def _settle_closing(facts: TenderFacts, found: NitFacts, closing: datetime | None, quote: str | None, pages: list[str]) -> datetime | None:
+        cites, rule = facts.citations, found.closing_at
+
+        def blank(note: str) -> None:
+            cites.pop("closing_at", None)
+            facts.unverified_facts.append("closing_at")
+            facts.fact_notes["closing_at"] = note
+
+        def two_times(times: set[datetime]) -> None:
+            if len(times) > 1:
+                facts.fact_notes["closing_at"] = (
+                    f"The notice gives {' and '.join(f'{t:%H:%M}' for t in sorted(times))} for {min(times):%d %b %Y}. We kept the earlier one. Check it.")
+
+        if days := found.several.get("closing"):
+            return blank(f"The notice gives several last dates: {', '.join(f'{d:%d %b %Y}' for d in days[:5])}. Check which one is for submitting the bid.")
+        if closing is not None and not date_on_pages(closing, pages):
+            facts.unverified_facts.append("closing_at")
+            closing = None
+        if rule is not None:
+            times = {t for t in found.closing_times if t.date() == rule.value.date()}
+            if closing is not None and closing.date() == rule.value.date():
+                # the AI may have read a time in words the rules do not know; it counts only as the deadline's own time
+                stated = {d.value for d, _, kind in date_uses([quote or ""]) if kind not in ("other", "opening") and d.has_time}
+                if closing in stated:
+                    times.add(closing)
+            two_times(times)
+            kept = min(times) if times else rule.value
+            if kept == rule.value or not quote:
+                cites["closing_at"] = rule.citation()
+            return kept
+        if closing is None:
+            cites.pop("closing_at", None)
+            return None
+        uses = [(d, kind) for d, _, kind in date_uses(pages) if d.value.date() == closing.date()]
+        if not any(kind in ("strong", "weak") for _, kind in uses):
+            return blank(f"The notice mentions {closing:%d %b %Y}, but not clearly as the last date to submit the bid. Check it yourself.")
+        return closing
 
     def _cap_pages(self, pages: list[tuple[int, str]]) -> list[tuple[int, str]]:
         budget = self.settings.max_extraction_tokens * 4
@@ -1346,6 +1401,7 @@ class IngestionEngine:
             "red_flag_count": facts.red_flag_count,
             "extraction_failed": facts.extraction_failed,
             "unverified_facts": facts.unverified_facts or None,
+            "fact_notes": facts.fact_notes or {},
             "citations": facts.citations if isinstance(facts.citations, dict) and facts.citations else None,
         }
         columns = {
@@ -1378,9 +1434,15 @@ class IngestionEngine:
                 summary.setdefault(k, None)
             elif authoritative or summary.get(k) in (None, "", []):
                 summary[k] = v
+        notes = dict(summary.get("fact_notes") or {})
         for k, v in columns.items():
             if v is not None and (authoritative or getattr(tender, k) is None):
                 setattr(tender, k, v)
+                if not authoritative:  # a second file settled what the notice left open
+                    notes.pop(k.removesuffix("_inr"), None)
+        for k in amended:
+            notes.pop(k.removesuffix("_inr"), None)
+        summary["fact_notes"] = notes
         if authoritative or not tender.readiness_score:
             tender.readiness_score = score
         for stale in ("error", "is_invalid_doc", "doc_type", "human_readable_type", "issuing_entity", "identified_subject",

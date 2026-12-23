@@ -26,7 +26,7 @@ from app.services.clause_split import clause_at, norm_ref, refs_in
 from app.services.compliance_rules import UNCONFIRMED
 from app.services.dates_parse import find_dates
 from app.services.llm_router import LLMResponse, LLMTier, LLMUnavailableError, get_llm_router
-from app.services.money_parse import find_money, fold_digits, header_scale
+from app.services.money_parse import find_money, fold_digits, format_inr, header_scale
 from app.services.rag_hybrid import HybridRAGService, RetrievedChunk
 from app.services.search_text import STOPWORDS, tokens
 
@@ -104,13 +104,6 @@ class Answer:
 
 # ── What the model is given ──────────────────────────────────────────
 
-def _inr(value: Any) -> str:
-    n = str(int(round(float(value))))
-    head, tail = n[:-3], n[-3:]
-    head = re.sub(r"(\d)(?=(\d\d)+$)", r"\1,", head)
-    return f"₹{head},{tail}" if head else f"₹{tail}"
-
-
 async def _notice_doc_id(db: AsyncSession, tender_id: uuid.UUID) -> str | None:
     from app.services.ingestion import _primary_doc_id
     doc = await _primary_doc_id(db, tender_id)
@@ -122,8 +115,8 @@ async def _fact_sources(db: AsyncSession, tender: Tender) -> list[Source]:
     summary = tender.summary_jsonb or {}
     cites = summary.get("citations") if isinstance(summary.get("citations"), dict) else {}
     values = {
-        "estimated_value": ("Estimated value", tender.estimated_value_inr and _inr(tender.estimated_value_inr)),
-        "emd": ("EMD (bid security)", None if tender.emd_inr is None else _inr(tender.emd_inr) if tender.emd_inr else "NIL"),
+        "estimated_value": ("Estimated value", tender.estimated_value_inr and format_inr(tender.estimated_value_inr)),
+        "emd": ("EMD (bid security)", None if tender.emd_inr is None else format_inr(tender.emd_inr) if tender.emd_inr else "NIL"),
         "closing_at": ("Last date to submit the bid", closing_text(tender.closing_at)),
         "tender_fee": ("Tender fee", summary.get("tender_fee_display")),
         "pre_bid_meeting": ("Pre-bid meeting", summary.get("pre_bid_meeting_date")),
@@ -141,7 +134,7 @@ async def _fact_sources(db: AsyncSession, tender: Tender) -> list[Source]:
 
 def _number(value: Any) -> str:
     whole, _, part = f"{float(value):.4f}".rstrip("0").rstrip(".").partition(".")
-    return _inr(whole)[1:] + (f".{part}" if part else "")
+    return format_inr(whole)[1:] + (f".{part}" if part else "")
 
 
 async def _boq_sources(db: AsyncSession, tender: Tender, question: str) -> list[Source]:
@@ -543,7 +536,7 @@ async def suggestions(db: AsyncSession, tender: Tender, limit: int = 6) -> list[
     if "eligibility" in (await credits_svc.unlocked_stages(db, tender.tenant_id, [tender.id])).get(tender.id, []):
         out.append("What do I still need to qualify?")
     if tender.emd_inr:
-        out.append(f"How do I pay the EMD of {_inr(tender.emd_inr)}?")
+        out.append(f"How do I pay the EMD of {format_inr(tender.emd_inr)}?")
     if tender.closing_at:
         out.append("What must be submitted before the deadline?")
     for (_, question), present in zip(_TOPICS, row):
