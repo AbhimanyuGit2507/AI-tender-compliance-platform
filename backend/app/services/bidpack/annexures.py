@@ -56,7 +56,7 @@ _AFTER_AWARD = re.compile(
     r"withholding|security\s+deposit\s+(?:release|refund)", re.I)
 _NOT_AFTER_AWARD = re.compile(r"integrity|joint\s+venture|\bJV\b|consorti|non[\s-]*disclosure|earnest|bid\s+security|\bEMD\b|undertak|declar|willing", re.I)
 _FINANCIAL = re.compile(r"(?:price|financial|commercial)\s+(?:bid|offer|proposal|schedule|part)|schedule\s+of\s+(?:rates|prices)|\bBOQ\b|bill\s+of\s+quantit|"
-                        r"(?:rate|price)\s+(?:quoted|quotation)|quoted\s+(?:rate|price|percentage)|वित्तीय\s+(?:बोली|निविदा)", re.I)
+                        r"(?:rate|price)\s+(?:quoted|quotation)|quoted\s+(?:rate|price|percentage)|\b(?:rate|price|cost)\s+(?:analysis|break\s*-?\s*(?:up|down))|analysis\s+of\s+rates?|वित्तीय\s+(?:बोली|निविदा)", re.I)
 _FEE = re.compile(r"earnest\s+money|bid[\s-]*secur|\bEMD\b|tender\s+fee|cost\s+of\s+tender|बयाना", re.I)
 
 # What a form is about. Used to avoid making our own version of a form the tender already prescribes.

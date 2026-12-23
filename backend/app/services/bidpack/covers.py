@@ -82,8 +82,11 @@ def find_covers(docs: list[DocPages], evaluation_type: str | None = None) -> dic
 
 def cover_for(covers: list[dict], kind: str, stated: str | None = None) -> int:
     """The number of the cover a paper of this kind belongs in."""
-    if stated and stated.isdigit() and any(c["no"] == int(stated) for c in covers):
-        return int(stated)
+    if stated and stated.isdigit():
+        own = next((c for c in covers if c["no"] == int(stated)), None)
+        # A price never goes into a cover opened before the price cover, whatever a heading seems to say.
+        if own and (kind != "financial" or "financial" in own["kinds"] or not any("financial" in c["kinds"] for c in covers)):
+            return own["no"]
     for k in ([kind] if kind == "financial" else [kind, "technical", "prequal", "fee"]):
         for c in covers:
             if k in c["kinds"]:

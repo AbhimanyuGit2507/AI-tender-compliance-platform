@@ -40,6 +40,21 @@ _NOT_NOW = re.compile(r"\b(?:successful|selected|awarded)\s+(?:bidder|tenderer|c
                       r"whose\s+(?:bid|tender)\s+(?:is|has\s+been)\s+accepted|(?:weeks?|days?|months?)\s+(?:of|from)\s+(?:the\s+)?(?:date\s+of\s+)?(?:award|issue\s+of\s+(?:LOA|work\s+order))|(?:are|is)\s+not\s+to\s+be\s+(?:submit\w*|upload\w*)|"
                       r"shall\s+not\s+(?:be\s+)?(?:submit|upload|furnish)|during\s+(?:the\s+)?(?:execution|currency)|with\s+(?:each|every|the)\s+(?:\w+\s+)?bills?|सफल\s+(?:निविदाकार|बोलीदाता)", re.I)
 _NEAR = 260
+# "Bidder should meet the following eligibility criteria": the items are conditions, not papers.
+_CRITERIA_LEAD = re.compile(r"criteri|\bconditions\b", re.I)
+_LEAD_WANTS = re.compile(r"\b(?:documents?|certificates?|papers|proof|evidence|enclosures?|information)\b|check\s*-?\s*list|\b(?:submit|upload|furnish|enclose|attach)(?:ted|ed)?\b", re.I)
+
+
+def not_now(text: str) -> bool:
+    return bool(_NOT_NOW.search(text) or _NOT_ASK.search(text))
+
+
+def under_contract(text: str) -> bool:
+    return bool(_CONTRACT.search(text) and not _WITH_BID.search(text))
+
+
+def gives(text: str) -> bool:
+    return bool(_GIVE.search(text))
 
 
 def strength(s: Sentence, at: tuple[int, int]) -> str | None:
@@ -50,7 +65,7 @@ def strength(s: Sentence, at: tuple[int, int]) -> str | None:
     if _NOT_NOW.search(s.lead) or _NOT_NOW.search(near) or _NOT_ASK.search(near):
         return None
     with_bid = bool(_WITH_BID.search(near))
-    if s.lead:
+    if s.lead and not (_CRITERIA_LEAD.search(s.lead) and not _LEAD_WANTS.search(s.lead)):
         if _CONTRACT.search(near) and not with_bid:
             return None
         if not (_CONTRACT.search(s.lead) and not _WITH_BID.search(s.lead)):
