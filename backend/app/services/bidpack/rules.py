@@ -6,14 +6,19 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Iterable
 
-from app.services.bidpack import validity
+from app.services.bidpack import emd_payment, validity
 from app.services.bidpack.annexures import LIGATURES, DocPages
 from app.services.bidpack.validity import count_of
 from app.services.bidpack.works import last_years
 from app.services.money_parse import fold_digits
 
-_SPLIT = re.compile(r"(?<=[.;।])\s+(?=[A-Z0-9(\"'“\u0900-\u097f])|(?<!\bNo\.)\s(?=\d{1,2}(?:\.\d{1,2})?[.)]\s+[A-Z])")
-_ABBREV = re.compile(r"\b(?:No|Nos|Rs|Sr|Dr|Mr|Ms|Smt|viz|i\.e|e\.g|etc|dt|Ltd|Pvt|Co|vs|approx|Cl|Fig|Regd|Govt)\.$", re.I)
+_SPLIT = re.compile(r"(?<=[.;।])\s+(?=[A-Z0-9(\"'“\u0900-\u097f])|(?<=[.;:।])[\s–-]+(?=\(?(?:[a-z]|[ivx]{1,4}|\d{1,2}|[क-ह])\)\s)|\s(?=[•●▪◦➢➤✓]\s)|"
+                    r"(?<!\bNo\.)(?<!(?i:clause))(?<!(?i:cover))(?<!(?i:section))(?<!(?i:para))(?<!(?i:annexure))(?<!(?i:packet))(?<!(?i:envelope))\s(?=\d{1,2}(?:\.\d{1,2})?[.)]\s+[A-Z\u0900-\u097f])")
+# A full stop after one of these, or after initials (I.I.T., A. K.), does not end a sentence, unless a new one clearly begins.
+_ABBREV = re.compile(r"(?:\b(?:Nos?|Rs|Sr|Jr|Sl|Dr|Mr|Mrs|Ms|Smt|Er|Prof|Shri|Hon|Capt|Col|Maj|Lt|Gen|viz|i\.e|e\.g|etc|dt|Ltd|Pvt|Co|Corp|Inc|vs|approx|Cl|Fig|Ref|Vol|Art|Sec|Para|Regd|Regn|Govt|Dept|Deptt|Engg?r?|Exe|Exec|Ex|"
+                     r"Asst|Asstt|Supdt|Suptd?|Addl|Dy|Jt|Secy|Div|Divn|Univ|Inst|Instt|Bldg|Dist|Distt|Tal|Tq|Teh|St|Rd|Opp|Nr|Ph|Tel|Mob|Extn|Sq|Br|Admn|Mfg|Intl|Natl|Commr|Chd|Sec|Bn)|(?<![A-Za-z])(?:[A-Z]\.\s?){0,6}[A-Z]|(?<![\u0900-\u097f])[\u0900-\u097f]{1,3}(?:\.\s?[\u0900-\u097f]{1,3}){1,5})\.$")
+_ABBREV_ANY = re.compile(_ABBREV.pattern.replace("(?<![A-Za-z])(?:[A-Z]", "(?<![A-Za-z])(?-i:[A-Z]").replace("){0,6}[A-Z]|", "){0,6}(?-i:[A-Z])|"), re.I)
+_STARTS = re.compile(r"\s*[\"'“(]?(?:The|All|If|In|An|Any|Each|Every|Bids?|Bidders?|Tenders?|Tenderers?|It|This|These|No|Such|Where|When|However|Further|Only|EMD|Earnest|Payment|Contractors?|Offers?|Note|\d{1,2}[.)])\b(?!\.)")
 _SUBMIT = re.compile(r"submit|upload|furnish|enclos|attach|scanned|cop(?:y|ies)\b|produce|self[\s-]*attest|documentary|shall\s+(?:have|be|possess)|should\s+(?:have|be|possess)|"
                      r"must\s+(?:have|be|possess)|required|mandatory|प्रस्तुत|संलग्न|अपलोड", re.I)
 
@@ -23,9 +28,115 @@ class Sentence:
     doc_id: str
     page: int
     text: str
+    lead: str = ""   # the line that opens the list this is an item of: "The bidder shall submit the following:"
+
+    @property
+    def context(self) -> str:
+        return f"{self.lead} {self.text}" if self.lead else self.text
 
     def cite(self) -> dict:
         return {"doc_id": self.doc_id, "page": self.page, "quote": self.text[:400]}
+
+
+_NOT_NOW = re.compile(r"\b(?:successful|selected|awarded)\s+(?:bidder|tenderer|contractor|agency|firm|vendor)|after\s+(?:the\s+)?(?:award|issue\s+of\s+(?:LOA|work\s+order)|acceptance\s+of\s+(?:the\s+|his\s+)?(?:bid|tender)|work\s+is\s+awarded)|whose\s+(?:bid|tender)\s+(?:is|has\s+been)\s+accepted|(?:weeks?|days?|months?)\s+(?:of|from)\s+(?:the\s+)?(?:date\s+of\s+)?(?:award|issue\s+of\s+(?:LOA|work\s+order))|(?:are|is|need)\s+not\s+(?:to\s+be\s+)?(?:required|submit\w*)|"
+                      r"shall\s+not\s+(?:be\s+)?(?:submit|upload|furnish)|during\s+(?:the\s+)?(?:execution|currency)|with\s+(?:each|every|the)\s+(?:\w+\s+)?bills?|सफल\s+(?:निविदाकार|बोलीदाता)", re.I)
+_MARK = re.compile(r"\s*(?P<m>\(?(?:\d{1,2}(?:\.\d{1,2}){0,3}|[०-९]{1,2})[.)]|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)|(?:[ivx]{1,5}|[a-z]|[A-Z]|[IVX]{2,5}|[क-ह])\.|\d{1,2}(?:\.\d{1,2}){1,3}|[•●▪◦➢➤✓*–-]|\d{1,2})(?=\s)\s*")
+# A line that starts with one of the marks begins a new item. A bare number does so only before a capital, so that
+# "during the last" + "7 years" broken over two lines stays one sentence.
+_LINE_MARK = re.compile(r"\n(?=[ \t]*(?:\(?\d{1,2}(?:\.\d{1,2}){0,3}[.)]\s|\(?[०-९]{1,2}[.)]\s|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)\s|(?:[ivx]{1,5}|[a-z]|[A-Z]|[क-ह])\.\s|[•●▪◦➢➤✓*–-]\s|"
+                        r"\d{1,2}(?:\.\d{1,2}){0,3}\s+(?!(?:Days?|Months?|Years?|Weeks?|Lakhs?|Lacs?|Crores?|Cr|Nos?|Hours?|Hrs|MB|KM|Km|MT|DAYS|MONTHS|YEARS)\b)[A-Z\"“\u0900-\u097f]))")
+_LIST_INTRO = re.compile(r":\s*[-–]*\s*$|\bfollowing\b|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|निम्न\S*|नीचे|अधोलिखित", re.I)
+# What makes the list one of papers for the bid: a verb of giving, a checklist, or "Cover 1 shall contain".
+_LIST_OF_PAPERS = re.compile(r"\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|accompan\w*)\b|check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा|"
+                             r"\b(?:cover|envelope|packet|folder|bid|tender|proposal|offer)\b[^.;]{0,60}\b(?:contain|compris|includ|consist|provid)\w*|"
+                             r"\b(?:documents?|certificates?|papers)\b[^.;]{0,40}\b(?:required|necessary|needed|mandatory)\b|\b(?:required|necessary|mandatory|list\s+of)\s+(?:\w+\s+)?(?:documents?|certificates?|papers)\b", re.I)
+_NOT_PAPERS = re.compile(r"form(?:s|ing)?\s+(?:a\s+)?(?:part|integral)|deemed\s+to|order\s+of\s+(?:precedence|priority)|read\s+(?:and|with)|construed|\bmeans?\b|scope\s+of\s+work", re.I)
+_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10, "xi": 11, "xii": 12, "xiii": 13, "xiv": 14, "xv": 15}
+_HINDI_LETTERS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"
+
+
+def ends_in_abbreviation(before: str, after: str) -> bool:
+    """The full stop at the end of `before` belongs to a short form, and `after` goes on with the same sentence."""
+    return bool(_ABBREV_ANY.search(before)) and not _STARTS.match(after)
+
+
+def _sentences(text: str) -> Iterable[tuple[str, str]]:
+    """(mark of a list item or "", sentence) in reading order."""
+    for chunk in re.sub(r"[ \t\n]+", " ", _LINE_MARK.sub(" \u2029", text)).split("\u2029"):
+        parts = [x for x in _SPLIT.split(chunk.strip()) if x]
+        buf, whole = "", True
+        for n, part in enumerate(parts):
+            buf = f"{buf} {part}".strip()
+            rest = parts[n + 1] if n + 1 < len(parts) else ""
+            only_mark = (m := _MARK.fullmatch(buf + " ")) is not None
+            if rest and (only_mark or ends_in_abbreviation(buf, rest)):
+                continue
+            m = _MARK.match(buf)
+            yield (m["m"], buf[m.end():].strip()) if m and (whole or not re.fullmatch(r"\d+", m["m"])) else ("", buf)
+            buf, whole = "", False
+
+
+def _place(mark: str) -> list[tuple[str, int]]:
+    """How a mark can be read: [(style, number)]. "(i)" is a roman one or the letter i."""
+    core = mark.strip("().")
+    kind = ("(" if mark.startswith("(") else "") + (")" if mark.endswith(")") else "." if mark.endswith(".") else "")
+    if re.fullmatch(r"[\d०-९]+(?:\.\d+)*", core):
+        *above, last = fold_digits(core).split(".")
+        return [(f"{'.'.join(above)}#{kind}", int(last))]
+    out = []
+    if core.lower() in _ROMAN:
+        out.append((f"roman{core.isupper()}{kind}", _ROMAN[core.lower()]))
+    if len(core) == 1 and core.isascii() and core.isalpha():
+        out.append((f"letter{core.isupper()}{kind}", ord(core.lower()) - 96))
+    if core in _HINDI_LETTERS and core:
+        out.append((f"hindi{kind}", _HINDI_LETTERS.index(core) + 1))
+    return out or [(f"bullet{mark}", 0)]
+
+
+class ListReader:
+    """
+    Remembers the line that opens a list of papers and gives it to each item, also across a page break. The list ends at the
+    first mark that does not carry on its numbering, or when plain text runs on for more than a few lines.
+    """
+    PLAIN = 6
+
+    def __init__(self) -> None:
+        self.lead, self.at, self.plain, self.inner = "", None, 0, None
+
+    def lead_for(self, mark: str, said: str) -> str:
+        opens = bool(_LIST_INTRO.search(said) and _LIST_OF_PAPERS.search(said) and not _NOT_PAPERS.search(said))
+        lead = ""
+        if self.lead and mark:
+            lead = self.lead if self._carries_on(_place(mark)) else ""
+            if not lead and not opens:
+                self.lead = ""
+        elif self.lead and not opens:
+            self.plain += 1
+            if self.plain > self.PLAIN:
+                self.lead = ""
+        if opens and not (lead and not re.search(r":\s*[-–]*\s*$", said)):
+            self.lead, self.at, self.plain, self.inner = said[-300:], None, 0, None
+        return lead
+
+    def _carries_on(self, places: list[tuple[str, int]]) -> bool:
+        def follows(at: Any) -> tuple[str, int] | None:
+            for style, n in places:
+                if (at is None and n <= 1) or (at and at[0] == style and (n == at[1] + 1 or n == 0)):
+                    return style, n
+            return None
+
+        if self.at is None or (hit := follows(self.at)):
+            hit = follows(self.at)
+            if hit is None:
+                return False
+            self.at, self.inner, self.plain = hit, None, 0
+            return True
+        # Items inside an item: "3. Proof of experience: (a) work orders (b) completion certificates".
+        hit = follows(self.inner)
+        if hit is None or hit[0] == self.at[0]:
+            return False
+        self.inner, self.plain = hit, 0
+        return True
 
 
 class Corpus:
@@ -34,25 +145,19 @@ class Corpus:
     def __init__(self, docs: Iterable[DocPages]):
         self.items: list[Sentence] = []
         for d in docs:
+            lists = ListReader()
             for pno, text in enumerate(d.texts, 1):
-                flat = re.sub(r"\n(?=\s*(?:\(?\d{1,2}(?:\.\d{1,2}){0,2}[.)]?\s|\(?[a-z]\)\s|[•●▪-]\s))", " \u2029", (text or "").translate(LIGATURES))
-                for chunk in re.sub(r"[ \t\n]+", " ", flat).split("\u2029"):
-                    buf = ""
-                    for part in _SPLIT.split(chunk):
-                        buf = f"{buf} {part}".strip()
-                        if not _ABBREV.search(buf):
-                            if len(buf) > 3:
-                                self.items.append(Sentence(d.doc_id, pno, buf))
-                            buf = ""
-                    if len(buf) > 3:
-                        self.items.append(Sentence(d.doc_id, pno, buf))
+                for mark, said in _sentences((text or "").translate(LIGATURES)):
+                    lead = lists.lead_for(mark, said)
+                    if len(said) > 3:
+                        self.items.append(Sentence(d.doc_id, pno, said, lead))
 
     def find(self, pattern: str | re.Pattern, also: str | re.Pattern | None = None, *, asked: bool = False) -> Sentence | None:
         """The first sentence matching both patterns; with `asked`, one that tells the bidder to give something."""
         rx = re.compile(pattern, re.I) if isinstance(pattern, str) else pattern
         rx2 = re.compile(also, re.I) if isinstance(also, str) else also
         for s in self.items:
-            if rx.search(s.text) and (rx2 is None or rx2.search(s.text)) and (not asked or _SUBMIT.search(s.text)):
+            if rx.search(s.text) and (rx2 is None or rx2.search(s.text)) and (not asked or ((s.lead or _SUBMIT.search(s.text)) and not _NOT_NOW.search(s.context))):
                 return s
         return None
 
@@ -86,12 +191,48 @@ def emd_rules(c: Corpus) -> dict[str, Any]:
         out["validity"], out["validities"] = stated[0], stated[:6]
     elif s := c.find(_EMD_WORD, r"valid|वैध"):
         out["validity_unread"] = s.cite()
-    rx = re.compile(r"in\s+favou?r\s+of\s+(?:the\s+)?[\"'“]?(?P<n>[A-Z][^;\"”]{4,140}?)[\"'”]?(?=\s*(?:,?\s*payable|\bpayable\b|;|(?<!\bNo)\.\s|\.$|\"|”|$|,?\s+(?:from|issued|valid|drawn|and\s+shall|as\s+per)\b))")
     for s in c.items:
-        if re.search(_EMD_WORD + r"|demand\s+draft|\bDD\b|\bFDR\b", s.text, re.I) and not re.search(r"performance", s.text, re.I) and (m := rx.search(s.text)):
-            out["beneficiary"] = {"name": m["n"].strip(" ,."), **s.cite()}
+        if re.search(_EMD_WORD + r"|demand\s+draft|\bDD\b|\bFDR\b|banker'?s?\s+cheque", s.context, re.I) and not re.search(r"performance", s.text, re.I) and (name := _payee(s.text)):
+            out["beneficiary"] = {"name": name, **s.cite()}
             break
+    if ways := emd_payment.read(c.items):
+        out["ways"] = ways
+    if sums := emd_payment.amounts(c.items):
+        out["amounts"] = sums
     return out
+
+
+_FAVOUR = re.compile(r"(?:in\s+(?:the\s+)?favou?r\s+of|favouring|in\s+the\s+name\s+of|(?:drawn|made|payable|pledged)\s+(?:to|in\s+favou?r\s+of))\s*[:\-–]?\s*(?:the\s+)?[\"'“‘]?(?=[A-Z])", re.I)
+_PAYEE_END = re.compile(r"[;\"”’\n(]|\.(?=\s|$)|,?\s*\b(?:payable|from|issued|valid|drawn|on\s+any|and\s+(?:shall|should|must|payable|valid|to\s+be|the)|as\s+(?:per|EMD|earnest)|towards|or\s+(?:an?|by|in|through|as)|with\s+(?:UTR|details|a\b|the)|in\s+the\s+(?:form|format|shape)|as\s+(?:mentioned|given|specified|prescribed|detailed)|shall|should|must|which|along\s+with|encashable|for\s+(?:an?\s+|the\s+)?"
+                        r"(?:amount|sum|EMD)|having|is\s+to|has\s+to|is\s+required|before|with\s+validity|by\s+(?:way|means)|through|of\s+(?:Rs|₹)|along)\b", re.I)
+
+
+# "In favour of the Authority", "in the name of the bidder": a role, not a name to write on an instrument.
+_NO_NAME = re.compile(r"^(?:Authority|Bidd(?:er|ing)|Tenderer|Beneficiary|Mode\s+of|Employer|Purchaser|Buyer|Contractor|Owner|JV|Joint\s+Venture|Firm|Company|Name\s+of|Department|Client|Bank|Agency|Lead)\b(?!\s+(?:of|[A-Z][a-z]+\s+[A-Z]))|"
+                      r"^Bidding|\bstamps?\b|Mode\s+of\s+Payment|^JV\b", re.I)
+
+
+def _payee(text: str) -> str | None:
+    """The name after "in favour of", with its short forms kept whole: "Registrar, I.I.T. Delhi"."""
+    m = next((x for x in _FAVOUR.finditer(text) if text[x.end():x.end() + 1].isupper()), None)
+    if not m or re.search(r"power\s+of\s+attorney|stamp\s+duty", text, re.I):
+        return None
+    rest = text[m.end():m.end() + 170]
+    end = len(rest)
+    for stop in _PAYEE_END.finditer(rest):
+        if stop.group() == "." and ends_in_abbreviation(rest[:stop.end()], rest[stop.end():].strip()) and rest[stop.end():].strip():
+            continue
+        end = stop.start()
+        # "PWD (B&R) Division" keeps its bracket.
+        if stop.group() == "(" and (b := re.match(r"\([^)]{1,20}\)\s*,?\s*[A-Z]", rest[stop.start():])) and b:
+            end = len(rest)
+            continue
+        break
+    name = rest[:end].strip(" ,-–'’")
+    if _NO_NAME.search(name):
+        return None
+    name = name if re.search(r"(?:[A-Z]\.){2,}$|\b(?:Ltd|Pvt|Co)\.$", name) else name.rstrip(".")
+    return name if len(name) > 3 else None
 
 
 _SIZE = re.compile(r"(?<![\w.])(?P<n>\d+(?:\.\d+)?)\s*(?P<u>MB|KB|GB|(?:mega|kilo|giga)\s*bytes?)\b", re.I)
@@ -241,7 +382,8 @@ def price_rules(c: Corpus) -> dict[str, Any]:
     """How the price is asked for: basis (percentage / item / lump sum), GST wording and the low-bid rule."""
     out: dict[str, Any] = {}
     for basis, rx in (("percentage", r"percentage\s+rate|percent(?:age)?\s+(?:above|below)|above\s*/\s*below|\bat\s+par\b"),
-                      ("item", r"\bitem\s+(?:wise\s+)?rate\b|item-?\s?wise\s+rate"), ("lump_sum", r"lump\s*-?\s*sum\s+(?:tender|bid|contract|basis|price|quote|offer)")):
+                      ("item", r"\bitem\s+(?:wise\s+)?rates?\b|item-?\s?wise\s+rate|\b(?:unit\s+)?rates?\s+(?:of|for|against|in\s+respect\s+of)\s+(?:each|every|all|individual|the\s+individual)\s+(?:and\s+every\s+)?(?:the\s+)?(?:\w+\s+)?items?\b|"
+                               r"\b(?:each|every|all\s+the)\s+items?\b[^.;]{0,40}\b(?:rates?|priced)\b|\bunit\s+rates?\b[^.;]{0,60}\bitems?\b|मद\s*-?\s*वार\s+दर|प्रत्येक\s+मद"), ("lump_sum", r"lump\s*-?\s*sum\s+(?:tender|bid|contract|basis|price|quote|offer)")):
         if s := c.find(rx):
             out["basis"] = {"value": basis, **s.cite()}
             break

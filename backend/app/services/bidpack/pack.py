@@ -33,7 +33,7 @@ logger = structlog.get_logger(__name__)
 READY, NEEDS_YOU, NEEDS_OTHER, AFTER_AWARD, LEFT_OUT = "ready", "needs_you", "needs_other", "after_award", "left_out"
 SKIP_CATEGORIES = {"boq", "prebid", "company"}
 ANSWERS_FACT = "bid_pack_answers"
-READER = "2"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
+READER = "3"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
 _MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.(?:value|share_value)|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
 _REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
 
@@ -42,6 +42,12 @@ class BadAnswer(ValueError):
     """An answer we cannot store; the message is for the user."""
 
 
+# Papers in which the firm itself declares something we cannot know.
+_DECLARES = {
+    "non_blacklisting": "Sign this only if it is true for your firm. If you were ever debarred, state it and take advice.",
+    "no_deviation": "Sign this only after you have read the conditions and every corrigendum on the portal.",
+    "works_in_hand": "Check that every running work is listed and the values are today's.",
+}
 WHO = {"ca": "your CA", "notary": "a notary", "bank": "your bank", "client": "your client", "oem": "the manufacturer"}
 
 
@@ -177,7 +183,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     # The look-back for similar works: the shortest is not safer, so take the longest the tender names.
     spans = [n for x in corpus.items if re.search(r"similar|(?:works?|contracts?)\s+(?:\w+\s+){0,3}(?:completed|executed)|(?:completed|executed)\s+(?:\w+\s+){0,4}works?|कार्य", x.text, re.I)
              and not re.search(r"turn\s*-?over|blacklist|debar|litigation|capacity", x.text, re.I) and (n := last_years(x.text))]
-    years = re.search(r"last\s+(three|five|3|5)\b[^.]{0,40}year", (corpus.find(r"turn\s*-?over", r"last\s+(?:three|five|3|5)") or tr.Sentence("", 0, "")).text, re.I)
+    years = next((n for x in corpus.items if re.search(r"turn\s*-?over|टर्नओवर", x.text, re.I) and (n := last_years(x.text)) and n <= 10), None)
     prof = build_profile(i.company_name, i.facts)
     # Papers a corrigendum was read from, by file, and the changes themselves for the narrative sections.
     names = [d.filename for d in i.documents if d.is_corrigendum]
@@ -185,7 +191,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
         "covers": find_covers(docs, tender.evaluation_type), "forms": forms, "asked": asked, "papers": papers,
         "rules": {"emd": tr.emd_rules(corpus), "files": tr.file_rules(corpus), "validity": tr.validity_days(corpus),
                   "capacity": tr.bid_capacity_formula(corpus), "price": tr.price_rules(corpus)},
-        "mse": mse, "work_years": max(spans, default=None), "turnover_years": 5 if years and years.group(1).lower() in ("five", "5") else 3,
+        "mse": mse, "work_years": max(spans, default=None), "turnover_years": years or 3,
         "corrigenda": names, "profile": prof.to_json(), "tender_values": tender_values(tender),
         "requirements": [{"text": (r.exact_snippet or r.title)[:400], "ref": r.clause_ref or (f"Page {r.page_number}" if r.page_number else "")}
                          for r in i.requirements if (r.category or "") == "technical" and r.is_mandatory and not r.is_superseded
@@ -264,7 +270,7 @@ def _emd_line(inst: Any, i: Inputs) -> str:
     if inst is None:
         return ""
     if inst.mode == "exempt":
-        return "We claim exemption from the Earnest Money Deposit. The supporting papers are enclosed."
+        return ""  # said with the claim itself, see assemble
     if not real(inst.reference_no):
         return ""
     how = {"online": "online transfer", "dd": "demand draft", "bg": "bank guarantee", "fdr": "fixed deposit receipt"}[inst.mode]
@@ -335,12 +341,15 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     if claim_mse and "mse_claim" not in prescribed:
         want["mse_claim"] = mse.get("quote")
     ctx = FormContext(
-        corrigenda=sources["corrigenda"], covers=len(covers), emd_line=_emd_line(inst, i), turnover_years=sources.get("turnover_years", 3),
+        corrigenda=sources["corrigenda"], covers=0 if sources["covers"].get("assumed") else len(covers), validity=(sources["rules"] or {}).get("validity"), emd_line=_emd_line(inst, i), turnover_years=sources.get("turnover_years", 3),
         period_years=str(i.tender.contract_period_years) if i.tender.contract_period_years else None, capacity=(sources["rules"] or {}).get("capacity"),
         asks_net_worth=any(p["id"] == "doc-net_worth" for p in sources["papers"]), asks_solvency=False, requirements=sources.get("requirements") or [],
-        mse_quote=(mse.get("quote") or {}).get("quote", ""))
-    if claim_mse and not ctx.emd_line:
-        ctx.emd_line = "We claim exemption from the Earnest Money Deposit as a Micro / Small Enterprise. Our request and Udyam certificate are enclosed."
+        mse_quote=(mse.get("quote") or {}).get("quote", "") if mse.get("sure") == "clear" else "", relief_as=mse.get("as") or "mse", startup_no=mse.get("startup_no") or "")
+    if claim_mse:
+        ctx.emd_line = "We claim exemption from the Earnest Money Deposit as a " + ("recognised startup. Our request and DPIIT certificate are enclosed." if ctx.relief_as == "startup" else
+                                                                                   "Micro / Small Enterprise. Our request and Udyam certificate are enclosed.")
+    elif inst is not None and inst.mode == "exempt":
+        ctx.emd_line = "We claim exemption from the Earnest Money Deposit."
     for spec in SPECS:
         if spec.id not in want or (spec.id == "compliance_sheet" and not ctx.requirements):
             continue
@@ -357,6 +366,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
                             "The writing service was busy. Press Update bid file to try again, free, or upload your own.", source=cite, ai=True))
                 continue
             note = "Drafted by AI from the tender. Read it and correct it before you sign."
+        elif spec.id in _DECLARES:
+            note = _DECLARES[spec.id]
         blocks = spec.build(Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None, due=i.tender.closing_at, work_years=sources.get("work_years")), ctx)
         finish(Item(spec.id, "standard", spec.title, cover_for(covers, spec.kind), state, note, needs=formal, source=cite, blocks=blocks, ai=spec.ai,
                     on_letterhead=spec.letterhead and not formal and ("all" if spec.id != "cover_letter" else True)), spec.third)
@@ -369,7 +380,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         elif inst is None:
             it.state, it.note = NEEDS_YOU, "Record your EMD in the EMD tracker and upload its scan here."
             if mse.get("outcome") == "exempt":
-                it.note += " Micro and small enterprises may be exempt, but this tender does not say so clearly. Ask the department before you rely on it."
+                it.note += " Your firm may be exempt, but this tender does not say so clearly. Ask the department before you rely on it."
         elif inst.mode != "online" or not real(inst.reference_no):
             it.state, it.note = NEEDS_YOU, "Upload the scan of the EMD instrument."
         finish(it)
@@ -383,8 +394,9 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         by_type.setdefault(d.doc_type, []).append(d)
     specs = {p.id: p for p in PAPERS}
     papers = list(sources["papers"])
-    if claim_mse and all(p["id"] != "doc-udyam" for p in papers):
-        papers.append({"id": "doc-udyam", "spec": "udyam", "title": specs["udyam"].title, "kind": "fee", "source": mse.get("quote")})
+    proof = "startup" if ctx.relief_as == "startup" else "udyam"
+    if claim_mse and all(p["id"] != f"doc-{proof}" for p in papers):
+        papers.append({"id": f"doc-{proof}", "spec": proof, "title": specs[proof].title, "kind": "fee", "source": mse.get("quote")})
     for p in papers:
         spec = specs.get(p.get("spec") or "")
         docs = sorted((d for t in (spec.doc_types if spec else ()) for d in by_type.get(t, [])), key=lambda d: d.created_at, reverse=True)
