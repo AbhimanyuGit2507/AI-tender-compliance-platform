@@ -243,6 +243,13 @@ class CorrigendumChangeRead(BaseModel):
     status: str = "pending"
     applied_at: datetime | None = None
     created_at: datetime
+    # For the screen: the tender detail this sets, its value before and after, and whether the user must type the new one
+    field_label: str | None = None
+    field_kind: Literal["date", "money", "days", "years"] | None = None
+    old_display: str | None = None
+    new_display: str | None = None
+    needs_value: bool = False
+    removes_condition: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 

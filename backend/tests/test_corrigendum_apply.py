@@ -1,0 +1,186 @@
+"""An accepted corrigendum change reaches the tender's dates and amounts, its conditions, the bid file and the verdict."""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.core.database import db_session
+from app.core.security import create_access_token, hash_password
+from app.main import app
+from app.models import (
+    CompanyFact,
+    CorrigendumChange,
+    CreditLedgerEntry,
+    GeneratedDocument,
+    KnowledgeChunk,
+    Notification,
+    Tenant,
+    Tender,
+    TenderDocument,
+    TenderRequirement,
+    User,
+)
+from app.services import corrigendum_apply as ca
+from app.services import credits as credits_svc
+from app.services.corrigendum_detector import detect_corrigendum_changes
+from app.services.llm_router import LLMResponse, LLMRouter
+
+TURNOVER_OLD = "Average annual turnover of last three financial years shall be at least Rs. 5 crore."
+TURNOVER_NEW = "Average annual turnover of last three financial years shall be at least Rs. 2 crore."
+TEXT = ("CORRIGENDUM No. 1\nThe last date of bid submission is extended to 15-12-2030 15:00 hrs\n"
+        "Earnest Money Deposit shall be read as Rs. 4,50,000\n" + TURNOVER_NEW)
+
+
+async def setup(monkeypatch, changes, *, paid=True, text=TEXT):
+    async def complete(self, tier, messages, **kw):
+        return LLMResponse(content=json.dumps({"changes": changes}), model_id="fake", tier=tier, input_tokens=1, output_tokens=1, latency_ms=1,
+                           cost_inr=0.0)
+    monkeypatch.setattr(LLMRouter, "complete", complete)
+    tenant, user, tid, doc, nit = (uuid.uuid4() for _ in range(5))
+    async with db_session() as db:
+        db.add(Tenant(id=tenant, name="Corr Infra", credit_balance=100))
+        await db.flush()
+        db.add(User(id=user, tenant_id=tenant, role="owner", email=f"c_{uuid.uuid4().hex[:8]}@example.in", password_hash=hash_password("Password123!")))
+        db.add(Tender(id=tid, tenant_id=tenant, title="Road work", status="ready", closing_at=datetime(2030, 11, 30, 15, 0), emd_inr=900000,
+                      estimated_value_inr=45000000, summary_jsonb={}))
+        await db.flush()
+        for d, cat in ((nit, "nit"), (doc, "corrigendum")):
+            db.add(TenderDocument(id=d, tenant_id=tenant, tender_id=tid, filename=f"{cat}.pdf", storage_key=f"x/{d}", doc_category=cat))
+        await db.flush()
+        req = TenderRequirement(id=uuid.uuid4(), tenant_id=tenant, tender_id=tid, category="financial", title="Average annual turnover",
+                                exact_snippet=TURNOVER_OLD, is_mandatory=True, clause_ref="4.2", page_number=3, citation_status="verified",
+                                source_doc_id=nit)
+        db.add(req)
+        db.add(KnowledgeChunk(tenant_id=tenant, tender_id=tid, doc_id=nit, chunk_index=0, page_number=3, clause_ref="4.2", content=TURNOVER_OLD))
+        db.add(KnowledgeChunk(tenant_id=tenant, tender_id=tid, doc_id=doc, chunk_index=0, page_number=1, content=text))
+        for y in (2028, 2029, 2030):
+            db.add(CompanyFact(tenant_id=tenant, fact_category="financial", fact_key=f"turnover_fy{y}", numeric_value=30000000, source_type="manual",
+                               verification_status="verified", json_payload={"year": y}))
+        if paid:
+            await credits_svc.charge(db, tenant, user, "eligibility", tid)
+        await db.commit()
+        rid = req.id
+    async with db_session() as db:
+        n = await detect_corrigendum_changes(db, tenant, tid, doc, text)
+        await db.commit()
+    return tenant, {"Authorization": f"Bearer {create_access_token(user, tenant, 'owner')}"}, tid, doc, rid, n
+
+
+def change(name, text, idx=None):
+    return {"field_name": name, "original_text": "", "updated_text": text, "impact_type": "major", "impact_summary": "x", "requirement_index": idx}
+
+
+ALL = [change("Bid submission end date", "The last date of bid submission is extended to 15-12-2030 15:00 hrs"),
+       change("EMD", "Earnest Money Deposit shall be read as Rs. 4,50,000"), change("Turnover", TURNOVER_NEW, 0)]
+
+
+def client():
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+
+
+@pytest.mark.asyncio
+async def test_accepting_updates_values_conditions_bid_file_and_verdict_for_free(monkeypatch):
+    tenant, h, tid, doc, rid, n = await setup(monkeypatch, ALL)
+    assert n == 3
+    async with db_session() as db:
+        db.add(GeneratedDocument(tenant_id=tenant, tender_id=tid, doc_type="all", status="ready"))
+        await db.commit()
+        spent = len((await db.execute(select(CreditLedgerEntry).where(CreditLedgerEntry.tenant_id == tenant))).scalars().all())
+    async with client() as c:
+        rows = (await c.get(f"/api/corrigendum/{tid}", headers=h)).json()
+        by = {r["field_name"]: r for r in rows}
+        assert by["EMD"]["old_display"] == "₹9 lakh" and by["EMD"]["new_display"] == "₹4.5 lakh" and by["EMD"]["page_number"] == 1
+        assert by["Bid submission end date"]["new_display"] == "15 Dec 2030, 15:00"
+        assert by["Turnover"]["target_req_id"] == str(rid)
+        before = (await c.get(f"/api/compliance/{tid}", headers=h)).json()
+        assert before["eligibility_verdict"] != "ELIGIBLE"
+        res = await c.post(f"/api/corrigendum/{tid}/apply", headers=h, json={"change_ids": [r["id"] for r in rows]})
+        assert res.status_code == 200, res.text
+        out = res.json()
+        assert out["applied"] == 3 and out["bid_file_stale"] and out["superseded_requirements"] == 1 and out["superseded_chunks"] == 1
+        after = (await c.get(f"/api/compliance/{tid}", headers=h)).json()
+        again = await c.post(f"/api/corrigendum/{tid}/apply", headers=h, json={"change_ids": [rows[0]["id"]]})
+        assert again.status_code == 409
+    [row] = [i for i in after["items"] if i["requirement"]["title"] == "Average annual turnover"]
+    assert row["status"] == "COMPLIANT" and row["requirement"]["exact_snippet"] == TURNOVER_NEW
+    async with db_session() as db:
+        t = await db.get(Tender, tid)
+        assert t.closing_at == datetime(2030, 12, 15, 15, 0) and float(t.emd_inr) == 450000
+        assert t.summary_jsonb["citations"]["emd"]["page_number"] == 1 and t.summary_jsonb["corrigendum_values"]["emd_inr"]["old"] == 900000
+        assert t.summary_jsonb["bid_file_stale"]["since"]
+        old = await db.get(TenderRequirement, rid)
+        assert old.is_superseded and old.superseded_by_id
+        notes = (await db.execute(select(Notification).where(Notification.tenant_id == tenant))).scalars().all()
+        assert {x.dedupe_key.split(":")[0] for x in notes} == {"corr-found", "corr-applied"}
+        assert len((await db.execute(select(CreditLedgerEntry).where(CreditLedgerEntry.tenant_id == tenant))).scalars().all()) == spent
+
+
+@pytest.mark.asyncio
+async def test_value_that_cannot_be_read_is_asked_and_nothing_is_half_applied(monkeypatch):
+    text = "CORRIGENDUM\nLast date of bid submission is changed to 10-12-2030 or 12-12-2030 as notified on the portal"
+    _, h, tid, *_ = await setup(monkeypatch, [change("Last date", text.split("\n")[1])], text=text)
+    async with client() as c:
+        [r] = (await c.get(f"/api/corrigendum/{tid}", headers=h)).json()
+        assert r["needs_value"] and r["new_display"] is None
+        assert (await c.post(f"/api/corrigendum/{tid}/apply", headers=h, json={"change_ids": [r["id"]]})).status_code == 422
+        async with db_session() as db:
+            assert (await db.get(Tender, tid)).closing_at == datetime(2030, 11, 30, 15, 0)
+        ok = await c.post(f"/api/corrigendum/{tid}/apply", headers=h, json={"change_ids": [r["id"]], "values": {r["id"]: "2030-12-12T17:00"}})
+        assert ok.status_code == 200
+    async with db_session() as db:
+        assert (await db.get(Tender, tid)).closing_at == datetime(2030, 12, 12, 17, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_number_the_corrigendum_does_not_have_is_dropped(monkeypatch):
+    *_, n = await setup(monkeypatch, [change("Bid submission end date", "The last date of bid submission is extended to 25-12-2030 15:00 hrs")])
+    assert n == 0
+
+
+@pytest.mark.asyncio
+async def test_dismissing_keeps_the_tender_and_reading_again_keeps_the_decision(monkeypatch):
+    tenant, h, tid, doc, rid, _ = await setup(monkeypatch, ALL)
+    async with client() as c:
+        rows = (await c.get(f"/api/corrigendum/{tid}", headers=h)).json()
+        assert (await c.post(f"/api/corrigendum/{tid}/apply", headers=h, json={"dismiss": [r["id"] for r in rows]})).json()["dismissed"] == 3
+    async with db_session() as db:
+        assert float((await db.get(Tender, tid)).emd_inr) == 900000 and not (await db.get(TenderRequirement, rid)).is_superseded
+        assert await detect_corrigendum_changes(db, tenant, tid, doc, TEXT) == 0
+        await db.commit()
+        assert {s for s in (await db.execute(select(CorrigendumChange.status).where(CorrigendumChange.tender_id == tid))).scalars()} == {"dismissed"}
+
+
+@pytest.mark.asyncio
+async def test_other_company_cannot_apply_and_unpaid_check_is_not_run(monkeypatch):
+    _, _, tid, *_ = await setup(monkeypatch, ALL, paid=False)
+    _, other, *_ = await setup(monkeypatch, [])
+    async with client() as c:
+        assert (await c.post(f"/api/corrigendum/{tid}/apply", headers=other, json={"change_ids": [str(uuid.uuid4())]})).status_code == 404
+    async with db_session() as db:
+        assert "eligibility_verdict" not in ((await db.get(Tender, tid)).summary_jsonb or {})
+
+
+@pytest.mark.parametrize("text,gone", [
+    ("Clause 4.5 regarding JV experience stands deleted", True), ("Clause 4.5 is deleted and replaced with ISO 9001 certificate", False),
+    ("Clause 4.5 is deleted. Turnover of Rs. 5 crore is needed", False), ("Clause 4.5 is revised", False),
+])
+def test_deletion_needs_nothing_in_its_place(text, gone):
+    assert ca.is_deletion(text) is gone
+
+
+@pytest.mark.parametrize("name,text,old,key,new", [
+    ("Pre-bid meeting date", "Pre-bid meeting will be held on 05/12/2030", None, "pre_bid_meeting_date", "2030-12-05"),
+    ("Closing date", "Date of submission 10/12/2030 instead of 30/11/2030", "2030-11-30T15:00", "closing_at", "2030-12-10T15:00"),
+    ("EMD", "EMD Rs. 9,00,000 is revised to Rs. 4,50,000", 900000, "emd_inr", 450000), ("EMD", "EMD Rs. 1 lakh or Rs. 2 lakh", None, "emd_inr", None),
+    ("Completion period", "Time of completion is 18 months", 1.0, "contract_period_years", 1.5), ("Opening date", "Technical bid opening on 10/12/2030", None, None, None),
+])
+def test_field_and_value_are_read_by_rule(name, text, old, key, new):
+    f = ca.field_of(name, text)
+    assert (f.key if f else None) == key
+    if f:
+        assert ca.read_value(f, text, old) == new
