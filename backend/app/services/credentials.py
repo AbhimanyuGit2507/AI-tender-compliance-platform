@@ -50,7 +50,7 @@ LABEL = {
 PERPETUAL = {"gst", "pan", "tan", "udyam", "epf", "esic", "startup", "incorporation", "iec", "partnership", "gem", "ptax"}
 
 _SIMPLE: tuple[tuple[str, str], ...] = (
-    ("gst", r"\bgst(?:in|n)?\b|goods\s+(?:and|&)\s+services?\s+tax|जीएसटी"),
+    ("gst", r"\bgst(?:in|n)?\b|goods\s+(?:and|&)\s+services?\s+tax|जीएसटी|(?:माल|वस्तु)\s+(?:एवं|और|तथा|व)\s+सेवा\s*कर"),
     ("pan", r"\bpan\b(?!\s*-?\s*india)|permanent\s+account\s+number|\bregistered\s+with\s+(?:the\s+)?income\s*-?\s*tax\s+department|पैन|स्थायी\s+(?:खाता|लेखा)\s+(?:संख्या|क्रमांक|नंबर)"),
     ("tan", r"\btan\b(?!\s*k)"),
     ("udyam", r"\budyam\b|\bmsme\b|\bmses?\b|उद्यम"),
@@ -274,7 +274,7 @@ def parse(text: str | None) -> list[list[Credential]]:
         if groups and groups[-1][0].kind == cred.kind and re.fullmatch(
                 r"[^.;]{0,12}?(?:\bor\b|/)[^.;]{0,12}?", between, re.I):
             groups[-1].append(cred)
-        elif groups and {groups[-1][-1].kind, cred.kind} <= _QUALITY and re.fullmatch(r"\s*(?:certif\w+\s*)?(?:/|,|\bor\b)[^.;&]{0,12}", between, re.I) and not re.search(r"\band\b", between, re.I):
+        elif groups and {groups[-1][-1].kind, cred.kind} <= _QUALITY and re.search(r"(?:^|\b(?:gmp|bis|ce)\b)\s*(?:certif\w+\s*)?(?:/|,|\bor\b)[^.;&]{0,12}$", between, re.I) and not re.search(r"\band\b", between, re.I):
             groups[-1].append(cred)          # "WHO, GMP/CE certificate": any one mark of quality
         elif [cred] not in groups:
             groups.append([cred])

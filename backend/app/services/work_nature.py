@@ -27,7 +27,7 @@ _T: dict[str, tuple[str, ...]] = {
     "irrigation": (r"irrigation", r"canals?", r"dams?", r"barrages?", r"weirs?", r"embankments?", r"distributar\w+",
                    r"nahar", r"bandh", r"सिंचाई", r"नहर", r"बांध", r"बाँध", r"anicuts?"),
     "electrical": (r"electri\w*", r"sub\s*-?\s*stations?", r"transformers?", r"transmission\s+lines?", r"street\s*lights?",
-                   r"\b(?:lt|ht|ehv)\s+lines?", r"wiring", r"feeders?", r"switch\s*gears?", r"d\.?\s*g\.?\s+sets?", r"diesel\s+generat\w+", r"generating\s+sets?", r"\brmu\b", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
+                   r"\b(?:lt|ht|ehv)(?:\s*/\s*(?:lt|ht))?\s+(?:overhead\s+|over\s+head\s+)?lines?", r"\b(?:lt|ht)\s+(?:under\s*-?\s*ground\s+)?cables?", r"\bdtcs?\b", r"wiring", r"feeders?", r"switch\s*gears?", r"d\.?\s*g\.?\s+sets?", r"diesel\s+generat\w+", r"generating\s+sets?", r"\brmu\b", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
     "steel": (r"steel\s+(?:structures?|girders?|truss\w*|sheds?|bridges?)", r"structural\s+steel", r"\bpeb\b", r"girders?"),
     "solar": (r"solar", r"photo\s*voltaic", r"सोलर", r"सौर"),
     "railway": (r"permanent\s+way", r"track\s+(?:linking|laying|renewal)", r"gauge\s+conversion", r"\bohe\b",
@@ -57,7 +57,7 @@ _REPAIR_RE = re.compile(r"\brepairs?\b|\brenovation\b|\bmaintenance\b|\brehabili
 # "Construction of school building at Ring Road, Pune": what follows the place word names the place, not the work.
 _PLACE_RE = re.compile(r"\s(?:at|near|opposite|opp\.?|behind|adjacent\s+to|adjoining|along|situated|located|"
                        r"within|under)\s", re.I)
-_DEF_RE = re.compile(r"similar\s+(?:nature\s+(?:of\s+)?)?(?:completed\s+)?works?\b[^.;]{0,40}?\b(?:means?|shall\s+mean|"
+_DEF_RE = re.compile(r"similar\s*\*?\s+(?:nature\s+(?:of\s+)?)?(?:completed\s+)?works?\b[^.;]{0,40}?\b(?:means?|(?<=similar\sworks\s)are\s+(?=construction|supply|providing|laying|execution|erection|repair|maintenance|design|installation)|shall\s+mean|"
                      r"is\s+defined\s+as|are\s+defined\s+as|refers?\s+to|includes?|:)\s*(?P<d>.{5,400})", re.I | re.S)
 _PREP_RE = re.compile(r"\s(?:of|in|for|to|on)\s", re.I)
 _EXTRA_RE = re.compile(r"\b(?:including|along\s+with|together\s+with|with)\b", re.I)
@@ -132,7 +132,7 @@ def outside(name: str, category: str | None, definitions: list[str]) -> bool:
         return False
     for d in definitions:
         core = _EXTRA_RE.split(re.split(r"(?<=[a-z)])[.;](?:\s|$)", _ROAD_BRIDGE_RE.sub("bridge", d))[0], maxsplit=1)[0]
-        items = [i for i in re.split(r",|/|\bor\b|\band\b|&", core, flags=re.I) if re.search(r"[a-z\u0900-\u0963]{3}", i, re.I)]
+        items = [i for i in re.split(r",|/|\bor\b|\band\b|&", core, flags=re.I) if re.search(r"[a-z\u0900-\u0963]{3}", i, re.I) and (_kinds(i) or _things(i))]      # "launching / de-launching of": an act, no kind
         kinds = [_kinds(i) for i in items]
         if not items or _OPEN_LIST_RE.search(core) or not all(kinds) or any("civil" in k or k & have for k in kinds):
             return False
@@ -215,7 +215,7 @@ def same_thing(name: str, wanted: str | None, tender_title: str | None = None) -
     return False
 
 
-def compare(name: str, category: str | None, need: Nature) -> tuple[bool, str]:
+def compare(name: str, category: str | None, need: Nature, work_is_repair: bool = False) -> tuple[bool, str]:
     """(is_similar, reason). False means "cannot count this work without a person looking", with the reason."""
     have = nature_of(name)
     kinds, from_list = set(have.kinds), False
@@ -236,6 +236,6 @@ def compare(name: str, category: str | None, need: Nature) -> tuple[bool, str]:
         if kinds & need.kinds:
             return False, f"it is listed as {Nature(frozenset(kinds)).label} work and the tender needs {need.label} work"
         return False, f"it is {Nature(frozenset(kinds)).label} work and the tender needs {need.label} work"
-    if have.repair and not need.repair:
+    if have.repair and not need.repair and not work_is_repair:
         return False, "it is a repair or maintenance work and the tender is for new work"
     return True, ""

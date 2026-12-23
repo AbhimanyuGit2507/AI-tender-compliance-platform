@@ -75,6 +75,13 @@ def maker(text: str, company: Any) -> Answer | None:
 _OFFICE_RE = re.compile(r"\b(?P<kind>(?:registered|head|corporate|principal|regional|branch|local|project|service)?)\s*(?:/\s*\w+\s+)?(?:offices?|service\s+cent(?:re|er)s?|establishments?)\s+(?:\w+\s+){0,2}?(?:in|at|within|located\s+(?:in|at)|situated\s+(?:in|at))\s+"
                         r"(?P<where>(?:the\s+)?(?:state\s+of\s+|city\s+of\s+|district\s+of\s+)?(?-i:[A-Z])[\w/]*(?:(?:\s*(?:/|,|\bor\b|&)\s*|\s+)(?-i:[A-Z])[\w/]*)*)", re.I)
 _NCR = ("delhi", "new delhi", "ncr", "noida", "greater noida", "gurgaon", "gurugram", "ghaziabad", "faridabad")
+# The State of the cities that offices are most often asked in.
+_CITY_STATE = {**{c: "delhi" for c in ("delhi", "new delhi")}, **{c: "uttar pradesh" for c in ("noida", "greater noida", "ghaziabad", "lucknow", "kanpur", "varanasi", "agra", "prayagraj", "meerut")}, **{c: "haryana" for c in ("gurugram", "faridabad", "panipat", "karnal")},
+               **{c: "maharashtra" for c in ("mumbai", "pune", "nagpur", "nashik", "thane", "solapur", "kolhapur", "amravati")}, **{c: "karnataka" for c in ("bengaluru", "mysuru", "hubballi", "mangaluru")}, **{c: "tamil nadu" for c in ("chennai", "coimbatore", "madurai", "salem")},
+               **{c: "telangana" for c in ("hyderabad", "warangal")}, **{c: "andhra pradesh" for c in ("visakhapatnam", "vijayawada", "guntur", "tirupati")}, **{c: "west bengal" for c in ("kolkata", "howrah", "siliguri", "durgapur")}, **{c: "gujarat" for c in ("ahmedabad", "surat", "vadodara", "rajkot", "gandhinagar")},
+               **{c: "rajasthan" for c in ("jaipur", "jodhpur", "kota", "udaipur", "ajmer")}, **{c: "madhya pradesh" for c in ("bhopal", "indore", "jabalpur", "gwalior")}, **{c: "bihar" for c in ("patna", "gaya", "muzaffarpur")}, **{c: "jharkhand" for c in ("ranchi", "jamshedpur", "dhanbad")},
+               **{c: "odisha" for c in ("bhubaneswar", "cuttack", "rourkela")}, **{c: "assam" for c in ("guwahati", "dibrugarh", "silchar")}, **{c: "kerala" for c in ("kochi", "thiruvananthapuram", "kozhikode")}, **{c: "chhattisgarh" for c in ("raipur", "bilaspur", "bhilai")},
+               **{c: "punjab" for c in ("ludhiana", "amritsar", "jalandhar", "mohali")}, "dehradun": "uttarakhand", "haridwar": "uttarakhand", "shillong": "meghalaya", "agartala": "tripura", "imphal": "manipur", "shimla": "himachal pradesh", "panaji": "goa", "puducherry": "puducherry"}
 _CITY_ALIAS = {"bombay": "mumbai", "bangalore": "bengaluru", "calcutta": "kolkata", "madras": "chennai", "poona": "pune", "gauhati": "guwahati", "pondicherry": "puducherry", "gurgaon": "gurugram"}
 
 
@@ -93,11 +100,13 @@ def office(text: str, company: Any) -> Answer | None:
     if not company.location:
         return Answer("NEEDS_REVIEW", need, "Your office address is not in your papers.", "Add your address in Company › Details, then check again.")
     mine, wanted = _places(company.location), _places(asked)
-    if any(w == p for w in wanted for p in mine):
+    if any(w == p for w in wanted for p in mine) or wanted == ["india"] or any(w == _CITY_STATE.get(p) for w in wanted for p in mine):
         return Answer("COMPLIANT", need, f"Your address in Company › Details is {company.location}.", have=company.location, proof=f"Address: {company.location}")
-    my_state, their_states = state_in(company.location), {s for w in wanted if (s := state_in(w))}
-    # A city is only known to be another one when the address names its own city as well.
-    elsewhere = bool(their_states) and bool(my_state) and my_state not in their_states and all(state_in(w) for w in wanted) or not their_states and len(mine) > 1
+    home = lambda p: _CITY_STATE.get(p) or state_in(p)  # noqa: E731
+    my_state = next((s for p in mine if (s := home(p))), "")
+    # Only places we know can be told apart: another State, or another city of the same State when both cities are known.
+    my_city = next((p for p in mine if p in _CITY_STATE), None)
+    elsewhere = bool(my_state) and all(home(w) and (home(w) != my_state or w in _CITY_STATE and my_city) for w in {_CITY_ALIAS.get(w, w) for w in wanted} - {"ncr"})
     if kind in ("registered", "head", "corporate", "principal") and elsewhere:
         return Answer("NON_COMPLIANT", need, f"The tender wants a {kind} office in {asked}. Your address is {company.location}.", "If your registered office is in that place, correct the address in Company › Details.", company.location)
     return Answer("NEEDS_REVIEW", need, f"Your address is {company.location}. Your papers do not show another office in {asked}.", f"Confirm if you have an office in {asked}.", company.location)
@@ -108,7 +117,7 @@ def office(text: str, company: Any) -> Answer | None:
 _AGE = r"(?:for\s+|since\s+|of\s+|from\s+)?(?:a\s+)?(?:the\s+)?(?:at\s*least\s+|atleast\s+|last\s+|past\s+|minimum\s+(?:period\s+)?(?:of\s+)?|(?:a\s+)?period\s+of\s+|not\s+less\s+than\s+|more\s+than\s+)*"
 _YEARS = r"(?:consecutive\s+)?(?:financial\s+)?(?:years?|yrs?)\b"
 _STANDING = r"(?:existence|business|operation|market|trade|industry|incorporat\w+|establish\w+|registered|standing|experience|field)"
-_AGE_RES = (re.compile(rf"\b{_STANDING}\b[^.;]{{0,120}}?\b{_AGE}{_N}\s*{_YEARS}", re.I),
+_AGE_RES = (re.compile(rf"\b{_STANDING}\b[^.;]{{0,200}}?\b{_AGE}{_N}\s*{_YEARS}", re.I),
             re.compile(rf"\b{_N}\s*{_YEARS}['’]?\s*(?:of\s+|in\s+)?(?:[\w/&-]+\s+){{0,4}}?{_STANDING}\b", re.I))
 # Existing as a company, and nothing about what it did in that time.
 _ONLY_AGE_RE = re.compile(rf"\b(?:in\s+existence|in\s+operation|incorporated|established|registered)\b\s*(?:in\s+india\s+)?{_AGE}{_N}\s*{_YEARS}|\b{_N}\s*{_YEARS}\s*(?:old|of\s+existence|in\s+existence)\b", re.I)
@@ -116,9 +125,14 @@ _ONLY_AGE_RE = re.compile(rf"\b(?:in\s+existence|in\s+operation|incorporated|est
 
 def years_asked(text: str) -> int | None:
     for rx in (*_AGE_RES, _ONLY_AGE_RE):
-        if m := rx.search(text):
-            return number(next(g for g in m.groups() if g))
+        for m in rx.finditer(text):
+            # "works completed during the last 7 years" is a period to look in, not an age.
+            if not _PERIOD_BEFORE_RE.search(m.group(0)):
+                return number(next(g for g in m.groups() if g))
     return None
+
+
+_PERIOD_BEFORE_RE = re.compile(r"\b(?:during|in|within|over)\s+(?:the\s+)?(?:last|past|preceding|previous|immediate)\b[^.;]{0,30}$", re.I)
 
 
 def only_age(text: str) -> bool:

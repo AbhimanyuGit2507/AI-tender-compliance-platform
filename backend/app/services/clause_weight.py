@@ -43,6 +43,11 @@ _TURNS_RE = re.compile(r"\b(?:only|alone|solely|exclusively|purely|except\w*|exc
 _TOKEN_RE = re.compile(r"[a-z]+(?:['’][a-z]+)?|\d+(?:[.,]\d+)*|[ऀ-ॣ]+", re.I)
 
 
+# "last 3 years' annual reports", "balance sheets including profit and loss accounts", "in each audit report": papers and their years.
+_PAPERS_RE = re.compile(r"^\W*(?:(?:the\s+)?bidders?\s+)?(?:(?:shall|should|must|to)\s+)?(?:furnish|submit|upload|enclose|attach|provide)\s+(?:the\s+)?(?:last|past|previous|preceding)\s+\d+\s+(?:financial\s+)?years?['’]?\W*$|"
+                        r"\b(?:including\s+)?profit\s*(?:and|&)\s*loss\s+(?:accounts?|statements?)|\b(?:each|every|all|any|both)\s+(?=(?:the\s+)?(?:audit\w*|reports?|statements?|balance\s+sheets?|documents?|pages?|copy|copies)\b)", re.I)
+
+
 def used_dates_out(piece: str, used: Iterable[date]) -> str:
     """The piece without the dates the rules already worked with: the closing date, the end of the last year that counts."""
     known = set(used)
@@ -54,7 +59,7 @@ def used_dates_out(piece: str, used: Iterable[date]) -> str:
 
 def carries(piece: str, used: Iterable[date] = ()) -> bool:
     """False when nothing in the piece could be a condition."""
-    left = used_dates_out(piece, used)
+    left = _PAPERS_RE.sub(" ", used_dates_out(piece, used))
     words = [w.lower().replace("’", "'") for w in _TOKEN_RE.findall(left)]
     if all(len(w) < 2 and w != "e" and not w.isdigit() or w in ("no", "yes") for w in words):      # a list mark, a stray letter, "No"; but "e-" opens a word
         return False

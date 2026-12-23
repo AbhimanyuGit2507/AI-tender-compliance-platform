@@ -102,7 +102,7 @@ certificates statutory auditor auditors signed issued seal books finance annual 
 _VOCAB: dict[str, frozenset[str]] = {
     "turnover": _CERTIFIED | _words("""turnover turn over average avg annual annually yearly gross achieved achieve attained during financially capability capacity standing contractual period number
         work revenue operations contractor's bidder's estimated cost value put receipts business turnovers
-        औसत वार्षिक टर्नओवर कारोबार वित्तीय"""),
+        औसत वार्षिक टर्नओवर टर्न ओवर सकल कारोबार वित्तीय"""),
     "net_worth": _CERTIFIED | _words("net worth networth financially capability capacity standing"),
     "solvency": _words("""solvency solvent certificate certificates bank banks banker bankers bankers' issued certified amounting worth financially capability capacity standing
         letter current valid commercial schedule estimated cost put
@@ -141,7 +141,7 @@ _BID_DAY = (r"\b(?:as\s+)?(?:on|at|upto|up\s+to|till|as\s+on|as\s+of)\s+(?:the\s
             r"(?:submission|opening|closing|receipt)(?:\s+of\s+(?:the\s+)?(?:bid|tender|offer)s?)?")
 _DAYS = tuple(re.compile(p, re.I) for p in (_AUDIT_DAY, _LAST_AUDIT, _BID_DAY, r"\bone\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)"))
 _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for p in v) for k, v in {
-    "turnover": (_AUDIT_DAY, _LAST_AUDIT, r"\bturn\s+over\b", r"\bunique\s+document\s+identification\s+number\b(?:\s*\(\s*udin\s*\))?(?:\s+of\s+(?:the\s+|a\s+)?(?:practi[sc]ing\s+)?(?:chartered\s+accountant|ca|statutory\s+auditor))?", r"\b(?:in|on|from)\s+(?:maintenance\s*(?:/|and|or)\s*)?(?:all\s+classes\s+of\s+)?(?:civil\s+)?(?:engineering\s+)?construction\s+works?\b(?:\s+only)?", r"\bequal\s+to\b",
+    "turnover": (_AUDIT_DAY, _LAST_AUDIT, r"\bturn\s+over\b", r"\bunique\s+document\s+identification\s+number\b(?:\s*\(\s*udin\s*\))?(?:\s+of\s+(?:the\s+|a\s+)?(?:practi[sc]ing\s+)?(?:chartered\s+accountant|ca|statutory\s+auditor))?", r"\b(?:in|on|from)\s+(?:maintenance\s*(?:/|and|or)\s*)?(?:all\s+classes\s+of\s+)?(?:civil\s+)?(?:engineering\s+)?construction\s+works?\b(?:\s+only)?", r"\bequal\s+to\b", r"औसत\s+निकालने\s+के\s+लिए\s+उस\s+वर्ष\s+पर\s+भी\s+विचार\s+किया\s+जाए?गा,?\s*जिसमें\s+कोई\s+टर्न\s*-?\s*ओवर\s+नहीं\s+दिखाया(?:\s+गया)?(?:\s+(?:है|हो))?",
                  r"\b(?:shall\s+)?means?\s+(?:the\s+)?(?:total\s+)?revenue\s+from\s+operations?\b(?:\s*(?:as\s+)?(?:incorporated|shown|reflected|reported)\s+in\s+(?:the\s+)?profit\s*(?:&|and)\s*loss\s+account)?(?:\s*,?\s*(?:excluding|but\s+excludes?)\s+(?:the\s+)?other\s+income)?(?:\s*,?\s*(?:e\.?\s*g\.?|such\s+as|like)\s*,?\s*(?:sale\s+of\s+(?:fixed\s+)?assets|interest|dividend|rent)(?:\s*(?:,|and|or)\s*(?:sale\s+of\s+(?:fixed\s+)?assets|interest|dividend|rent))*)?", r"\b(?:shall\s+be\s+)?(?:calculated|computed|worked\s+out|taken)\s+as\s+(?:an?\s+|the\s+)?average\s+of\s+[“\"‘']?(?:the\s+)?total\s+contractual\s+payments?[”\"’']?", r"\(?\s*(?:excluding|exclusive\s+of|net\s+of)\s+gst\s*\)?", r"\bon\s+construction\s+works?\b", r"\byears?\s+in\s+which\s+no\s+turn\s*-?\s*over\s+is\s+shown\s+(?:would|will|shall)\s+also\s+be\s+considered\s+for\s+working\s+out\s+the\s+average", PCT_OF_BASE_RE.pattern,
                  r"\(\s*(?:rs\.?|₹|inr)?\s*in\s+(?:lakhs?|lacs?|crores?)\s*\)"),
     "net_worth": (_AUDIT_DAY, _LAST_AUDIT, _BID_DAY, PCT_OF_BASE_RE.pattern, r"\bas\s+on\s+(?:the\s+)?last\s+day\s+of\s+(?:the\s+)?(?:previous|preceding|last)\s+(?:financial\s+)?year",
@@ -153,7 +153,7 @@ _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for 
     "bid_capacity": (r"\bat\s+(?:the\s+)?current\s+price\s+level", r"\bmore\s+than\s+(?=(?:the\s+)?(?:total\s+)?(?:bid|estimated|tender|amount|value))", r"\bin\s+any\s+one\s+(?:of\s+(?=(?:the\s+)?(?:last|preceding|previous)\b|\x01)|(?=\x01)|(?:financial\s+)?year\b)",
                      r"\bduring\s+(?:the\s+)?(?:next\s+)?n\s+years?|\bduring\s+(?:the\s+)?(?:completion\s+)?period\s+of\s+completion\b|\bfor\s+(?:which\s+)?(?:the\s+)?(?:bids?|tenders?)\s+(?:is|are|has\s+been)?\s*invited",
                      r"\bas\s+well\s+as\b", r"\bonly\s+if\b", r"\bnext\b(?=[^.;]{0,20}\byears?)"),
-    "similar_work": (r"(?<![ऀ-ॿ])(?:अथवा|या)(?=\s*(?:\(\s*\w\s*\)\s*)?(?:कोई\s+)?(?:एक|दो|तीन|\d)\s+(?:[ऀ-ॿ]+\s+){0,2}कार्य)", r"\bcarried\s+out\b", r"\beach\s+work\s+executed\b", r"\btechnical\s+(?:capacity|capability)\b", r"\bof\s+(?:the\s+)?(?:ecv|ecpt|pac)\b", r"\bsimilar\s+nature\s+(?:shall\s+|would\s+)?means?\b", r"\bof\s+aggregate\s+(?=value|cost|amount)", r"\bof\s+magnitude\b", r"\b(?:one|a)\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)", r"\bnon\s*-?\s*(?:cpwd\s+)?(?:registered|enlisted)\s+(?:contractors?|bidders?|firms?)\b", r"\b(?:any\s+(?:one\s+)?|either\s+(?:one\s+)?|one\s+)of\s+the\s+(?:following|above|below)(?:\s+(?:criteria|conditions|options))?|\beither\b", r"\bcompleted\s+or\s+substantially\s+completed\b",
+    "similar_work": (r"(?<![ऀ-ॿ])(?:अथवा|या)(?=\s*(?:\(\s*\w\s*\)\s*)?(?:कोई\s+)?(?:एक|दो|तीन|\d)\s+(?:[ऀ-ॿ]+\s+){0,2}कार्य)", r"\bcarried\s+out\b", r"\bequivalent\s+to\s+(?:an?\s+|the\s+)?amount\s+of\b", r"\beach\s+work\s+executed\b", r"\btechnical\s+(?:capacity|capability)\b", r"\bof\s+(?:the\s+)?(?:ecv|ecpt|pac)\b", r"\bsimilar\s+nature\s+(?:shall\s+|would\s+)?means?\b", r"\bof\s+aggregate\s+(?=value|cost|amount)", r"\bof\s+magnitude\b", r"\b(?:one|a)\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)", r"\bnon\s*-?\s*(?:cpwd\s+)?(?:registered|enlisted)\s+(?:contractors?|bidders?|firms?)\b", r"\b(?:any\s+(?:one\s+)?|either\s+(?:one\s+)?|one\s+)of\s+the\s+(?:following|above|below)(?:\s+(?:criteria|conditions|options))?|\beither\b", r"\bcompleted\s+or\s+substantially\s+completed\b",
                      r"\beach\b(?=\s*(?:\(|of\b|cost|valu|work|contract|i\.?\s*e|not\b|at\s*least|having|worth|with\b|amount|minimum|equal|\x01|≥|>|rs|₹|inr|,|;|\.|or\b|$|\d|in\s+(?:the\s+)?last|during|completed))",
                      r"\b(?:from|by)\s+(?:the\s+)?(?:client|employer|owner)s?\b", r"\b(?:ongoing|on\s*-?\s*going|incomplete|running)\s+works?\s+(?:shall|will|are|is)\s+not\s+(?:be\s+)?(?:considered|counted|accepted|eligible)", _PCT,
                      r"\b(?:in|under|through|by|against)\s+(?:a\s+|one\s+)?single\s+(?:contract|work\s*order|order|agreement)\b", r"\bas\s+(?:a\s+)?(?:prime|main|sole)\s+contractor\b",
@@ -349,11 +349,19 @@ _FIGURE_RE = re.compile(r"\d\s*(?:%|per\s*cent)|(?<![\d./-])\d{4,}(?![\d./-])", 
 _KIND_OR_RE = re.compile(r"\bor\s+(?:[a-z]+\s+){0,2}?(?:roads?|bridges?|buildings?|water|sewer\w*|drainage|irrigation|electrical|civil|highways?|culverts?|flyovers?|structures?|pipe\w*|works?|private|public|psus?|government|govt|semi)\b(?![^.;]*\d)", re.I)
 
 
+_YEARS_OPEN_RE = re.compile(r"\b(?:relax\w*|exempt\w*|waive\w*|concession\w*|unless|except\w*|if|lower|less|instead|alternativ\w*|prefer\w*|desir\w*|optional|not\s+(?:applicable|mandatory|required|necessary|essential)|start\s*-?\s*ups?|ms(?:m)?es?|"
+                            r"holding|parent|subsidiar\w*|group|sister|associates?|affiliat\w*|promoters?|directors?|partners?|proprietors?|predecessor\w*|merg\w+|joint|consorti\w+|key|personnel|staff|principal|oem|combined|together|aggregate\w*|total|"
+                            r"or\b[^.;]{0,80}\b(?:turnover|certificates?|completed|executed|years?|works?|registr\w+|equivalent))\b", re.I)
+
+
 def may_undo_failure(pieces: list[str], kind: str) -> bool:
     """
     Whether what was not understood could turn a failure into a pass. A further condition cannot. Another way of adding
     up, an alternative, a relaxation or a figure that was not read can.
     """
+    if kind == "experience_years":
+        # Years cannot be bought: only a relief, another firm's years, or a second way to qualify opens this.
+        return any(_YEARS_OPEN_RE.search(p) for p in pieces)
     if kind == "similar_work":
         # An "or" with neither a figure nor another kind of proof after it joins names: "government department, PSU or local body".
         pieces = [re.sub(r"\bor\b(?![^.;]*(?:\d|%|\b(?:relevant|equivalent|experience|certificates?|registr\w+|enlist\w+|turnover|solvency|net\s+worth|partners?|parent|holding|group|sister|completed|executed|works?|contracts?|projects?|half|part)\b))", " ",
