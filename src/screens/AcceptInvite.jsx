@@ -5,7 +5,7 @@ import { ROLE, useAcceptInvite, useInvitePreview } from '../data/platform';
 import { useAuth } from '../context/AuthContext';
 import { useTitle } from '../lib/useTitle';
 
-const CLOSED = ['invite_not_found', 'invite_expired', 'invite_other_email'];
+const CLOSED = ['invite_not_found', 'invite_expired', 'invite_other_email', 'validation_error'];
 
 /** Opened from the invite email, after signing in. */
 export default function AcceptInvite() {
@@ -27,7 +27,7 @@ export default function AcceptInvite() {
     body = (
       <EmptyState icon={MailX} title={other ? 'This invite is for another email' : 'This invite can’t be used'}
         actions={<>{other && <Button variant="primary" onClick={signOut}>Sign in with that email</Button>}{home}</>}>
-        {invite.error.message} {other && `You are signed in as ${user?.email}.`}
+        {invite.error.code === 'validation_error' ? 'The link is damaged. Open it from the email again.' : invite.error.message} {other && `You are signed in as ${user?.email}.`}
       </EmptyState>
     );
   } else if (invite.isError) body = <ErrorState error={invite.error} onRetry={invite.refetch} />;

@@ -4,6 +4,7 @@ import { Badge, Button, ErrorState, Notice, Sheet, SkeletonList, useToast } from
 import { LETTER, useInstrumentTimeline, useMakeLetter } from '../../data/platform';
 import { kindLabel, statusOf } from '../../data/phase2';
 import { formatDate, formatDateTime, formatINR, formatINRShort, pluralize } from '../../lib/format';
+import '../screens.css';
 import '../platform.css';
 
 /** Money that should be back by now, longest wait first, with the next letter to send. */
@@ -17,14 +18,14 @@ export function Recovery({ stuck, onOpen, canEdit = true }) {
         <h2 id="in-stuck">{formatINRShort(stuck.total_inr)} to get back</h2>
         {stuck.overdue_count > 0 && <Badge tone="fail">{stuck.overdue_count} past the due date</Badge>}
       </div>
-      <ul className="panel-body line-list">
+      <div className="panel-body"><ul className="line-list">
         {stuck.items.map((i) => (
           <li key={i.id}>
             <span className="grow">
               <span className="strong">{kindLabel(i.kind)} {formatINR(i.amount_inr)}</span>
               {i.tender_title && <span className="block small">{i.tender_title}</span>}
               <span className={`block xsmall ${i.overdue ? 'text-fail' : 'muted'}`}>
-                Waiting {pluralize(i.days_waiting, 'day')} · {i.due_on ? `due back by ${formatDate(i.due_on)}` : 'refund date not stated in the tender'}
+                {i.days_waiting ? `Waiting ${pluralize(i.days_waiting, 'day')}` : 'Waiting since today'} · {i.due_on ? `due back by ${formatDate(i.due_on)}` : 'refund date not stated in the tender'}
               </span>
             </span>
             <Button size="sm" icon={History} onClick={() => onOpen(i.id)}>History</Button>
@@ -39,7 +40,7 @@ export function Recovery({ stuck, onOpen, canEdit = true }) {
             )}
           </li>
         ))}
-      </ul>
+      </ul></div>
     </section>
   );
 }

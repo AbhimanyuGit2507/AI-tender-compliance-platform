@@ -5,6 +5,7 @@ import {
   ROLE, useChangeRole, useInvite, useLeaveCompany, useRemoveMember, useResendInvite, useRevokeInvite, useTeam,
 } from '../../data/platform';
 import { formatDate } from '../../lib/format';
+import '../screens.css';
 import '../platform.css';
 
 const GIVEN = ['admin', 'member', 'viewer'];

@@ -4,6 +4,7 @@ import { Button, EmptyState, ErrorState, Notice, SkeletonList } from '../ui';
 import { useAwards } from '../data/platform';
 import { formatINRShort, pluralize } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
+import './screens.css';
 
 const GROUPS = [
   { id: 'winner', label: 'Winners', column: 'Company', icon: Award },
