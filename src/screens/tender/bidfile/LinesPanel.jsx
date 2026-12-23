@@ -28,14 +28,14 @@ export function LinesPanel({ tenderId, pack }) {
         <h2>Lines we did not turn into a paper</h2>
         <Badge tone={open.length || unread ? 'warn' : 'pass'} icon={open.length || unread ? undefined : CheckCircle2}>{open.length ? `${open.length} to read` : unread ? 'Pages to read' : 'All read'}</Badge>
       </div>
-      {unread && (
-        <div className="panel-body">
-          <Notice tone="warn" action={<Button size="sm" loading={busy(unread.id)} onClick={() => say(unread.id, 'read')}>I have read them</Button>}>
+      {(unread || open.length > 0) && (
+        <div className="panel-body stack line-top">
+          {unread && <Notice tone="warn" action={<Button size="sm" loading={busy(unread.id)} onClick={() => say(unread.id, 'read')}>I have read them</Button>}>
             Some pages are scans or have damaged text, so we may have missed a paper there. Read them yourself: {unread.files.map((f) => `${f.filename}, ${f.count > 1 ? 'pages' : 'page'} ${f.pages}`).join('; ')}.
-          </Notice>
+          </Notice>}
+          {open.length > 0 && <p className="small muted">The tender asks for something in these lines, and we have no paper for it. Add it, or say it is not needed.</p>}
         </div>
       )}
-      {open.length > 0 && <p className="panel-body small muted">The tender asks for something in these lines, and we have no paper for it. Add it, or say it is not needed.</p>}
       {byPage(shown).map(([key, page, group]) => (
         <div key={key} className="line-page">
           <p className="xsmall strong muted">{page}</p>

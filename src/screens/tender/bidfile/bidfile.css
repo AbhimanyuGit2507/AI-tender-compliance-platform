@@ -74,6 +74,8 @@
   .pack-row, .shield-row, .pack-old, .shield-foot { padding-left: var(--s-4); padding-right: var(--s-4); }
   .line-page > p, .line-row { padding-left: var(--s-4); padding-right: var(--s-4); }
   .line-row { grid-template-columns: minmax(0, 1fr); }
+  .line-top .notice { flex-wrap: wrap; }
+  .line-top .notice > div:last-child { margin-left: 28px; }
   .pack-detail { padding-left: var(--s-4); padding-right: var(--s-4); }
   .shield-row { grid-template-columns: minmax(0, 1fr); gap: var(--s-2); }
   .shield-fine summary { padding: 0 var(--s-4); }
