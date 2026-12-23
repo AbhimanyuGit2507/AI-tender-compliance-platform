@@ -82,7 +82,7 @@ def req_text(req: Any) -> str:
 
 PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*(?:%|per\s*cent\b|percent\b|प्रतिशत)", re.I)
 _PCT_BASE_RE = re.compile(r"estimated|\bE\b|\becv\b|\becpt\b|tender(?:ed)?\s+(?:value|cost|amount)|put\s+to\s+tender|"
-                          r"advertised|nit\s+(?:cost|value|amount)|cost\s+of\s+(?:the\s+)?work|contract\s+(?:value|cost)|"
+                          r"advertised|probable\s+amount|\bPAC\b|nit\s+(?:cost|value|amount)|cost\s+of\s+(?:the\s+)?work|contract\s+(?:value|cost)|"
                           r"value\s+of\s+(?:the\s+)?(?:work|contract|tender)|project\s+cost|bid\s+value|"
                           r"अनुमानित|निविदा", re.I)
 _STRICT_RE = re.compile(r"(?<!not\s)(?<!no\s)\b(?:more\s+than|exceed\w*|greater\s+than|in\s+excess\s+of)\b", re.I)
@@ -121,7 +121,7 @@ class Threshold:
             return None
         if have > self.high or (have == self.high and not self.strict):
             return True
-        if have < self.low:
+        if have < self.low or self.low == self.high:      # equal to a bar that must be passed
             return False
         return None
 

@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable
 
 from app.services import clause_roles as roles
+from app.services import relief_sentences
 from app.services.clause_text import sentences, squash
 from app.services.money_parse import find_money, fold_digits
 
@@ -222,7 +223,36 @@ def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pat
     The pieces of `text` no rule understood, as they stand in the clause. `kinds` are the rules that read it, `read` the
     exact phrases those rules used, `words` further words that are answered (the name of the matching work).
     """
-    kinds = list(kinds)
+    t, now, known = _uncut(text, list(kinds), read, words)
+    return _pieces(t, now, known) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)]
+
+
+# Words that let a bidder in by another door, whatever stands around them. A failure is not final while one of them is unread.
+_LETS_IN_RE = re.compile(
+    r"\bneed(?:s|ed)?\s+not\b|\bnot\s+(?:be\s+)?(?:necessary|required|needed|essential|mandatory|compulsory|insisted|applicable|apply)\b|\bnot\s+(?:a\s+)?bar\b|"
+    r"\b(?:also|even|equally|still)\s+(?:be\s+)?(?:accept\w*|consider\w*|count\w*|eligible|qualif\w*|admissible|allowed|taken|treated|recogni[sz]\w*|reckon\w*|suffic\w*|do\b)|"
+    r"\b(?:may|can|could)\s+(?:also\s+|however\s+)?(?:be\s+)?(?:accept\w*|consider\w*|count\w*|taken|relax\w*|reckon\w*|club\w*|add\w*|met|satisf\w*|qualif\w*|bid|participate|apply|rely|use|submit)|"
+    r"\b(?:shall|will)\s+(?:be\s+)?(?:suffic\w*|do\b|condon\w*|overlook\w*)|\b(?:is|are)\s+(?:also\s+)?(?:acceptable|sufficient|enough|permissible|admissible)\b|"
+    r"\brelax\w*|\bexempt\w*|\bwaive\w*|\bexcus\w*|\bconcession\w*|\bdispens\w*|\bcondon\w*|\bspared\b|\blenien\w*|\bunless\b|\bexcept\w*|\balternativ\w*|\bin\s+lieu\b|\binstead\b|\bin\s+place\s+of\b|\bfailing\s+which\b|"
+    r"\bdeemed\b|\bnotwithstanding\b|\brel(?:y|ies|ied|iance)\b|\bsuffic\w*|\b(?:best|top)\b|\bany\s+(?:two|three|four|2|3|4)\b|\bconsecutive\s+(?:two|three|2|3)\b|\bpooled\b|"
+    "छूट|शिथिल|रियायत|(?:आवश्यक|अनिवार्य|लागू|ज़रूरी|जरूरी)\\s+नहीं|भी\\s+(?:मान्य|स्वीकार|मान|विचार|पात्र|गणना)|के\\s+(?:स्थान\\s+पर|बदले)|अथवा|(?<![ऀ-ॿ])या(?![ऀ-ॿ])|सिवाय|छोड़कर|सर्वश्रेष्ठ|सर्वोत्तम|किन्ही", re.I)
+
+
+def lets_in(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pattern] = (), words: Iterable[str] = ()) -> list[str]:
+    """The sentences of `text` with loosening words that no rule used. Ordinary words around them do not hide them."""
+    t, now, _ = _uncut(text, list(kinds), read, words)
+    out: list[str] = []
+    for m in _LETS_IN_RE.finditer(now):
+        start = max(t.rfind(x, 0, m.start()) + len(x) for x in (". ", "; ", "। ")) if any(t.rfind(x, 0, m.start()) >= 0 for x in (". ", "; ", "। ")) else 0
+        ends = [i for x in (". ", ";", "।") if (i := t.find(x, m.end())) >= 0]
+        said = t[start:min(ends, default=len(t))].strip(" .;")
+        if not relief_sentences.refuses(said) and said not in out:
+            out.append(said)
+    return out
+
+
+def _uncut(text: str | None, kinds: list[str], read: Iterable[str | re.Pattern], words: Iterable[str]) -> tuple[str, str, frozenset[str] | set[str]]:
+    """(the clause, the clause with every understood phrase blanked, the words that need no check)."""
     t = fold_digits(squash(text))
     shown = list(t)
     known = _COMMON.union(*(_VOCAB.get(k, frozenset()) for k in kinds)) | {w.lower() for w in words}
@@ -260,8 +290,7 @@ def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pat
     for rx in (_MARKER_RE, _CLAUSE_NO_RE):
         for m in rx.finditer("".join(shown)):
             _cut(shown, m.start(), m.end())
-    now = "".join(shown)
-    return _pieces(t, now, known) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)]
+    return t, "".join(shown), known
 
 
 def _pieces(original: str, shown: str, known: frozenset[str] | set[str]) -> list[str]:

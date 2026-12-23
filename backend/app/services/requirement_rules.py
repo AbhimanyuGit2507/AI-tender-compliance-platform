@@ -19,7 +19,7 @@ from app.services import clause_residue as residue
 from app.services import clause_roles as roles
 from app.services import compliance_rules as rules
 from app.services import credentials as creds
-from app.services import relief_fields, work_nature, work_size
+from app.services import relief_fields, relief_sentences, work_nature, work_size
 from app.services.clause_text import (
     WORD_NUM,
     YEARS_PRIOR_RE,
@@ -302,7 +302,8 @@ def _money_rule(kind: str, have: float | None, text: str, req: Any, ctx: Context
 
 # ── Turnover, profit ─────────────────────────────────────────────────
 
-_ANY_N_RE = re.compile(r"\b(?:any|best)\s+(\d|one|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:years?\s+)?(?:out\s+)?of\b", re.I)
+# "best three financial years out of the last five", "any three FYs within the preceding five"
+_ANY_N_RE = re.compile(r"\b(?:any|best|top|highest)\s+(\d|one|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:(?:financial|fiscal|accounting|consecutive)\s+)?(?:(?:years?|yrs?|fys?)\b\s*)?(?:turn\s*-?\s*overs?\s+)?(?:out\s+of|of|within|from|in|during|among)\b(?!\s+(?:rs|inr|₹))", re.I)
 _SEGMENT_RE = re.compile(r"turn\s*-?\s*over\s+(?:\w+\s+){0,3}?(?:from|in|of|for)\s+(?:the\s+)?(?:execution\s+of\s+)?(?:similar|civil|"
                          r"construction|relevant|related|electrical|road|building|such|engineering|same)\b", re.I)
 
@@ -352,7 +353,7 @@ def _turnover(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation:
 
 
 # "V/N or V whichever is less; V = advertised value, N = years for completion"
-_VN_RE = re.compile(r"\bV\s*/\s*N\b(?:\s*(?:or|and|,)\s*V\b)?(?:\s*,?\s*which\s*ever\s+is\s+(?:less|lower))?")
+_VN_RE = re.compile(r"\bV\s*/\s*N\b['‘’\"“”]*(?:\s*(?:or|and|,)\s*['‘’\"“”]*V\b['‘’\"“”]*)?(?:\s*,?\s*which\s*ever\s+is\s+(?:less|lower))?")
 _PAYMENTS_RE = re.compile(r"\bcontractual\s+payments?\b", re.I)
 
 
@@ -438,7 +439,7 @@ def _turnover_at(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation
     any_n = _ANY_N_RE.search(clause)
     average_word = re.search(r"\baverage\b|\bavg\b|औसत", clause + " " + (req.title or "" if primary else ""), re.I)
     each = re.search(r"\b(?:in\s+)?each\s+(?:of|year|financial)|\bevery\s+year|प्रत्येक\s+(?:वित्तीय\s+)?वर्ष|\ball\s+(?:the\s+)?(?:last\s+)?(?:three|3|five|5)\s+years", clause, re.I)
-    best = re.search(r"\b(?:any\s+one|at\s*least\s+one|any\s+of\s+the)\b", clause, re.I)
+    best = re.search(r"\b(?:any\s+one|at\s*least\s+one|any\s+of\s+the|(?:the\s+)?(?:highest|peak)\s+(?:(?:annual|yearly|financial)\s+)*turn\s*-?\s*over(?:\s+(?:reached|achieved|attained))?)\b", clause, re.I)
     total = _TOTAL_RE.search(clause)
     years = ", ".join(fy_label(y) for y in span.years)
     if any_n and len(known) >= (n := WORD_NUM.get(any_n.group(1).lower()) or int(any_n.group(1))):
@@ -463,7 +464,7 @@ def _turnover_at(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation
         mean = sum(known.values()) / len(span.years)
         if total:
             have, label, readings = sum(known.values()), "Total", [sum(known.values())]
-            row.read.append(total.group(0))
+            row.read.append(_TOTAL_RE)
             if re.search(r"\baverage\b|\bannual|\byearly|औसत|वार्षिक", _about(getattr(req, "exact_snippet", None) or clause, "turnover"), re.I):     # a total of yearly turnover, or of one year
                 readings += [mean, min(known.values())]
         elif each:
@@ -529,6 +530,10 @@ _SHEETS_RE = re.compile(r"\b(?:during\s+|in\s+)?(?:the\s+)?(?:available\s+)?last
 _ONE_YEAR_PROFIT_RE = re.compile(r"\b(?:earned|made|shown|recorded|have|had)\s+(?:a\s+)?(?:net\s+)?profits?\s+(?:at\s*least\s+in\s+(?:any\s+)?one|in\s+at\s*least\s+(?:any\s+)?one|in\s+any\s+one)\s+(?:financial\s+)?year\b(?:\s+out)?", re.I)
 
 
+# "no loss for any consecutive two years during the last three", "loss in any two consecutive years"
+_LOSS_RUN_RE = re.compile(r"\b(?:(?:for|in|during)\s+)?(?:any\s+)?(?:consecutive(?:ly)?\s+(two|three|2|3)|(?<!last\s)(?<!preceding\s)(?<!previous\s)(?<!past\s)(?<!immediate\s)\b(two|three|2|3)\s*(?:\(\s*\w+\s*\)\s*)?consecutive)\s+(?:financial\s+)?years\b", re.I)
+
+
 def _profit(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation:
     clause = _about(text, "profit")
     span = turnover_years(clause, ctx.tender.bid_date, default_n=5)
@@ -553,6 +558,16 @@ def _profit(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation:
                        rationale=f"The tender allows a loss in up to {n} years. You had {len(losses)}.",
                        disqualifier=None if len(losses) <= n else f"Profit record: loss in {len(losses)} years, {n} allowed")
     allowed = re.search(r"\bloss\w*\s*(?:\([^()]{0,80}\)\s*)?(?:in|for|during)\s+(?:not\s+)?more\s+than\s+(\w+)", clause, re.I)
+    if losses and (run := _LOSS_RUN_RE.search(clause)):
+        n = WORD_NUM.get((run.group(1) or run.group(2)).lower()) or int(run.group(1) or run.group(2))
+        if 1 < n < len(span.years):
+            streak = max((k for y in losses for k in range(1, len(span.years) + 1) if all(y - i in losses for i in range(k))), default=0)
+            row.read.append(run.group(0))
+            ok = streak < n
+            return replace(row, status="COMPLIANT" if ok else "NON_COMPLIANT", confirmable=False, how_to_fix=None if ok else "Past accounts cannot be changed. A joint venture partner is the usual route, if this tender allows one.",
+                           evidence=_ev("finance", f"No {n} loss years in a row in {', '.join(fy_label(y) for y in reversed(span.years))}") if ok else [],
+                           rationale=f"The tender does not allow a loss in {n} years in a row. You had a loss in {', '.join(fy_label(y) for y in losses)}.",
+                           disqualifier=None if ok else f"Profit record: loss in {streak} years in a row")
     if not losses:
         return replace(row, status="COMPLIANT", confirmable=False, rationale="You made a profit in every year the tender looks at.",
                        evidence=_ev("finance", f"Profit in {', '.join(fy_label(y) for y in span.years)}"), how_to_fix=None)
@@ -1239,7 +1254,7 @@ def _similar_work(req: Any, text: str, ctx: Context, primary: bool) -> Evaluatio
 
     def meets(values: list[tuple[CompanyWork, int]], low: bool):
         for o in sorted(spec.options, key=lambda o: o.count):
-            bar = o.low_threshold(spec.base_inr) if low else o.threshold(spec.base_inr) + strict
+            bar = o.low_threshold(spec.base_inr) if low and o.low_threshold(spec.base_inr) != o.threshold(spec.base_inr) else o.threshold(spec.base_inr) + strict
             ok = sorted((v for v in values if v[1] >= bar), key=lambda v: -v[1])
             if bar > strict and len(ok) >= o.count:
                 return o, ok[:o.count]
@@ -1523,6 +1538,8 @@ def experience_relief(ctx: Context) -> str | None:
         for s in sentences(t):
             who = (c.is_mse and c.msme_activity != "trading" and rules._MSE_RE.search(s)) or (
                 c.is_startup and re.search(r"\bstart\s*-?\s*ups?\b", s, re.I))
+            if (r := relief_sentences.settle(s, c)) and r.effect in ("none", "share"):
+                continue
             if who and _RELAX_RE.search(s) and _PRIOR_RE.search(s) and not relief_fields.is_field(s) and not rules._denies(s) and not re.search(r"[:|\-–]\s*no\b", s, re.I):
                 return s[:300]
     return None
@@ -1741,7 +1758,9 @@ def _whole_clause(row: Evaluation, text: str, rows: list[Evaluation], kinds: lis
     if row.status == "NON_COMPLIANT":
         failed = [r for r in rows if r.status == "NON_COMPLIANT"]
         choice = any(r.kind != "similar_work" for r in failed) and _OTHER_WAY_RE.search(text) or _HI_RELIEF_RE.search(text) or len(failed) < len(rows) and _CHOICE_RE.search(text) or any(r.kind != "similar_work" for r in failed) and _ONE_OF_RE.search(text)
-        if not choice and not any(residue.may_undo_failure(left, r.kind) for r in failed):
+        opens = residue.lets_in(text, kinds, read=[p for r in rows for p in r.read], words=set().union(*(r.words for r in rows)))
+        left = [*opens, *(p for p in left if not any(p.lower() in o.lower() for o in opens))]
+        if not choice and not opens and not any(residue.may_undo_failure(left, r.kind) for r in failed):
             return row
         quote = "; ".join(f"“{p[:120]}”" for p in left[:2]) or "“or”"
         return replace(row, status="NEEDS_REVIEW", disqualifier=None, confirmable=True, clause_unclear=True, unread=left,
@@ -1857,8 +1876,81 @@ def _field_relief(row: Evaluation, kind: str, req: Any, text: str, ctx: Context)
     return row
 
 
+def _stand_in(req: Any, snippet: str) -> SimpleNamespace:
+    """The same requirement with other words."""
+    return SimpleNamespace(**{**{k: getattr(req, k, None) for k in ("id", "title", "category", "is_mandatory", "numeric_value", "unit", "clause_ref", "page_number", "citation_status")}, "exact_snippet": snippet})
+
+
+_MEASURED = ("turnover", "net_worth", "solvency", "working_capital", "similar_work", "profit", "experience_years", "bid_capacity")
+_KIND_WORDS = {**_WORDS, "similar_work": r"\bworks?\s+experience|\bexperience|\bsimilar\s+(?:\w+\s+){0,2}works?|अनुभव|समान\s+कार्य", "experience_years": r"\bexperience|अनुभव", "bid_capacity": r"\bbid(?:ding)?\s+capacity"}
+
+
+def _speaks_of_other(sentence: str, kind: str) -> bool:
+    """"exempt from the turnover condition" inside a clause on past works."""
+    return not re.search(_KIND_WORDS[kind], sentence, re.I) and any(re.search(rx, sentence, re.I) for k, rx in _KIND_WORDS.items() if k != kind)
+
+
+def _spared(req: Any, ctx: Context) -> Evaluation | None:
+    """A condition with a sentence that spares some bidders it: worked out for this company. None when there is none that can be settled."""
+    kind, parts = classify(req), sentences(squash(getattr(req, "exact_snippet", "") or ""))
+    if kind not in _MEASURED:
+        return None
+    settled = {s: r for s in parts if not _JV_SENT_RE.search(s) and (r := relief_sentences.settle(s, ctx.company))}
+    if not settled or len(settled) == len(parts):
+        return None
+    bare = _stand_in(req, ". ".join(s.rstrip(" .;") for s in parts if s not in settled) + ".")
+    ctx = replace(ctx, requirements=[bare if r is req else r for r in ctx.requirements])
+    row = evaluate_with(bare, ctx)
+    reliefs = [(s, r) for s, r in settled.items() if r.effect != "none" and not _speaks_of_other(s, kind)]
+    if row.status in RESOLVED or not reliefs:
+        return row
+    said, best = min(reliefs, key=lambda x: ("full", "share", "unknown").index(x[1].effect))
+    quote = f"“{said[:200].rstrip(' .;')}”"
+    proof, attach = (("DPIIT startup recognition", "Attach your DPIIT certificate to claim it.") if best.who == "startups"
+                     else (f"Udyam {ctx.company.udyam or 'registration'}", "Attach your Udyam certificate to claim it."))
+    free = replace(row, status="EXEMPTION_AVAILABLE", disqualifier=None, shortfall=None, confirmable=False, clause_unclear=False, unread=[], evidence=_ev("registration", proof), how_to_fix=attach)
+    if best.effect == "full":
+        return replace(free, have=f"Relaxed for {best.who}", rationale=f"The tender spares {best.who} this condition: {quote}. {row.rationale}")
+    if best.effect == "share" and kind in ("turnover", "net_worth", "solvency", "working_capital"):
+        c, k = ctx.company, 1 / best.share
+        up = lambda v: v * k if v is not None and v > 0 else v  # noqa: E731
+        less = evaluate_with(bare, replace(ctx, company=c.copy(turnover={y: v * k for y, v in c.turnover.items()}, net_worth=up(c.net_worth), solvency=up(c.solvency), working_capital=up(c.working_capital))))
+        if less.status == "COMPLIANT":
+            return replace(free, status="COMPLIANT", have=row.have, evidence=[*less.evidence[:0], *_ev("registration", proof)], rationale=f"{row.rationale} But the tender asks {best.who} for only {best.share * 100:g}% of this figure, and you have that.")
+        if less.status == "NON_COMPLIANT" and row.status == "NON_COMPLIANT":
+            return replace(row, rationale=f"{row.rationale} Even the {best.share * 100:g}% the tender asks of {best.who} is not met.")
+    if row.status != "NON_COMPLIANT":
+        return row
+    fix = f"Add {best.missing} in Company › Details, then check again. If this sentence does not cover you, you do not meet the condition." if best.missing else "Read the sentence and work out the lower figure for your company."
+    return replace(row, status="NEEDS_REVIEW", disqualifier=None, confirmable=True, clause_unclear=True, unread=[said], how_to_fix=fix,
+                   rationale=f"{row.rationale} But the tender also says {quote}." + (f" Your papers do not show {best.missing}." if best.missing else ""))
+
+
+def _let_in_elsewhere(req: Any, row: Evaluation, ctx: Context) -> str | None:
+    """A sentence outside this clause that speaks of the same condition, or names this clause, and may let the bidder in."""
+    if row.kind not in _KIND_WORDS:
+        return None
+    own, ref = squash(req_text(req)).lower(), str(getattr(req, "clause_ref", None) or "").strip(" .")
+    named = re.compile(rf"\bclause\s*(?:no\.?\s*)?{re.escape(re.sub(r'^clause\s*', '', ref, flags=re.I))}(?![\d.]*\d)", re.I) if re.search(r"\d\.\d", ref) else None
+    for t in [req_text(r) for r in ctx.requirements if r is not req] + [p.text for p in ctx.passages]:
+        for s in sentences(t):
+            if squash(s).lower() in own or _JV_SENT_RE.search(s) or relief_fields.is_field(s) or relief_sentences.refuses(s) or not (re.search(_KIND_WORDS[row.kind], s, re.I) or named and named.search(s)):
+                continue
+            if (m := _SPARES_RE.search(s)) and not re.search(r"\b(?:not|no|never)\s+(?:be\s+)?$", s[:m.start()], re.I):
+                r = relief_sentences.settle(s, ctx.company)
+                if not (r and r.effect == "none"):
+                    return s[:300]
+    return None
+
+
+_SPARES_RE = re.compile(r"\brelax\w*|\bexempt\w*|\bwaive\w*|\bexcus\w*|\bneed(?:s)?\s+not\s+(?:meet|satisfy|fulfil+|comply|have|possess)|\balso\s+(?:be\s+)?(?:accept\w*|consider\w*|count\w*|eligible)|\bnot\s+(?:be\s+)?(?:applicable|insisted)\b|"
+                        r"\b(?:holding|parent)\s+company\b|\bin\s+lieu\s+of\b|\bbest\s+(?:two|three|2|3)\b|छूट|शिथिल|लागू\s+नहीं", re.I)
+
+
 def evaluate_with(req: Any, ctx: Context) -> Evaluation:
     full = req_text(req)
+    if (spared := _spared(req, ctx)) is not None:
+        return spared
     if relief_fields.fields(full):
         bare = SimpleNamespace(**{**{k: getattr(req, k, None) for k in ("id", "category", "is_mandatory", "numeric_value", "unit", "clause_ref", "page_number", "citation_status")},
                                   "title": relief_fields.without_fields(getattr(req, "title", "")), "exact_snippet": relief_fields.without_fields(getattr(req, "exact_snippet", ""))})
@@ -1888,6 +1980,9 @@ def evaluate(req: Any, ctx: Context, all_facts: CompanyProfile | None = None) ->
                           awaiting_confirmation=True, clause_unclear=False,
                           rationale="We read a value for this from your documents. Confirm it and we will use it here.",
                           how_to_fix="Open Company and confirm the details waiting there.")
+    if row.status == "NON_COMPLIANT" and (line := _let_in_elsewhere(req, row, ctx)):
+        row = replace(row, status="NEEDS_REVIEW", disqualifier=None, confirmable=True, clause_unclear=True, unread=[line[:300]],
+                      rationale=row.rationale + f" But another part of the tender says “{line[:200]}”, which may change this.", how_to_fix="Read that line to see if it lets you in another way.")
     if row.status == "NON_COMPLIANT" and row.kind in ("turnover", "similar_work", "experience_years") and (line := experience_relief(ctx)):
         row = replace(row, status="NEEDS_REVIEW", disqualifier=None, confirmable=True, clause_unclear=True,
                       rationale=row.rationale + f" But the tender relaxes this for companies like yours: “{line[:160]}”",
