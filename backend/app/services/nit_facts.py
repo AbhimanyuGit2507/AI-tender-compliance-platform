@@ -53,7 +53,9 @@ LABELS: dict[str, re.Pattern] = {
     "estimated": _rx(
         r"estimated\s*(?:contract\s*|tender(?:ed)?\s*|project\s*|bid\s*)?(?:cost|value|amount|price)(?:\s*(?:put\s*to\s*tender|of\s*(?:the\s*)?(?:work|project|contract|tender|services?|supply)))?",
         r"\b(?:ecpt|ecv|nit\s*amount|advertised\s*(?:cost|value))\b", r"(?:approx(?:imate|\.)?|probable|tentative)\s*(?:cost|value|amount)(?:\s*of\s*(?:the\s*)?(?:work|contract|project|tender))?",
-        r"\btender\s*value\b", r"(?:cost|value)\s*of\s*(?:the\s*)?(?:work|project)(?=\s*(?:\(|:|₹|rs|is\b))", r"probable\s*amount\s*of\s*contract",
+        r"\btender\s*value\b", r"estimated\s*to\s*cost",
+        r"^(?:cost|amount)\s*\((?:in\b|rs|₹)[^)]*\)$",  # a whole table heading: "Cost (Rs. in Lacs)"
+        r"(?:cost|value)\s*of\s*(?:the\s*)?(?:work|project)(?=\s*(?:\(|:|₹|rs|is\b))", r"probable\s*amount\s*of\s*contract",
         r"(?:अनुमानित|प्राक्कलित|आगणित)\s*(?:लागत|राशि|मूल्य|कीमत)"),
     "emd": _rx(r"earnest\s*money(?:\s*deposit)?(?:\s*\(\s*e\.?m\.?d\.?\s*\))?", r"\be\.?m\.?d\b\.?", r"\bbid\s*security\b", r"(?:धरोहर|अमानत|बयाना|अग्रिम)\s*(?:राशि|धन)", r"अर्नेस्ट\s*मनी"),
     "fee": _rx(r"(?:cost|price|fee)\s*of\s*(?:the\s*)?(?:tender|bid)\s*(?:document|form|paper)s?", r"(?:tender|bid|document|e-?tender(?:ing)?)\s*(?:document\s*|form\s*|processing\s*)?(?:fees?|cost)\b",

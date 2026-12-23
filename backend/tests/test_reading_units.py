@@ -104,3 +104,10 @@ def test_docx_tables_stay_in_order_as_rows():
     assert lines[:5] == ["NOTICE INVITING TENDER", "Key details", "Estimated Cost | EMD | Period",
                          "Rs. 83.20 Lakh | Rs. 1,66,400 | 6 months", "After the table"]
     assert lines[5:] == ["1. First clause", "2. Second clause"]  # Word's automatic numbers are read too
+
+
+def test_estimated_cost_in_a_sentence_and_under_a_bare_cost_heading():
+    from app.services.nit_facts import find_facts
+    assert find_facts(["The work is estimated to cost Rs 1 crore 25 lakh."]).estimated_value_inr.value == 12_500_000
+    table = "Sl | Name of Work | Cost (Rs. in Lacs) | Period\n1 | Strengthening of road | 212.45 | 6 months"
+    assert find_facts([table]).estimated_value_inr.value == 21_245_000
