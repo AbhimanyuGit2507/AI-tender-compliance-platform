@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 _WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12}
 _NUM = r"(?P<n>\d[\d,]*(?:\.\d+)?|" + "|".join(_WORDS) + r")\s*(?:\(\s*\w+\s*\)\s*)?-?\s*"
@@ -38,7 +39,11 @@ class Size:
 
 
 def sizes(text: str | None) -> list[Size]:
-    t = text or ""
+    return list(_sizes(text)) if text else []
+
+
+@lru_cache(maxsize=2048)
+def _sizes(t: str) -> tuple[Size, ...]:
     out = [Size("storey", int(m.group(1)) + 1, *m.span()) for m in _G_PLUS_RE.finditer(t)]
     for m in _SIZE_RE.finditer(t):
         n = m.group("n").lower()
@@ -47,7 +52,7 @@ def sizes(text: str | None) -> list[Size]:
         if what == "m" and _SPAN_RE.search(t[max(0, m.start() - 40):m.end() + 12]):
             what = "m span"
         out.append(Size(what, value * k, *m.span()))
-    return sorted(out, key=lambda s: s.start)
+    return tuple(sorted(out, key=lambda s: s.start))
 
 
 @dataclass

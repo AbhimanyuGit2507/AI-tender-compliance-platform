@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 _T: dict[str, tuple[str, ...]] = {
     "road": (r"roads?", r"highways?", r"expressways?", r"pavements?", r"bitumin\w*", r"asphalt\w*", r"wmm", r"gsb",
@@ -111,6 +112,7 @@ def nature_of(text: str | None) -> Nature:
     return Nature(frozenset(kinds), repair=bool(_REPAIR_RE.search(head)))
 
 
+@lru_cache(maxsize=4096)
 def similar_work_definition(text: str | None) -> str | None:
     m = _DEF_RE.search(re.sub(r"\s+", " ", text or ""))
     # "Similar work (1x80: 8.0 Cr)" gives a figure after the colon, not a kind of work

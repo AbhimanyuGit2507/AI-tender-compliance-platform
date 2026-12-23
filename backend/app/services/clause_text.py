@@ -12,7 +12,7 @@ from datetime import date, datetime, time
 from functools import lru_cache
 from typing import Any
 
-from app.services.money_parse import find_amounts
+from app.services.money_parse import bounded, find_amounts
 
 NON_MONEY_UNITS = ("percent", "%", "count", "nos", "number", "year", "month", "day")
 
@@ -71,7 +71,12 @@ _TITLE_SHORTHAND_RE = re.compile(r"\(?\b\d{1,2}(?:\s*[/x×]\s*\d{1,3}\s*%?)+(?![
 
 def req_text(req: Any) -> str:
     """Title and verbatim quote as one text; the title ends as its own sentence."""
-    title, snip = squash(getattr(req, "title", "")), squash(getattr(req, "exact_snippet", ""))
+    return _req_text(getattr(req, "title", "") or "", getattr(req, "exact_snippet", "") or "")
+
+
+@lru_cache(maxsize=4096)
+def _req_text(title: str, snippet: str) -> str:
+    title, snip = squash(title), squash(snippet)
     if not snip or snip == title:
         return title
     title = squash(_TITLE_SHORTHAND_RE.sub("", title))
@@ -212,7 +217,7 @@ def named_financial_years(text: str) -> list[int]:
             found.append((m.start(), m.end(), end))
     years = {e for *_, e in found}
     for (_, e1, y1), (s2, _, y2) in zip(found, found[1:]):
-        if y2 > y1 and re.fullmatch(r"\s*(?:to|till|upto|up\s+to|-|–)\s*(?:fy)?\s*", text[e1:s2], re.I):
+        if y2 > y1 and bounded(r"\s*(?:to|till|upto|up\s+to|-|–)\s*(?:fy)?\s*", re.I).fullmatch(text[e1:s2]):
             years.update(range(y1, y2 + 1))
     return sorted(years, reverse=True)
 

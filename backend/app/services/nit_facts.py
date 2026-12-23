@@ -90,7 +90,7 @@ LABELS: dict[str, re.Pattern] = {
 _MONEY_KEYS = ("estimated", "emd", "fee", "other_money")
 _DATE_KEYS = ("closing", "opening", "pre_bid", "other_date")
 _SHARE_BEFORE = re.compile(r"(?:%|per\s*cent|percent|प्रतिशत|times|fraction)\)?\s*(?:of|का|की)?\s*(?:the\s*|total\s*|nit\s*)*$", re.I)
-_NIL = re.compile(r"^[\s:|\-–.()]*(?:(?:amount|राशि|rs\.?|₹)[\s:|\-–.]*)*(?:nil\b|not\s*(?:required|applicable)|exempt(?:ed)?\s*for\s*all|शून्य)", re.I)
+_NIL = re.compile(r"^[\s:|\-–.()]*(?:(?:amount|राशि|rs|₹)[\s:|\-–.]*)*(?:nil\b|not\s*(?:required|applicable)|exempt(?:ed)?\s*for\s*all|शून्य)", re.I)
 _THRESHOLD = re.compile(r"\b(?:less|more|greater|higher|lower)\s*than|\b(?:above|below|exceed\w*|beyond|up\s*to|between)\b", re.I)
 _BARE = re.compile(r"(?<![\w.,/:\-])(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d{4,11}(?:\.\d{1,2})?|\d{1,6}\.\d{1,2})(?!\d|,\d|[./:\-]\d|\s*%)")
 _REVISED = re.compile(r"(?:extended|revised|postponed|rescheduled|read\s*as|be\s*read|may\s*be\s*read|now\s*read|\bread\b|amended|संशोधित|बढ़ाकर|बढ़ाई)", re.I)
@@ -165,7 +165,7 @@ def _revised_cells(page: str) -> list[tuple[str, str, int, int]]:
 
 
 _FORM_GAP = re.compile(r"_{3,}|\.{5,}|…{2,}|-{6,}")
-_COUNTED = re.compile(r"[ \t]*(?:nos?\b|numbers?\b|days?\b|months?\b|years?\b|दिन|माह|वर्ष|km\b|mtrs?\b|met(?:re|er)s?\b|cum\b|sqm\b|sq\.|kg\b|mt\b|sets?\b|units?\b|copies\b|kva\b|kw\b|hp\b|mm\b)", re.I)
+_COUNTED = re.compile(r"[ \t]{0,200}(?:nos?\b|numbers?\b|days?\b|months?\b|years?\b|दिन|माह|वर्ष|km\b|mtrs?\b|met(?:re|er)s?\b|cum\b|sqm\b|sq\.|kg\b|mt\b|sets?\b|units?\b|copies\b|kva\b|kw\b|hp\b|mm\b)", re.I)
 # Less than this is a serial number, a rate or a slip of the reader, whatever stands before it.
 _LEAST = {"estimated": 5_000, "emd": 100, "fee": 10}
 
@@ -271,7 +271,7 @@ def _statement_end(window: str, after: int) -> int:
 
 def _in_words(window: str, m: Money) -> bool:
     """"Rs. 1,98,900/- (Rs. One Lakh ...": the same amount said again in words, however the page breaks them."""
-    return not re.search(r"\d", window[m.start:m.end]) and bool(re.search(r"\d[\d,.]*\s*(?:/-)?\s*\([^()\d]{0,60}$", window[:m.start]))
+    return not re.search(r"\d", window[m.start:m.end]) and bool(re.search(r"\d[\d,.]{0,30}\s{0,20}(?:/-)?\s{0,20}\([^()\d]{0,60}$", window[:m.start]))
 
 
 def _amounts(window: str, first: tuple[int, int, int]) -> tuple[list[tuple[int, str]], str | None]:
@@ -308,7 +308,7 @@ _EXAMPLE = re.compile(r"\be\.\s?g\.|\bfor\s*(?:example|instance)|\billustrat|\bs
 _OLDER = re.compile(r"\b(?:instead\s*of|in\s*(?:place|lieu)\s*of|earlier|original(?:ly)?|previous(?:ly)?|existing|old|superseded)\b|\bपूर्व\s*में", re.I)
 _FORM_SIGNS = tuple(re.compile(rx, re.I | re.M) for rx in (
     r"\bdear\s*sir|\bto,?\s*$|yours\s*(?:faithfully|sincerely)", r"\bI\s*/\s*we\b|\bwe,?\s*the\s*undersigned|\bmy\s*/\s*our\b", r"_{5,}|\.{8,}|…{3,}|<[^>\n]{3,60}>",
-    r"^\W*(?:form|annexure|appendix|proforma|performa|format|exhibit)\b", r"\bspecimen\b|\b(?:proforma|format)\s*(?:for|of)\b|on\s*(?:the\s*)?letter\s*-?\s*head|stamp\s*paper",
+    r"^\W{0,200}(?:form|annexure|appendix|proforma|performa|format|exhibit)\b", r"\bspecimen\b|\b(?:proforma|format)\s*(?:for|of)\b|on\s*(?:the\s*)?letter\s*-?\s*head|stamp\s*paper",
     r"signature\s*(?:of|and|with)|\bsigned\s*and\s*sealed"))
 
 

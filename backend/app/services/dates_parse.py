@@ -81,7 +81,7 @@ def _clock(m: re.Match, strict: bool) -> tuple[int, int] | None:
 
 # "5.1.10. Overwriting should be avoided": a clause number at the start of its line, not 5 January 2010
 _CLAUSE_LIKE = re.compile(r"\d{1,2}\.\d{1,2}\.\d\d")
-_CLAUSE_TEXT = re.compile(r"\.?[ \t)]*\n?[ \t]*(?!(?:at|up\s*to|by|till|to|on|hrs?|hours|from|and|noon|or)\b)[A-Za-z(]", re.I)
+_CLAUSE_TEXT = re.compile(r"\.?[ \t)]{0,200}(?:\n[ \t]{0,200})?(?!(?:at|up\s*to|by|till|to|on|hrs?|hours|from|and|noon|or)\b)[A-Za-z(]", re.I)
 
 
 def _is_clause_number(t: str, m: re.Match) -> bool:

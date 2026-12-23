@@ -235,7 +235,7 @@ async def read_open_rows(db: AsyncSession, data: Loaded, llm: Any = None) -> int
     tender_id, tenant_id = data.tender.id, data.tender.tenant_id
     try:
         kept = _kept(data.tender)
-        wanted = {c.key: c for row in data.assess().rows if (c := clause_of(row)) and c.key not in kept}
+        wanted = {c.key: c for row in (await data.assess()).rows if (c := clause_of(row)) and c.key not in kept}
         clauses = list(wanted.values())[:MAX_ROWS]
         if not clauses:
             return 0

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from app.services.money_parse import bounded
+
 _PRIVATE_RE = re.compile(r"\b(?:pvt|private|llp|builders?|developers?|promoters|housing\s+society|associates|& ?sons|traders|individual|shri|smt)\b", re.I)
 _TRADE_NAME_RE = re.compile(r"\b(?:enterprises|industries)\b", re.I)
 _PUBLIC_RE = re.compile(
@@ -49,7 +51,7 @@ _BEFORE_KIND = r"(?:(?:large|reputed|any|the|autonomous|academic|educational|res
 
 
 # What may follow the client in such a clause. Anything else ("... or any PSU", "college building") may widen or change it.
-_AFTER_KIND_RE = re.compile(r"\s*(?:$|[.;:]|,?\s*(?:as\s+(?:follows|under|below|detailed)|during|within|in\s+the\s+(?:last|past)|over\s+the|costing|of\s+value|worth|valu\w+|completed|executed|each|having|with|not\s+less)\b)", re.I)
+_AFTER_KIND_RE = bounded(r"\s*(?:$|[.;:]|(?:,\s*)?(?:as\s+(?:follows|under|below|detailed)|during|within|in\s+the\s+(?:last|past)|over\s+the|costing|of\s+value|worth|valu\w+|completed|executed|each|having|with|not\s+less)\b)", re.I)
 
 
 def kind_asked(text: str) -> tuple[str, re.Pattern] | None:

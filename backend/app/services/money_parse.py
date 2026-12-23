@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
@@ -25,23 +26,34 @@ _SCALE_PATTERNS = [
 _UNIT = rf"crores?|cr\.?|{_CRORE_HI}|lakhs?|lacs?|लाख|thousand|हज(?:़)?ार|हज़ार|million|mn|billion|bn"
 _UNIT_END = r"(?![a-zऀ-ॣ])"
 _CUR = r"₹|(?<![a-z])rs(?![a-z])\.?|(?<![a-z])inr(?![a-z])|(?<![a-z])rupees?(?![a-z])|(?<![ऀ-ॿ])र[ुू](?:पये|पए|पया|पयों|\.|॰|[0०](?=\s*\d))?(?![ऀ-ॣ])"
+
+
+@lru_cache(maxsize=None)
+def bounded(pattern: str, flags: int = 0, gap: int = 20) -> re.Pattern:
+    """`re.compile`, with every run of spaces and digits given a longest length. A page of blanks or digits, as a broken
+    scan gives them, would otherwise be read again from each of its characters."""
+    for open_run, most in ((r"\s", gap), (r"\d", 20), (r"[\d.,]", 30), (r"[\d,.]", 30), (r"[\d,]", 30)):
+        pattern = pattern.replace(open_run + "*", f"{open_run}{{0,{most}}}").replace(open_run + "+", f"{open_run}{{1,{most}}}")
+    return re.compile(pattern, flags)
+
+
 _NUM = r"\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 # only after a currency marker: "Rs. 1,350000", and "Rs . 18 , 40 , 000" as a scan reads it
 _NUM_LOOSE = r"\d{1,3}(?:\s,\s\d{2,3})+|\d[\d,]*\d(?:\.\d+)?|\d+(?:\.\d+)?"
 _AFTER = r"(?!\d|,\d|\.\d)"
-_AMOUNT_RE = re.compile(
+_AMOUNT_RE = bounded(   # the figure may stand far from its "Rs." in a table
     rf"(?:(?P<cur>{_CUR})\s*[.:=,]?\s*(?P<num>{_NUM_LOOSE}){_AFTER}(?:\s*(?P<unit>{_UNIT}|l){_UNIT_END})?"
     rf"|(?<![\w.,/:\-])(?P<num2>{_NUM}){_AFTER}(?:\s*(?P<unit2>{_UNIT}){_UNIT_END}"
     rf"|(?P<post>\s*/-|\s*/=|\s*(?:rupees?(?![a-z])|र[ुू]पये|र[ुू]पए))))",
-    re.IGNORECASE,
+    re.IGNORECASE, gap=200,
 )
-_SUBUNIT_RE = re.compile(rf"\s*(?:,\s*)?(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>{_UNIT}){_UNIT_END}", re.I)
+_SUBUNIT_RE = bounded(rf"\s*(?:,\s*)?(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>{_UNIT}){_UNIT_END}", re.I)
 # "5 lakh litres", "2 lakh population", "144 Cr.P.C.": scaled numbers that are not money
-_NOT_MONEY_AFTER = re.compile(
+_NOT_MONEY_AFTER = bounded(
     r"\.?\s*(?:\(s\)\s*)?(?:p\.?\s*c\b|litres?|liters?|ltrs?|kl\b|nos?\b|units?\b|bricks?|tonnes?|tons?|mt\b|kgs?\b|km\b|"
     r"sq\.?|cum\b|cu\.|persons?|people|population|bags?|met(?:re|er)s?|cubic|trees?|saplings?|लीटर|घन|वर्ग|जनसंख्या)", re.I)
-_PERCENT_AFTER = re.compile(r"\s*(?:%|per\s*cent|percent|प्रतिशत)", re.I)
-_BARE_RE = re.compile(rf"\s*(?P<num>{_NUM})\s*(?:/-|/=)?\s*")
+_PERCENT_AFTER = bounded(r"\s*(?:%|per\s*cent|percent|प्रतिशत)", re.I)
+_BARE_RE = bounded(rf"\s*(?P<num>{_NUM})\s*(?:/-|/=)?\s*")
 _HEADER_SCALE_RE = re.compile(rf"(?:\b[il]n|में|\()\s*(?:rs\.?\s*|₹\s*|inr\s*)?(?:in\s*)?(?P<unit>{_UNIT}){_UNIT_END}|(?P<unit2>लाख|{_CRORE_HI})\s*में", re.I)
 
 _SMALL = {
@@ -148,8 +160,11 @@ def _word_amounts(text: str) -> list[Money]:
 
 def find_money(text: str | None) -> list[Money]:
     """Every rupee amount in `text` with its span, in order. An amount repeated in words is reported once."""
-    if not text:
-        return []
+    return list(_find_money(text)) if text else []
+
+
+@lru_cache(maxsize=2048)
+def _find_money(text: str) -> tuple[Money, ...]:
     t = fold_digits(text)
     out: list[Money] = []
     pos = 0
@@ -176,7 +191,7 @@ def find_money(text: str | None) -> list[Money]:
         if before and before.value == w.value and w.start - before.end < 40:
             continue
         out.append(w)
-    return sorted(out, key=lambda a: a.start)
+    return tuple(sorted(out, key=lambda a: a.start))
 
 
 def format_inr(value: float) -> str:

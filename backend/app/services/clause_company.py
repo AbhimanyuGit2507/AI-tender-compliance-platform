@@ -10,6 +10,7 @@ from typing import Any
 
 from app.services.clause_text import WORD_NUM
 from app.services.credentials import STATES, state_in
+from app.services.money_parse import bounded
 
 _N = rf"(\d{{1,2}}|{'|'.join(k for k in WORD_NUM if k.isascii())})\s*(?:\(\s*\w+\s*\)\s*)?\+?"
 
@@ -100,10 +101,56 @@ _CITY_STATE = {**{c: "delhi" for c in ("delhi", "new delhi")}, **{c: "uttar prad
 _CITY_ALIAS = {"bombay": "mumbai", "bangalore": "bengaluru", "calcutta": "kolkata", "madras": "chennai", "poona": "pune", "gauhati": "guwahati", "pondicherry": "puducherry", "gurgaon": "gurugram"}
 
 
+def _place(raw: str) -> str:
+    p = re.sub(r"^(?:the\s+)?(?:(?:state|city|district)\s+of\s+)?|\s+state$", "", re.sub(r"\s+", " ", raw).strip(" .").lower())
+    return _CITY_ALIAS.get(p, p)
+
+
 def _places(text: str) -> list[str]:
-    parts = [re.sub(r"^(?:the\s+)?(?:(?:state|city|district)\s+of\s+)?", "", p.strip().lower()) for p in re.split(r"/|,|\bor\b|&", text)]
-    out = [_CITY_ALIAS.get(p, p) for p in parts if p]
+    """The parts of the company's own address."""
+    out = [p for raw in re.split(r"/|,|\bor\b|&", text, flags=re.I) if (p := _place(raw))]
     return list(_NCR) if any(p in ("ncr", "delhi ncr") for p in out) else out
+
+
+@dataclass(frozen=True)
+class Asked:
+    """The places a clause names. "Nagpur, Maharashtra" is one place; its State only says where Nagpur is."""
+    places: tuple[tuple[str, str], ...]     # (place, the State written after it)
+    how: str                                # "any" one will do | "all" are wanted | "?" the wording does not say
+
+
+_AND_LIST_RE = re.compile(r"&(?!\s*K\b)|\band\b(?!\s+(?:Kashmir|Nicobar|Diu|Nagar))", re.I)
+_SEPARATOR_RE = re.compile(rf"(/|,|\bor\b|{_AND_LIST_RE.pattern})", re.I)
+
+
+def _is_state(p: str) -> bool:
+    return p in STATES and p != "delhi"
+
+
+def asked_places(text: str) -> Asked:
+    bits = _SEPARATOR_RE.split(text)
+    out, seps, last = [], [], ""
+    for i in range(0, len(bits), 2):
+        sep = bits[i - 1].strip().lower() if i else ""
+        p = _place(bits[i])
+        if not p:
+            last = last or sep      # ", or": the word says more than the comma
+            continue
+        sep, last = (sep if sep != "," else last or sep), ""
+        # "Nagpur Maharashtra"
+        tail = next((s for s in STATES if _is_state(s) and p.endswith(" " + s)), "")
+        town, state = (_place(p[:-len(tail)]), tail) if tail else (p, "")
+        if out and sep == "," and _is_state(p) and not _is_state(out[-1][0]) and not out[-1][1] and _CITY_STATE.get(out[-1][0], p) == p:
+            out[-1] = (out[-1][0], p)
+            continue
+        if out:
+            seps.append(sep)
+        out.append((town, state))
+    joined = [x for x in seps if x != ","]
+    how = "any" if not seps or joined and all(x in ("or", "/") for x in joined) else "all" if joined and all(x in ("and", "&") for x in joined) else "?"
+    if any(p in ("ncr", "delhi ncr") for p, _ in out) and how == "any":
+        out = [*((p, "") for p in _NCR), *(x for x in out if x[0] not in ("ncr", "delhi ncr"))]
+    return Asked(tuple(out), how)
 
 
 # The clause asks the bidder to have the office; "bills shall be sent to the head office" does not.
@@ -116,22 +163,26 @@ def office(text: str, company: Any) -> Answer | None:
     m = _OFFICE_RE.search(text) or _LIMITS_RE.search(text)
     if not m:
         return None
-    asked, kind = re.sub(r"\s+state$", "", m.group("where").strip(" ,/"), flags=re.I), (m.groupdict().get("kind") or "").lower()
+    asked, kind = bounded(r"\s+state$", re.I).sub("", m.group("where").strip(" ,/")), (m.groupdict().get("kind") or "").lower()
     if re.search(r"\bbranch\b|\bor\b[^.;]{0,30}\boffice", text, re.I) or re.search(r"/|,|\bor\b", kind):
         kind = ""           # another office will do as well, and only the bidder knows of those
     need = f"{(kind + ' office').strip().capitalize()} in {asked}"
     if not company.location:
         return Answer("NEEDS_REVIEW", need, "Your office address is not in your papers.", "Add your address in Company › Details, then check again.")
-    mine, wanted = _places(company.location), _places(asked)
+    mine, asks = _places(company.location), asked_places(asked)
+    wanted = [p for p, _ in asks.places]
     # "in Mumbai / Thane Municipal Corporation / Vasai": more places, any one of which will do.
-    more = re.match(r"(?:\s*(?:(?:/\s*)+|\bor\b)\s*(?-i:[A-Z])\w*(?:\s+(?-i:[A-Z])\w*)*\s*)+(?=[.;]|$)", text[m.end("where"):], re.I)
-    if any(w == p for w in wanted for p in mine) or wanted == ["india"] or any(w == _CITY_STATE.get(p) for w in wanted for p in mine):
+    more = bounded(r"(?:\s*(?:(?:/\s*)+|\bor\b)\s*(?-i:[A-Z])\w*(?:\s+(?-i:[A-Z])\w*)*\s*)+(?=[.;]|$)", re.I).match(text[m.end("where"):])
+    here = [w == "india" or any(w == p or w == _CITY_STATE.get(p) for p in mine) for w in wanted]
+    # One address answers a list only when any place on it will do; of "Mumbai and Pune" it is one of two.
+    if wanted and (all(here) or any(here) and asks.how == "any"):
         return Answer("COMPLIANT", need, f"Your address in Company › Details is {company.location}.", have=company.location, proof=f"Address: {company.location}", read=more.group(0) if more else "")
-    home = lambda p: _CITY_STATE.get(p) or state_in(p)  # noqa: E731
+    written = dict(asks.places)
+    home = lambda p: written.get(p) or _CITY_STATE.get(p) or state_in(p)  # noqa: E731
     my_state = next((s for p in mine if (s := home(p))), "")
     # Only places we know can be told apart: another State, or another city of the same State when both cities are known.
     my_city = next((p for p in mine if p in _CITY_STATE), None)
-    elsewhere = bool(my_state) and not _MORE_PLACES_RE.search(text[m.end("where"):]) and all(home(w) and (home(w) != my_state or w in _CITY_STATE and my_city) for w in {_CITY_ALIAS.get(w, w) for w in wanted} - {"ncr"})
+    elsewhere = bool(my_state) and not _MORE_PLACES_RE.search(text[m.end("where"):]) and all(home(w) and (home(w) != my_state or w in _CITY_STATE and my_city) for w in (_CITY_ALIAS.get(w, w) for w in wanted) if w != "ncr")
     if kind in ("registered", "head", "corporate", "principal") and elsewhere:
         return Answer("NON_COMPLIANT", need, f"The tender wants a {kind} office in {asked}. Your address is {company.location}.", "If your registered office is in that place, correct the address in Company › Details.", company.location)
     return Answer("NEEDS_REVIEW", need, f"Your address is {company.location}. Your papers do not show another office in {asked}.", f"Confirm if you have an office in {asked}.", company.location)
@@ -169,12 +220,18 @@ def work_place(text: str) -> Place | None:
     """Where a clause wants the work done; None when it names no place that is known here."""
     for m in _WORK_PLACE_RE.finditer(text):
         states, near, whole = set(), set(), not _MORE_PLACES_RE.search(text[m.end():])
+        # "Nagpur, Maharashtra": a work elsewhere in that State may not count. "Maharashtra and Goa" may want a work in each.
+        within = {state for town, state in asked_places(m.group("where")).places if state}
+        every = bool(_AND_LIST_RE.search(m.group("where")))
         for p in (p.strip(" .").lower() for p in re.split(r"/|,|&(?!\s*K\b)|\bor\b|\band\b(?!\s+Kashmir)", m.group("where"), flags=re.I) if p.strip(" .")):
             region = next((r for r in _REGIONS if re.search(rf"\b{r}\b", p)), None)
             named = [w for w in STATES if re.search(rf"\b{w}\b", _STATE_SPELLINGS.get(p, p))] or [x for x in (_STATE_LETTERS.get(p.replace(".", "").replace(" ", "")),) if x]
             states.update(named)
             near.update(_REGIONS.get(region, ()))
             whole = whole and bool(region or len(named) == 1)
+        if within or every:
+            near, states = near | states, set()
+            whole = whole or bool(within) and near == within and len(asked_places(m.group("where")).places) == len(within)
         if states or near:
             return Place(frozenset(states), frozenset(near), whole)
     return None

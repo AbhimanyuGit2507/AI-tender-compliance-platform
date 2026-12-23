@@ -11,12 +11,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from datetime import date
+from functools import lru_cache
 
 from app.services import clause_roles as roles
 from app.services import relief_sentences
 from app.services.clause_weight import carries
 from app.services.clause_text import sentences, squash
-from app.services.money_parse import find_money, fold_digits
+from app.services.money_parse import bounded, find_money, fold_digits
 
 BLANK = "\x01"
 MONEY_KINDS = {"turnover", "net_worth", "solvency", "working_capital", "similar_work", "emd", "tender_fee", "bid_capacity"}
@@ -147,7 +148,7 @@ _LAST_AUDIT = (r"\b(?:as\s+per\s+|as\s+on\s+|in\s+|from\s+)?(?:the\s+)?(?:date\s
 _BID_DAY = (r"\b(?:as\s+)?(?:on|at|upto|up\s+to|till|as\s+on|as\s+of)\s+(?:the\s+)?(?:last\s+|due\s+|closing\s+)?(?:date|day|time)(?:\s+and\s+time)?(?:\s+of)?(?:\s+(?:the\s+)?(?:bid|tender|offer)s?)?\s+"
             r"(?:submission|opening|closing|receipt)(?:\s+of\s+(?:the\s+)?(?:bid|tender|offer)s?)?")
 _DAYS = tuple(re.compile(p, re.I) for p in (_AUDIT_DAY, _LAST_AUDIT, _BID_DAY, r"\bone\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)"))
-_PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for p in v) for k, v in {
+_PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(bounded(p, re.I) for p in v) for k, v in {
     "turnover": (_AUDIT_DAY, _LAST_AUDIT, r"\bturn\s+over\b", r"\bunique\s+document\s+identification\s+number\b(?:\s*\(\s*udin\s*\))?(?:\s+of\s+(?:the\s+|a\s+)?(?:practi[sc]ing\s+)?(?:chartered\s+accountant|ca|statutory\s+auditor))?", r"\b(?:in|on|from)\s+(?:maintenance\s*(?:/|and|or)\s*)?(?:all\s+classes\s+of\s+)?(?:civil\s+)?(?:engineering\s+)?construction\s+works?\b(?:\s+only)?", r"\bequal\s+to\b", r"\bending\s+(?:on\s+)?(?:the\s+)?31(?:st)?\s+march\b(?!,?\s*20)", r"\(\s*3\s+वर्ष\s+का\s*\)", r"औसत\s+निकालने\s+के\s+लिए\s+उस\s+वर्ष\s+पर\s+भी\s+विचार\s+किया\s+जाए?गा,?\s*जिसमें\s+कोई\s+टर्न\s*-?\s*ओवर\s+नहीं\s+दिखाया(?:\s+गया)?(?:\s+(?:है|हो))?",
                  r"\b(?:shall\s+)?means?\s+(?:the\s+)?(?:total\s+)?revenue\s+from\s+operations?\b(?:\s*(?:as\s+)?(?:incorporated|shown|reflected|reported)\s+in\s+(?:the\s+)?profit\s*(?:&|and)\s*loss\s+account)?(?:\s*,?\s*(?:excluding|but\s+excludes?)\s+(?:the\s+)?other\s+income)?(?:\s*,?\s*(?:e\.?\s*g\.?|such\s+as|like)\s*,?\s*(?:sale\s+of\s+(?:fixed\s+)?assets|interest|dividend|rent)(?:\s*(?:,|and|or)\s*(?:sale\s+of\s+(?:fixed\s+)?assets|interest|dividend|rent))*)?", r"\b(?:shall\s+be\s+)?(?:calculated|computed|worked\s+out|taken)\s+as\s+(?:an?\s+|the\s+)?average\s+of\s+[“\"‘']?(?:the\s+)?total\s+contractual\s+payments?[”\"’']?", r"\(?\s*(?:excluding|exclusive\s+of|net\s+of)\s+gst\s*\)?", r"\bon\s+construction\s+works?\b", r"\byears?\s+in\s+which\s+no\s+turn\s*-?\s*over\s+is\s+shown\s+(?:would|will|shall)\s+also\s+be\s+considered\s+for\s+working\s+out\s+the\s+average", PCT_OF_BASE_RE.pattern,
                  r"\(\s*(?:rs\.?|₹|inr)?\s*in\s+(?:lakhs?|lacs?|crores?)\s*\)"),
@@ -179,7 +180,7 @@ _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for 
                     r"\bor\s+(?:its\s+)?equivalent\b", r"\b(?:any\s+)?(?:(?:central|state)\s*(?:/|or|and)?\s*){0,2}(?:government|govt)\s+(?:departments?|organi[sz]ations?|bod(?:y|ies))",
                     r"\bany\s+(?=state\s)|\bstate\b(?=\s+(?:pwd|public|government|govt))"),
     "emd": (r"\bin\s+favou?r\s+of\s+[^.;]{0,120}", r"\bpayable\s+at\s+[^.;,]{0,60}", r"\b(?:valid(?:ity)?|beyond)\b[^.;]{0,40}?\d{2,3}\s*(?:\(\s*[\w ]+\s*\)\s*)?days(?:\s+(?:beyond|from|after)\s+[^.;]{0,70})?",
-            r"[^.;]*\b(?:refund|return|forfeit|releas)\w*\b[^.;]*", r"\bno\s+interest\b|\b(?:mode|portal|gateway|online|transfer)\s+only\b", r"\bin\s+(?:the\s+)?(?:form|shape)\s+of\b|\bany\s+(?=(?:nationali|schedul|commerc|bank|of\s+the\s+follow))|\bin\s+lieu\s+of\b", PCT_OF_BASE_RE.pattern,
+            r"(?<![^.;])[^.;]*\b(?:refund|return|forfeit|releas)\w*\b[^.;]*", r"\bno\s+interest\b|\b(?:mode|portal|gateway|online|transfer)\s+only\b", r"\bin\s+(?:the\s+)?(?:form|shape)\s+of\b|\bany\s+(?=(?:nationali|schedul|commerc|bank|of\s+the\s+follow))|\bin\s+lieu\s+of\b", PCT_OF_BASE_RE.pattern,
             _PCT + r"\s*gst"),
     "jv_terms": (r"\b(?:sub\s*-?\s*(?:letting|contracting|contacting|contracts?)|and\s*/?\s*or)\b(?=[^.;]*\bnot\b)", r"संयुक्त\s+(?:उपक्रम|उद्यम)|(?:मान्य|अनुमत|स्वीकार्य|अनुमति)\s+(?:नहीं|नही)(?:\s+(?:है|होगा|होगी|हैं))?", r"\bspecial\s+purpose\s+vehicles?\b|\bspvs?\b", r"\bnot\b(?=\s+(?:be\s+)?(?:allowed|permitted|accepted|eligible))", r"\bup\s*to\s+(?:a\s+)?(?:maximum\s+(?:of\s+)?)?(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)", r"\bincluding\s+(?=(?:joint|jv|consort))", r"\bmaximum\s+(?:of\s+)?(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)", r"\b(?:not\s+(?:be\s+)?(?:more\s+than|exceed(?:ing)?)|up\s*to)\s+(?:\d|two|three|four|five)\s*(?:\(\s*\w+\s*\)\s*)?(?:partners?|members?)"),
     "mse_relief": (r"\breservation\b|\bwhose\s+credentials\s+are\s+validated\s+online\s+through\b", r"\bstart\s*-?\s*ups?\b", r"\bsubject\s+to\s+(?:meeting|their\s+meeting|fulfil\w*)\s+[^.;]{0,30}?quality\s+(?:and|&)\s+technical\s+specifications?",),
@@ -199,7 +200,7 @@ _JV_RULE_RE = re.compile(rf"(?:\b(?:the\s+)?(?:formation\s+of\s+|participation\s
 # From here on the sentence speaks to a joint venture only.
 _JV_SCOPE_RE = re.compile(rf"\b(?:in\s+(?:the\s+)?case\s+of|in\s+case|if|for|where)\b[^.;]{{0,40}}?(?<!\bas\sa\s)\b{_JV}\b|\b(?:the\s+)?(?:lead|each|every|all|other)\s+(?:the\s+)?(?:partner|member)s?\b|\b(?:partner|member)s?\s+of\s+(?:the\s+)?{_JV}\b|"
                           rf"\b(?:the\s+)?{_JV}\s+(?:shall|must|should|may|can|agreement|partners?|members?|mou|has|have|to)\b|\ba\s+{_JV}\s+(?:shall|must|should)\b", re.I)
-_SOLO_AGAIN_RE = re.compile(r"[,;:]?\s*\b(?:and|but|while|whereas|however|further|also)\b,?\s+(?:that\s+)?(?:the\s+|a\s+|every\s+|any\s+)?(?:sole\s+|single\s+|individual\s+)?(?:bidder|tenderer|contractor|applicant|firm|company|work)s?\s+"
+_SOLO_AGAIN_RE = bounded(r"[,;:]?\s*\b(?:and|but|while|whereas|however|further|also)\b,?\s+(?:that\s+)?(?:the\s+|a\s+|every\s+|any\s+)?(?:sole\s+|single\s+|individual\s+)?(?:bidder|tenderer|contractor|applicant|firm|company|work)s?\s+"
                             r"(?:must|shall|should|has|have|is|are|will|also)\b", re.I)
 _TOKEN_RE = re.compile(r"[a-z]+(?:['’][a-z]+)?|\d+(?:[.,]\d+)*\s*%?|[ऀ-ॣ]+", re.I)
 
@@ -245,7 +246,7 @@ def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pat
     exact phrases those rules used, `words` further words that are answered (the name of the matching work).
     """
     kinds = list(kinds)
-    t, now, known = _uncut(text, kinds, read, words)
+    t, now, known = _uncut(text, tuple(kinds), tuple(read), tuple(words))
     # "balance sheets showing no loss" stands in a line on papers and still asks for a result.
     losses = [] if "profit" in kinds else [m.group(0) for m in _LOSS_RE.finditer(t)]
     return _pieces(t, now, known, set(used)) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)] + losses
@@ -263,9 +264,21 @@ _LETS_IN_RE = re.compile(
     "छूट|शिथिल|रियायत|(?:आवश्यक|अनिवार्य|लागू|ज़रूरी|जरूरी)\\s+नहीं|भी\\s+(?:मान्य|स्वीकार|मान|विचार|पात्र|गणना)|के\\s+(?:स्थान\\s+पर|बदले)|अथवा|(?<![ऀ-ॿ])या(?![ऀ-ॿ])|सिवाय|छोड़कर|सर्वश्रेष्ठ|सर्वोत्तम|किन्ही", re.I)
 
 
+_OTHER_PROOF_RE = re.compile(r"\d|%|\b(?:relevant|equivalent|experience|certificates?|registr\w+|enlist\w+|turnover|solvency|net\s+worth|partners?|parent|holding|group|sister|completed|executed|works?|contracts?|projects?|half|part)\b", re.I)
+
+
+def _without_name_or(piece: str) -> str:
+    """The piece without each "or" that no figure or other proof follows before the sentence ends."""
+    out = []
+    for part in re.split(r"([.;])", piece):
+        last = max((m.start() for m in _OTHER_PROOF_RE.finditer(part)), default=-1)
+        out.append(re.sub(r"\bor\b", lambda m: m.group(0) if m.end() <= last else " ", part, flags=re.I))
+    return "".join(out)
+
+
 def lets_in(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pattern] = (), words: Iterable[str] = ()) -> list[str]:
     """The sentences of `text` with loosening words that no rule used. Ordinary words around them do not hide them."""
-    t, now, _ = _uncut(text, list(kinds), read, words)
+    t, now, _ = _uncut(text, tuple(kinds), tuple(read), tuple(words))
     out: list[str] = []
     for m in _LETS_IN_RE.finditer(now):
         start = max(t.rfind(x, 0, m.start()) + len(x) for x in (". ", "; ", "। ")) if any(t.rfind(x, 0, m.start()) >= 0 for x in (". ", "; ", "। ")) else 0
@@ -276,13 +289,20 @@ def lets_in(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Patt
     return out
 
 
-def _uncut(text: str | None, kinds: list[str], read: Iterable[str | re.Pattern], words: Iterable[str]) -> tuple[str, str, frozenset[str] | set[str]]:
+@lru_cache(maxsize=256)
+def _vocabulary(kinds: frozenset[str]) -> frozenset[str]:
+    known = _COMMON.union(*(_VOCAB.get(k, frozenset()) for k in kinds))
+    return frozenset(known | {singular(w) for w in known})
+
+
+@lru_cache(maxsize=512)
+def _uncut(text: str | None, kinds: tuple[str, ...], read: tuple[str | re.Pattern | None, ...], words: tuple[str, ...]) -> tuple[str, str, frozenset[str]]:
     """(the clause, the clause with every understood phrase blanked, the words that need no check)."""
     t = fold_digits(squash(text))
     shown = list(t)
-    known = _COMMON.union(*(_VOCAB.get(k, frozenset()) for k in kinds)) | {w.lower() for w in words}
+    known = {w.lower() for w in words}
     known |= {m.lower() for m in re.findall(r"\(\s*([A-Z]{2,8})\s*\)", t)} & {"maat", "aat", "atc", "nit", "udin", "psu", "psus", "ecpt", "ecv", "pac", "fy", "bds", "ca", "epc"}
-    known = known | {singular(w) for w in known}
+    known = _vocabulary(frozenset(kinds)) | known | {singular(w) for w in known}
     for rx in _DAYS:        # read whole, before the period rules take a part of them
         for m in rx.finditer(t):
             _cut(shown, m.start(), m.end())
@@ -383,6 +403,5 @@ def may_undo_failure(pieces: list[str], kind: str) -> bool:
         return any(_YEARS_OPEN_RE.search(p) for p in pieces)
     if kind == "similar_work":
         # An "or" with neither a figure nor another kind of proof after it joins names: "government department, PSU or local body".
-        pieces = [re.sub(r"\bor\b(?![^.;]*(?:\d|%|\b(?:relevant|equivalent|experience|certificates?|registr\w+|enlist\w+|turnover|solvency|net\s+worth|partners?|parent|holding|group|sister|completed|executed|works?|contracts?|projects?|half|part)\b))", " ",
-                         _KIND_OR_RE.sub(" ", p), flags=re.I) for p in pieces]
+        pieces = [_without_name_or(_KIND_OR_RE.sub(" ", p)) for p in pieces]
     return any(_LOOSENS_RE.search(p) or kind in MONEY_KINDS and _FIGURE_RE.search(p) for p in pieces)

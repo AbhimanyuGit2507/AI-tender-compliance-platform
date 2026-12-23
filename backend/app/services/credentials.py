@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from app.services.money_parse import bounded
+
 
 @dataclass(frozen=True)
 class Credential:
@@ -74,7 +76,7 @@ _SIMPLE_RX = [(k, re.compile(p, re.I)) for k, p in _SIMPLE]
 _ISO_NUMS = {"9001", "14001", "45001", "18001", "27001", "22000", "50001", "13485", "20000", "17025", "37001", "22301",
              "15189", "17020", "21001", "41001", "39001", "3834", "27701"}
 _ISO_RE = re.compile(r"\b(?:iec\s*/\s*)?(?:iso|ohsas)(?:\s*/\s*iec)?[\s:\-]*(\d{4,5})(?:\s*[:\-]\s*((?:19|20)\d\d))?", re.I)
-_ISO_TAIL_RE = re.compile(r"\s*(?:,|/|&|and|or|as\s+well\s+as)\s*(?:iso\s*)?(\d{4,5})(?:\s*[:\-]\s*((?:19|20)\d\d))?", re.I)
+_ISO_TAIL_RE = bounded(r"\s*(?:,|/|&|and|or|as\s+well\s+as)\s*(?:iso\s*)?(\d{4,5})(?:\s*[:\-]\s*((?:19|20)\d\d))?", re.I)
 _IS_RE = re.compile(r"\bIS[\s:\-]*(\d{3,5})\b")
 _BIS_RE = re.compile(r"\bbis\b|\bisi\s+mark|bureau\s+of\s+indian\s+standards", re.I)
 _CMMI_RE = re.compile(r"\bcmmi?\b[\s\-]*(?:dev|svc)?[\s\-]*(?:maturity\s+)?(?:level|l)?[\s\-]*([1-5]|iii|iv|v)?\b", re.I)
@@ -96,7 +98,7 @@ _CONTRACTOR_RE = re.compile(
     r"\b(?:cpwd|pwd|mes|phed|wrd|railway)\s+(?:\w+\s+){0,3}?(?:registration|registered|enlistment|class|licen[cs]e))|पंजीकृत\s+ठेकेदार", re.I)
 _ELEC_RE = re.compile(r"\belectrical\s+(?:contractor['’]?s?\s+)?(?:\w+\s+)?(?:licen[cs]e|contractor)|विद्युत\s+(?:ठेकेदार|लाइसेंस)", re.I)
 _KLASS = r"(?:super|special|(?:[ivx]{1,4}|\d{1,2})(?:\s*[-–/]?\s*[a-e])?|[a-e]\s*[-–/]?\s*\d|(?:aaa|aa|ss|[a-es])\+?)"
-_CLASS_RE = re.compile(rf"\b(?:class|category|grade)\s*[-–:.]*\s*[(\[]?\s*['\"‘’“”]*\s*({_KLASS})(?![\w+])['\"‘’“”]*[)\]]?|"
+_CLASS_RE = bounded(rf"\b(?:class|category|grade)\s*[-–:.]*\s*[(\[]?\s*['\"‘’“”]*\s*({_KLASS})(?![\w+])['\"‘’“”]*[)\]]?|"
                        rf"(?<![\w'’])['\"‘’“”]*({_KLASS}|[1-6](?:st|nd|rd|th))['\"‘’“”]*\s*[-–]?\s*(?:class|grade|category)\b", re.I)
 _WORD_CLASS_RE = re.compile(r"\b(first|second|third|fourth|fifth)\s*[-–]?\s*class\b", re.I)
 
@@ -193,7 +195,7 @@ _HI_LETTER = "|".join(sorted(_HI_CLASS, key=len, reverse=True))
 _HI_STATES = {"उत्तर प्रदेश": "uttar pradesh", "मध्य प्रदेश": "madhya pradesh", "राजस्थान": "rajasthan", "बिहार": "bihar", "उत्तराखंड": "uttarakhand", "उत्तराखण्ड": "uttarakhand", "छत्तीसगढ़": "chhattisgarh",
               "झारखंड": "jharkhand", "झारखण्ड": "jharkhand", "हरियाणा": "haryana", "दिल्ली": "delhi", "हिमाचल प्रदेश": "himachal pradesh", "महाराष्ट्र": "maharashtra", "गुजरात": "gujarat"}
 _HINDI: tuple[tuple[re.Pattern, Any], ...] = (
-    (re.compile(rf"['\"‘’“”(]*(?<![ऀ-ॿ])({_HI_LETTER})(?![ऀ-ॿ])['\"‘’“”)]*\s*श्रेणी|श्रेणी\s*[-–:]?\s*['\"‘’“”(]*({_HI_LETTER})(?![ऀ-ॿ])['\"‘’“”)]*"), lambda m: f"Class {_HI_CLASS[m.group(1) or m.group(2)]}"),
+    (re.compile(rf"['\"‘’“”(]{{0,5}}(?<![ऀ-ॿ])({_HI_LETTER})(?![ऀ-ॿ])['\"‘’“”)]*\s*श्रेणी|श्रेणी\s*[-–:]?\s*['\"‘’“”(]*({_HI_LETTER})(?![ऀ-ॿ])['\"‘’“”)]*"), lambda m: f"Class {_HI_CLASS[m.group(1) or m.group(2)]}"),
     (re.compile("केन्?द्रीय\\s+लोक\\s+निर्माण\\s+विभाग"), lambda m: "CPWD"), (re.compile("लोक\\s+निर्माण\\s+विभाग"), lambda m: "PWD"),
     (re.compile("जल\\s+संसाधन\\s+विभाग|सिंचाई\\s+(?:एवं\\s+जल\\s+संसाधन\\s+)?विभाग"), lambda m: "WRD"),
     (re.compile("|".join(_HI_STATES)), lambda m: _HI_STATES[m.group(0)]),
@@ -264,9 +266,13 @@ def parse(text: str | None) -> list[list[Credential]]:
     prev_end = prev_start = None
     chosen = any_of(t)
     contractors = [c for *_, c in hits if c.kind == "contractor"]
+    # "CPWD, MES and Railways": the "and" speaks for the whole list.
+    spans = [(s, e) for s, e, c in hits if c.kind == "contractor"]
+    listed = t[spans[0][0]:spans[-1][1]] if len({c.authority for c in contractors}) > 1 else ""
+    every = bool(re.search(r"\band\b(?!\s*/\s*or)|\s&\s", listed, re.I)) and not re.search(r"\bor\b|/|\bany\b|\beither\b", listed, re.I)
     for start, end, cred in hits:
         between = t[prev_end:start] if prev_end is not None else ""
-        both = re.search(r"\band\b(?!\s*/\s*or)|\balso\b|\bas\s+well\s+as\b", between, re.I) and not re.search(r"\bor\b|/|\bany\b", between, re.I)
+        both = every or re.search(r"\band\b(?!\s*/\s*or)|\s&\s|\balso\b|\bas\s+well\s+as\b", between, re.I) and not re.search(r"\bor\b|/|\bany\b", between, re.I)
         if cred.kind == "contractor" and cred is not contractors[0] and not (both and groups[-1][0].kind == "contractor"):
             # "registered with CPWD / MES / any State PWD": one registration with any of them is enough.
             next(g for g in groups if g[0].kind == "contractor").append(cred)

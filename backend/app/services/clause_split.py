@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app.services.money_parse import fold_digits
+from app.services.money_parse import bounded, fold_digits
 
 MAX_WORDS = 220       # the embedding model reads about 512 tokens
 MIN_WORDS = 60        # a heading starts a new chunk only when the current one is worth keeping on its own
@@ -22,7 +22,7 @@ _DOTTED = re.compile(rf"^\s*(\d{{1,3}}(?:\.\d{{1,3}}){{1,4}}{_SUBS})\s*[.):\-]?(
 _SINGLE = re.compile(rf"^\s*(\d{{1,3}}{_SUBS})\s*[.):]\s+(?=\S)(.*)$", re.I)
 _SUB = re.compile(r"^\s*(?:\(([a-z]{1,2}|[ivx]{1,5})\)|([a-z]|[ivx]{1,5})\))\s*(?=\S|$)", re.I)
 # "1.35 Crore", "4.50 %", "12.5 km": a quantity at the start of a line, not a clause number
-_QUANTITY = re.compile(r"\s*(?:crores?|cr\b|lakhs?|lacs?|%|percent|per\s*cent|km|kms|m\b|mtr|met(?:er|re)|mm|cum|sqm|sq|mt\b|kg|hrs?|hours?|a\.?m|p\.?m|लाख|करोड़|प्रतिशत|बजे|/-)", re.I)
+_QUANTITY = bounded(r"\s*(?:crores?|cr\b|lakhs?|lacs?|%|percent|per\s*cent|km|kms|m\b|mtr|met(?:er|re)|mm|cum|sqm|sq|mt\b|kg|hrs?|hours?|a\.?m|p\.?m|लाख|करोड़|प्रतिशत|बजे|/-)", re.I)
 # A reference inside running text or a question: "clause 4.2(b)", "4.2(b)", "4.2.1"
 _REF_IN_TEXT = re.compile(
     rf"(?:(?:{_WORD})\s*(?:no\.?\s*)?[-:]?\s*(\d{{1,3}}(?:\.\d{{1,3}})*{_SUBS})|(?<![\w./₹,-])(\d{{1,3}}(?:\.\d{{1,3}})+{_SUBS}|\d{{1,3}}(?:\([a-z]{{1,4}}\))+))"
@@ -96,7 +96,7 @@ class ClauseTracker:
             return None
         self.current = ref
         self._base = ref.split("(")[0]
-        subs = re.findall(r"\(([^)]+)\)", ref)
+        subs = re.findall(r"\(([^)]{1,300})\)", ref)
         self._letter = subs[0] if subs and len(subs[0]) == 1 and not _roman_value(subs[0]) else None
         self._roman = _roman_value(subs[-1]) if subs else 0
         return ref
