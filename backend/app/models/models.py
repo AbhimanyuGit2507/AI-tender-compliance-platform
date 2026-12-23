@@ -61,6 +61,11 @@ class Tenant(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     suspension_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     account_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # A company added by someone who already has one shares that first company's free allowances (daily read,
+    # trial imports). NULL: this company has its own.
+    allowance_tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     # relationships
@@ -85,7 +90,7 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     role: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default="owner"
-    )  # "owner" | "member" | "viewer"
+    )  # platform role: "admin" | "superadmin" open /admin. The role inside a company is in tenant_memberships.
     is_anonymous: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     # True only after OTP verification or a Google login with email_verified
     email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
@@ -107,6 +112,9 @@ class User(Base):
     preferred_language: Mapped[str] = mapped_column(String(16), nullable=False, server_default="en", default="en")
     # JWT claim `tv` must equal this. Logout and password reset increment it (revokes every token).
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
+    weekly_summary_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true", default=True)
+    # The workspace this person used last; sign-in opens it again while they are still a member.
+    last_tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     tenant: Mapped[Tenant] = relationship("Tenant", back_populates="users")
@@ -868,6 +876,9 @@ class Instrument(Base):
     # When `status` last changed (drives the "follow up the refund" reminder).
     status_changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When the department must return the money, and where the tender says so. NULL: not stated.
+    refund_due_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    refund_rule: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), default=_now, onupdate=_now
@@ -1017,6 +1028,8 @@ class EmailCampaign(Base):
     sent_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="sent")
+    # Sent by the composer once per draft: a repeated request resumes this campaign instead of starting another.
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, index=True)
 
@@ -1054,3 +1067,146 @@ class TenderComment(Base):
     __table_args__ = (
         Index("ix_tender_comments_tender_created", "tender_id", "created_at"),
     )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 33 — tenant_memberships (who works in which company, and as what)
+# ════════════════════════════════════════════════════════════════════
+
+class TenantMembership(Base):
+    __tablename__ = "tenant_memberships"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "tenant_id", name="uq_tenant_memberships_user_tenant"),
+        CheckConstraint("role IN ('owner','admin','member','viewer')", name="ck_tenant_memberships_role"),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 34 — tenant_invites (only the hash of the emailed token is stored)
+# ════════════════════════════════════════════════════════════════════
+
+class TenantInvite(Base):
+    __tablename__ = "tenant_invites"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    invited_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+    __table_args__ = (
+        CheckConstraint("role IN ('admin','member','viewer')", name="ck_tenant_invites_role"),
+        Index("uq_tenant_invites_open", "tenant_id", "email", unique=True,
+              postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL")),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 35 — tenant_entitlements (what a pass gives beyond credits, until when)
+# ════════════════════════════════════════════════════════════════════
+
+class TenantEntitlement(Base):
+    __tablename__ = "tenant_entitlements"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)  # "unlimited_alerts"
+    order_id: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 36 — payment_reversals (refunds and disputes, once per gateway id)
+# ════════════════════════════════════════════════════════════════════
+
+class PaymentReversal(Base):
+    __tablename__ = "payment_reversals"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    provider_ref: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)  # rfnd_... or disp_...
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    payment_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    # pending: arrived before the payment was credited. applied: credits taken. restored: given back (dispute won).
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    credits_taken: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
+    credits_owed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, onupdate=_now)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('refund','dispute')", name="ck_payment_reversals_kind"),
+        CheckConstraint("status IN ('pending','applied','restored')", name="ck_payment_reversals_status"),
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 37 — webhook_receipts (each provider message is handled once)
+# ════════════════════════════════════════════════════════════════════
+
+class WebhookReceipt(Base):
+    __tablename__ = "webhook_receipts"
+
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(190), primary_key=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 38 — instrument_events (timeline of one EMD or guarantee)
+# ════════════════════════════════════════════════════════════════════
+
+class InstrumentEvent(Base):
+    __tablename__ = "instrument_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    instrument_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)  # "created" | "status" | "letter"
+    detail: Mapped[str] = mapped_column(String(64), nullable=False)  # the new status, or the letter type
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+    __table_args__ = (Index("ix_instrument_events_instrument", "instrument_id", "created_at"),)
+
+
+# ════════════════════════════════════════════════════════════════════
+# TABLE 39 — verdict_feedback (was our verdict right, once the result is known)
+# ════════════════════════════════════════════════════════════════════
+
+class VerdictFeedback(Base):
+    __tablename__ = "verdict_feedback"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    tender_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, unique=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    was_right: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # The clauses we judged at that time: [{"category", "status", "wrong"}]
+    clauses_jsonb: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, onupdate=_now)
