@@ -239,7 +239,7 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
             if twin is None and not any(lists.alike(claimed.get((x.lead, k), ""), x.title) for k in ids):
                 pid = "list-" + (re.sub(r"[^a-z0-9]+", "-", x.title.lower()).strip("-")[:40] or _digest(x.title))
                 if all(p["id"] != pid for p in papers):
-                    twin = {"id": pid, "spec": None, "title": x.title, "kind": "financial" if x.financial else "technical", "source": {**x.cite, "unsure": not x.sure} | ({"only": "some"} if lists.DEPENDS.search(x.title) else {})}
+                    twin = {"id": pid, "spec": None, "title": x.title, "kind": "financial" if x.financial or lists.shows_price(x.title) else "technical", "source": {**x.cite, "unsure": not x.sure} | ({"only": "some"} if lists.DEPENDS.search(x.title) else {})}
                     papers.append(twin)
                     own.append(twin)
             ids = ids or ([twin["id"]] if twin else [])
@@ -367,7 +367,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
         if name and not any(rx.search(name) for rx in known) and (hit := _supported(corpus, name)):
             pid = "doc-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40]
             if all(x["id"] != pid for x in papers):
-                papers.append({"id": pid, "spec": None, "title": name[:1].upper() + name[1:], "kind": "technical", "source": hit.cite()})
+                papers.append({"id": pid, "spec": None, "title": name[:1].upper() + name[1:], "kind": lists.place_said(hit.text, name)[0], "source": hit.cite()})
 
     covers = find_covers(docs, tender.evaluation_type)
     if not dec(s.get("tender_fee_inr")) and (fee := next((x for x in corpus.listed if lists.for_the_bid(x.lead) and lists.is_fee(x.text)), None)):
@@ -644,9 +644,13 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         elif any(x.mode != "online" or not real(x.reference_no) for x in emd_rows(i)):
             it.state, it.note = NEEDS_YOU, "Upload the scan of the EMD instrument."
         finish(it)
-    elif (sources["rules"]["emd"] or {}).get("asked") and not claim_mse:
-        finish(Item("emd", "fee", "EMD", place("emd", "fee"), NEEDS_YOU, "The tender asks for an EMD, but we could not read one amount for it. Read the clause, enter the amount in the tender details, and upload the proof here.",
-                    source=_cite(sources["rules"]["emd"]["asked"])))
+    elif (sources["rules"]["emd"] or {}).get("asked"):
+        it = Item("emd", "fee", "EMD", place("emd", "fee"), source=_cite(sources["rules"]["emd"]["asked"]))
+        if claim_mse or (inst is not None and inst.mode == "exempt"):
+            it.note = "You are claiming exemption."
+        else:
+            it.state, it.note = NEEDS_YOU, "The tender asks for an EMD, but we could not read one amount for it. Read the clause and upload the proof here."
+        finish(it)
     fee = dec(summary.get("tender_fee_inr"))
     if fee:
         finish(Item("tender-fee", "fee", f"Tender fee of Rs. {group(fee)}", cover_for(covers, "fee"), NEEDS_YOU, "Pay it as the tender says and upload the receipt."))
@@ -679,7 +683,9 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
     # Lines of the tender the user turned into a paper
     for key, x in (options.get("lines") or {}).items():
         if x.get("as") == "paper":
-            finish(Item(f"line-{key}", "paper", x["title"], cover_for(covers, "technical"), NEEDS_YOU, "You added this from the tender. Upload it here.",
+            kind, number = lists.place_said(x["text"], x["title"])
+            finish(Item(f"line-{key}", "paper", x["title"], cover_for(covers, kind, number), NEEDS_YOU, "You added this from the tender. Upload it here."
+                        + (" It shows your price, so it goes with the price bid." if kind == "financial" and len(covers) > 1 else ""),
                         source={"doc_id": x["doc_id"], "page": x["page"], "page_end": None, "quote": x["text"]}))
 
     # The price

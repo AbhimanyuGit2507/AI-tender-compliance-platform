@@ -72,7 +72,7 @@ async def _view(db: AsyncSession, tender_id: uuid.UUID, user: CurrentUser) -> se
     row = await service.get_pack(db, user.tenant_id, tender_id)
     if row is None or not row.sources_jsonb:
         raise HTTPException(status_code=409, detail={"code": "pack_not_made", "message": "Make the bid file first."})
-    return service.View(await service.load_inputs(db, user.tenant_id, tender), row)
+    return await service.view(await service.load_inputs(db, user.tenant_id, tender), row)
 
 
 @router.post("/{tender_id}/compile")
@@ -118,7 +118,7 @@ async def _compile(tender: Tender, body: DocumentGenerateRequest, db: AsyncSessi
     if only is None and not row.sources_jsonb["readable"] and any(d.doc_category not in bidpack.SKIP_CATEGORIES for d in inputs.documents):
         raise HTTPException(status_code=422, detail={"code": "tender_unreadable", "message": "We could not read any text in this tender's files, so the bid file was not made. No credits were charged. "
                                                                                               "Upload a clearer copy and try again."})
-    view = service.View(inputs, row)
+    view = await service.view(inputs, row)
     texts = view.texts()
     if only:
         texts = {doc_type: texts[only]}
@@ -173,7 +173,7 @@ async def get_bid_pack(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db),
     row = await service.get_pack(db, user.tenant_id, tender_id)
     if row is None or not row.sources_jsonb:
         return {"compiled": False}
-    return service.View(await service.load_inputs(db, user.tenant_id, tender), row).to_api()
+    return (await service.view(await service.load_inputs(db, user.tenant_id, tender), row)).to_api()
 
 
 class PackUpdate(BaseModel):
@@ -182,6 +182,7 @@ class PackUpdate(BaseModel):
     left_out: dict[str, str | None] = Field(default_factory=dict)                    # paper id -> reason; null brings it back
     needed: dict[str, bool] = Field(default_factory=dict)                            # paper id -> the user says the tender needs it
     lines: dict[str, Literal["paper", "not_needed", "read"] | None] = Field(default_factory=dict)  # line without a paper, or the unclear pages -> what the user says
+    checked: dict[str, str | None] = Field(default_factory=dict)                     # warning the user has settled -> the mark it showed; null opens it again
     jv: bool | None = None
     mse_claim: bool | None = None
 
@@ -238,13 +239,34 @@ async def update_bid_pack(tender_id: uuid.UUID, body: PackUpdate, db: AsyncSessi
         old = settled.pop(line_id, None) or {}
         if choice:
             settled[line_id] = {k: v for k, v in {**old, **asked.get(line_id, {})}.items() if k in ("title", "text", "doc_id", "page")} | {"as": choice}
-    options |= {"signed_off": signed, "left_out": left, "needed": needed, "lines": settled}
+    checked = _confirmed(view, body.checked, dict(options.get("checked") or {}), signed, user)
+    options |= {"signed_off": signed, "left_out": left, "needed": needed, "lines": settled, "checked": checked}
     options |= {k: v for k in ("jv", "mse_claim") if (v := getattr(body, k)) is not None}
     row.answers_jsonb, row.options_jsonb = answers, options
     if body.answers:
         await _remember(db, user.tenant_id, bidpack.reusable({k: answers.get(k) for k in body.answers}))
     await db.commit()
-    return service.View(view.i, row).to_api()
+    return (await service.view(view.i, row)).to_api()
+
+
+def _confirmed(view: service.View, said: dict[str, str | None], checked: dict, signed: dict, user: CurrentUser) -> dict:
+    """The warnings the user has looked at, each with the mark of what it said. A blocker cannot be confirmed away."""
+    shown = {c.id: c for c in view.checks}
+    for check_id, mark in said.items():
+        if mark is None:
+            checked.pop(check_id, None)
+            continue
+        check = shown.get(check_id)
+        if check is None or not check.settle:
+            raise HTTPException(status_code=422, detail="This cannot be marked as checked. Refresh the page.")
+        if check.mark != mark:
+            raise HTTPException(status_code=409, detail="This has changed. Read it again.")
+        by = {"at": datetime.utcnow().isoformat(), "by": str(user.user_id)}
+        if check_id == "sign":  # each paper is marked, so that a later change to one opens only that one again
+            signed |= {x.id: by | {"digest": bidpack.content_digest(x)} for x in view.items if x.id in check.item_ids}
+        else:
+            checked[check_id] = by | {"mark": mark}
+    return checked
 
 
 async def _remember(db: AsyncSession, tenant_id: uuid.UUID, changed: dict[str, Any]) -> None:
@@ -328,7 +350,7 @@ async def upload_pack_file(tender_id: uuid.UUID, file: UploadFile = File(...), i
     db.add(BidPackFile(id=uuid.uuid4(), tenant_id=user.tenant_id, tender_id=tender_id, item_id=it.id if it else None, cover_no=it.cover if it else cover, filename=filename,
                        mime_type=(file.content_type or "")[:128] or None, size_bytes=len(content), page_count=pages, storage_key=key, text_content=text or None))
     await db.commit()
-    return service.View(await service.load_inputs(db, user.tenant_id, view.i.tender), view.row).to_api()
+    return (await service.view(await service.load_inputs(db, user.tenant_id, view.i.tender), view.row)).to_api()
 
 
 @router.delete("/{tender_id}/pack/files/{file_id}")
@@ -344,7 +366,7 @@ async def delete_pack_file(tender_id: uuid.UUID, file_id: uuid.UUID, db: AsyncSe
         await get_storage_backend().delete(key)
     except Exception as exc:
         logger.warning("bid_pack_file_delete_failed", file_id=str(file_id), error=str(exc)[:200])
-    return service.View(await service.load_inputs(db, user.tenant_id, view.i.tender), view.row).to_api()
+    return (await service.view(await service.load_inputs(db, user.tenant_id, view.i.tender), view.row)).to_api()
 
 
 # ── Final check ──────────────────────────────────────────────────────
@@ -385,7 +407,7 @@ async def run_pre_submission_audit(tender_id: uuid.UUID, db: AsyncSession = Depe
     row = await service.get_pack(db, user.tenant_id, tender_id)
     view = None
     if row is not None and row.sources_jsonb:
-        view = service.View(await service.load_inputs(db, user.tenant_id, tender), row)
+        view = await service.view(await service.load_inputs(db, user.tenant_id, tender), row)
         checks = view.checks + await _suggestions(view, user, db)
         findings, shown = shield.legacy_findings(checks), view.checks_api(checks)
     else:
@@ -403,7 +425,7 @@ async def run_pre_submission_audit(tender_id: uuid.UUID, db: AsyncSession = Depe
         await db.commit()
     critical = sum(f["severity"] == "critical" for f in findings)
     return {"tender_id": str(tender_id), "total_findings": len(findings), "critical_blockers": critical, "warnings": sum(f["severity"] == "warning" for f in findings),
-            "is_submission_ready": critical == 0 and (view is None or bidpack.reviewed(view.sources, view.options)), "findings": findings, "checks": shown}
+            "is_submission_ready": critical == 0 and (view is None or shield.ready(view.checks) and bidpack.reviewed(view.sources, view.options)), "findings": findings, "checks": shown}
 
 
 # ── Earlier versions ─────────────────────────────────────────────────

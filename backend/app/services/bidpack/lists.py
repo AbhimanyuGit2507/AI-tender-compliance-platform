@@ -77,6 +77,35 @@ def for_the_bid(lead: str) -> bool:
     return not asking.under_contract(lead)
 
 
+# The words of a sentence that name the part of the bid a paper goes with. "Techno-commercial" is technical.
+_PART = r"(?:cover|envelope|packet|folder|bid|offer|proposal|part)\b"
+_WITH_PART = re.compile(rf"\b(?P<no>not\s+(?:\w+\s+){{0,3}})?(?:with|in|into|inside|within|under|to|of|the)\s+(?:the\s+|an?\s+|their\s+|his\s+|its\s+)?(?:\w+\s+)?(?:(?P<early>technical|techno[\s-]*commercial|pre-?qualification|eligibility|qualification)|(?P<price>financial|price|commercial|priced))[\s-]+(?:e-?\s?)?{_PART}", re.I)
+_PRICED = re.compile(r"\b(?:schedule|statement|list|sheet|table|details|break\s*-?\s*up)\s+of\s+(?:the\s+)?(?:\w+\s+){0,2}(?:rates?|prices?)\b|\b(?:rates?|price|cost)\s+(?:schedule|sheet|list|statement|quotation|justification)\b|\bjustification\s+of\s+(?:the\s+)?(?:\w+\s+)?rates\b|"
+                     r"\b(?:priced|quoted|offered)\s+(?:\w+\s+)?(?:BOQ|bill|schedule|rates?|prices?|amounts?|copy)|^\W*(?:(?:the\s+)?(?:filled|completed|signed)\s+(?:in\s+)?)?(?:BOQ|bill\s+of\s+quantities)\b|\bitem\s*-?\s*wise\s+(?:\w+\s+)?(?:rates?|prices?|costs?)\b", re.I)
+_NO_PRICE = re.compile(r"\bun\s*-?\s*priced?\b|\bblank\b|\bwithout\s+(?:\w+\s+){0,2}(?:price|rate|cost)s?|\bno\s+(?:price|rate)s?\b|\bnot\s+(?:\w+\s+){0,3}(?:price|rate)s?\b", re.I)
+
+
+# "A certificate that the quoted prices are the lowest", "drawings of the items in the BOQ": about prices, without showing one.
+_ABOUT_IT = re.compile(r"\b(?:certif\w+|undertak\w+|declar\w+|affidavit|drawings?|specifications?|catalogues?|brochures?|literature|samples?)\b", re.I)
+
+
+def shows_price(text: str) -> bool:
+    """The paper itself would show the bidder's price: a rate break-up, a priced BOQ."""
+    return bool((RATE_ANALYSIS.search(text) or _PRICED.search(text)) and not _NO_PRICE.search(text) and not _ABOUT_IT.search(text))
+
+
+def place_said(text: str, title: str = "") -> tuple[str, str | None]:
+    """(kind, cover number) for a paper only a sentence of the tender names. A price is never sent where it is opened early."""
+    part = next((m for m in _WITH_PART.finditer(text) if not m["no"]), None)
+    if shows_price(title) or shows_price(text) and not (part and part["early"]):
+        return "financial", stated_cover(text)
+    if len({_NUMBER.get(m[1].upper(), m[1]) for m in _STATED.finditer(text)}) == 1:
+        return "technical", stated_cover(text)
+    if part:
+        return ("financial" if part["price"] else "technical"), None
+    return ("fee" if _MONEY.search(text) or is_fee(text) else "technical"), None
+
+
 def is_fee(text: str) -> bool:
     """The line asks for proof that the tender fee was paid."""
     return bool(re.search(r"(?:tender|bid|rfs|rfp)\s+(?:documents?\s+)?(?:fees?|cost)\b|cost\s+of\s+(?:the\s+)?(?:tender|bid|rfs|rfp)|(?:document|processing)\s+fee|e-?\s?challan", text, re.I)

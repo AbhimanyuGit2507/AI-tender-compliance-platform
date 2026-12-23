@@ -1,5 +1,6 @@
 """The bid file over HTTP: paid once, made from the tender's own forms, filled, uploaded to, checked and downloaded."""
 import io
+import threading
 import unicodedata
 import uuid
 import zipfile
@@ -19,6 +20,7 @@ from app.core.security import create_access_token, hash_password
 from app.main import create_app
 from app.models.models import BidPack
 from app.models import BOQItem, CompanyFact, CreditLedgerEntry, ParsedArtifact, Tenant, Tender, TenderDocument, User
+from app.services.bidpack import service
 from app.services.storage import get_storage_backend
 from tests.bidpack_fixtures import TENDER_NO, WORK, page_texts, tender_pdf
 
@@ -289,3 +291,28 @@ async def test_item_rates_and_export_with_a_missing_rate(router):
         assert x.headers["x-boq-file"] == "new"
         ws = openpyxl.load_workbook(io.BytesIO(x.content))["Schedule of Rates (BOQ)"]
         assert ws["G5"].value == 210.55 and ws["G6"].value is None
+
+
+@pytest.mark.asyncio
+async def test_the_user_settles_a_warning_and_only_for_what_it_said(router, monkeypatch):
+    _, tid, h = await setup()
+    base = f"/api/generation/{tid}"
+    threads, real = set(), service.shield.run_checks
+    monkeypatch.setattr(service.shield, "run_checks", lambda *a, **k: threads.add(threading.current_thread()) or real(*a, **k))
+    async with client() as c:
+        await c.post(f"{base}/compile", json={"doc_type": "all"}, headers=h)
+        p = (await c.get(f"{base}/pack", headers=h)).json()
+        letter = min((x for x in p["items"] if x["has_document"] and x["state"] == "needs_you" and x["blank_count"] and not x["needs"]), key=lambda x: x["blank_count"])
+        p = (await c.put(f"{base}/pack", json={"answers": {f["key"]: "12" for f in letter["fields"] if f["blank"]}}, headers=h)).json()
+        checks = {x["id"]: x for x in p["checks"]}
+        assert threading.current_thread() not in threads, "the checks read every upload, so they never run on the event loop"
+        dsc = checks["dsc"]
+        assert dsc["holds"] and dsc["settle"] and "basis" not in dsc
+        assert (await c.put(f"{base}/pack", json={"checked": {"dsc": "other"}}, headers=h)).status_code == 409
+        assert (await c.put(f"{base}/pack", json={"checked": {"emd": "x"}}, headers=h)).status_code == 422, "a blocker is fixed, not confirmed"
+        p = (await c.put(f"{base}/pack", json={"checked": {"dsc": dsc["mark"], "sign": checks["sign"]["mark"]}}, headers=h)).json()
+        after = {x["id"]: x for x in p["checks"]}
+        assert after["dsc"]["settled"] and not after["dsc"]["holds"] and "sign" not in after
+        assert all(next(x for x in p["items"] if x["id"] == k)["signed_off"] for k in checks["sign"]["item_ids"])
+        p = (await c.put(f"{base}/pack", json={"checked": {"dsc": None}}, headers=h)).json()
+        assert next(x for x in p["checks"] if x["id"] == "dsc")["holds"]

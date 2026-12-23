@@ -97,7 +97,7 @@ async def make(db: AsyncSession, i: pack.Inputs, row: BidPack, router: Any, fiel
     docs = await load_pages(db, i.documents)
     old = row.sources_jsonb or {}
     sources = await asyncio.to_thread(pack.build_sources, i, docs)
-    corpus = rules.Corpus(docs)
+    corpus = await asyncio.to_thread(rules.Corpus, docs)
     if only and (only not in sources["asked"] or (sources["asked"][only] or {}).get("unsure")):
         sources["asked"][only] = None  # the user wants it
     unchanged = bool(old) and all(old["basis"].get(k) == sources["basis"][k] for k in ("documents", "corrigenda"))
@@ -122,7 +122,7 @@ async def make(db: AsyncSession, i: pack.Inputs, row: BidPack, router: Any, fiel
         k = _OLD_FIELDS.get(k, k)
         if v and k in pack.FIELDS:
             answers[k] = pack.clean_answer(k, v)
-    items, _ = pack.assemble(i, sources, {}, row.options_jsonb or {}, row.pricing_jsonb or {})
+    items, _ = await asyncio.to_thread(pack.assemble, i, sources, {}, row.options_jsonb or {}, row.pricing_jsonb or {})
     sources["labels"] = {f["key"]: f["label"] for it in items for f in it.fields}
     row.answers_jsonb = pack.keep_matching_answers(answers, old.get("labels") or sources["labels"], items)
     row.sources_jsonb = sources
@@ -236,6 +236,11 @@ class View:
         """(PNG pages, number of pages) of one draft."""
         pdf = await self.item_file(it, "pdf")
         return await asyncio.to_thread(_pictures, pdf, limit) if pdf else None
+
+
+async def view(i: pack.Inputs, row: BidPack) -> View:
+    """The view, made off the event loop: it reads the text of every upload."""
+    return await asyncio.to_thread(View, i, row)
 
 
 def _pictures(pdf: bytes, limit: int) -> tuple[list[bytes], int]:

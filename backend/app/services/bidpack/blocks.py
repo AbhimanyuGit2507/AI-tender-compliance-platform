@@ -61,6 +61,14 @@ def signature(rows: list[list[Any]], widths: list[int]) -> dict:
     return {**table(rows, header=False, widths=widths, borders=False), "t": "sign"}
 
 
+_RUN = re.compile(r"\w{200,}|[\W_]{200,}")
+
+
+def calm(text: str) -> str:
+    """Long unbroken runs of digits, dots, spaces or empty lines cut to 200 characters: no words are lost, and no search gets slow on them."""
+    return _RUN.sub(lambda m: m[0][:150] + m[0][-50:], text)
+
+
 def runs_text(runs: list[dict]) -> str:
     return "".join(r.get("x", "") for r in runs)
 

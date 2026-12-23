@@ -2,10 +2,13 @@
 The rejection shield: every mechanical reason a bid is thrown out, checked before the user uploads it.
 
 All checks are rules on facts we hold; each names where the problem is, how to fix it and the tender line behind it.
-"Ready to submit" means no blocker is open. Signing, stamping and the portal itself stay with the user, and we say so.
+"Ready to submit" means no blocker is open and the user has settled every warning a bid could be rejected for. A warning
+holds the badge unless it is made with holds=False; the user settles it by fixing it, or by saying "I have checked this",
+which counts only for what the check said then.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -17,7 +20,7 @@ from app.services.bidpack.blocks import blocks_text
 from app.services.bidpack.emd_payment import NAMES
 from app.services.bidpack.fields import real
 from app.services.bidpack.money import dec, group
-from app.services.bidpack.price_leak import find_leaks, leaks_added
+from app.services.bidpack.price_leak import leaks_added, scan_upload
 from app.services.bidpack.works import own_value, sort_works
 
 BLOCKER, WARNING, OK = "blocker", "warning", "ok"
@@ -36,9 +39,14 @@ class Check:
     how_to_fix: str = ""
     citation: dict | None = None
     item_ids: list[str] = field(default_factory=list)
+    holds: bool | None = None   # an open warning that a bid could be rejected for; False when made: only a note
+    settle: str = ""            # the button with which the user settles it here; "" when it is settled elsewhere on the page
+    settled: bool = False
+    mark: str = ""              # what exactly the user confirms
+    basis: str = ""             # what the mark depends on besides the words shown
 
     def to_dict(self) -> dict:
-        return dict(self.__dict__)
+        return {k: v for k, v in self.__dict__.items() if k != "basis"}
 
 
 def _cite(x: dict | None) -> dict | None:
@@ -74,7 +82,8 @@ def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, a
     out: list[Check] = []
     out += _deadline(i, now)
     out += _eligibility(i)
-    out += _papers(live, items, pk.reviewed(sources, options or {}))
+    out += _reading(sources)
+    out += _papers(live, items, pk.reviewed(sources, options or {}) and sources.get("readable", True))
     out += _unsettled(sources, options or {})
     out += _works(i, sources, live)
     out += _leaks(i, sources, answers, live, covers, price)
@@ -85,8 +94,23 @@ def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, a
     out += _price(sources, price, live)
     out += _portal(sources, live, covers)
     out += _signing(live)
-    rank = {BLOCKER: 0, WARNING: 1, OK: 2}
-    return sorted(out, key=lambda c: rank[c.severity])
+    for c in out:
+        _hold(c, (options or {}).get("checked") or {})
+    rank = {BLOCKER: 0, WARNING: 2, OK: 3}
+    return sorted(out, key=lambda c: 1 if c.holds else rank[c.severity])
+
+
+def _hold(c: Check, checked: dict) -> None:
+    """Whether the check keeps the badge from "Ready to submit", and how the user can settle it."""
+    c.holds = c.severity == WARNING and c.holds is not False
+    if not c.holds:
+        return
+    c.mark = hashlib.sha256(repr((c.id, c.title, c.detail, c.basis, sorted(c.item_ids))).encode()).hexdigest()[:16]
+    if c.id in ("lines", "unread_pages") or c.id.startswith("unsure."):
+        return  # settled line by line, paper by paper
+    c.settle = c.settle or "I have checked this"
+    if (checked.get(c.id) or {}).get("mark") == c.mark:
+        c.holds, c.settled = False, True
 
 
 def _ist_now() -> datetime:
@@ -103,9 +127,9 @@ def _deadline(i: pk.Inputs, now: datetime) -> list[Check]:
         return [Check("deadline", BLOCKER, "The last date has passed", f"This tender closed on {_day(closing)}.", "Tender details", "Check the portal for an extension. If there is one, add the corrigendum here.")]
     if left < timedelta(days=1):
         hours = int(left.total_seconds() // 3600)
-        return [Check("deadline", WARNING, "Closes in less than a day", f"About {hours} hours are left." if hours else "Less than an hour is left.", "Portal", "Portals slow down in the last hours. Upload now.")]
+        return [Check("deadline", WARNING, "Closes in less than a day", f"About {hours} hours are left." if hours else "Less than an hour is left.", "Portal", "Portals slow down in the last hours. Upload now.", holds=False)]
     if left < timedelta(days=3):
-        return [Check("deadline", WARNING, f"Closes on {_day(closing)}", f"{left.days} day{'s' if left.days > 1 else ''} left.", "Portal", "Finish the uploads a day early.")]
+        return [Check("deadline", WARNING, f"Closes on {_day(closing)}", f"{left.days} day{'s' if left.days > 1 else ''} left.", "Portal", "Finish the uploads a day early.", holds=False)]
     return [Check("deadline", OK, f"Closes on {_day(closing)}", f"{left.days} days left.")]
 
 
@@ -114,6 +138,18 @@ def _eligibility(i: pk.Inputs) -> list[Check]:
         return []
     return [Check("not_eligible", WARNING, "Our check says you are not eligible", "A bid that misses a must-have condition is rejected in the technical round.",
                   "Eligibility", "Open Eligibility to see what falls short, or use a joint venture if this tender allows one.")]
+
+
+def _reading(sources: dict) -> list[Check]:
+    """What we could not read of the tender as a whole."""
+    out: list[Check] = []
+    if not sources.get("readable", True):
+        out.append(Check("unreadable", WARNING, "We could not read this tender", "So we do not know which papers and forms it asks for.", "Documents", "Add a clearer copy and update the bid file, or go through the tender yourself."))
+    if sources["covers"].get("assumed"):
+        n = len(sources["covers"]["covers"])
+        out.append(Check("covers", WARNING, "Check how many covers the portal asks for", f"The tender does not clearly say it, so we used {n} cover{'' if n == 1 else 's'}. A price in a cover that is opened early gets the bid rejected.", "Portal",
+                         "Look at the covers of this tender on the portal and compare them with the list below."))
+    return out
 
 
 def _unsettled(sources: dict, options: dict) -> list[Check]:
@@ -148,22 +184,27 @@ def _papers(live: list[pk.Item], items: list[pk.Item], reviewed: bool) -> list[C
         need = " and ".join(marks[n] for n in x.needs if n in marks) or x.who or "someone else"
         fix = {"your CA": "Give the draft to your CA. Upload the certificate with its UDIN."}.get(x.who or "", "Print it, get it executed, scan it and upload it here.")
         out.append(Check(f"third_party.{x.id}", BLOCKER, f"{x.title}: needs {need}", "We prepared the draft. It counts only after it is signed by them.", "Your papers", fix, _cite(x.source), [x.id]))
-    if not blank and not missing and reviewed:
+    if reviewed and not any(x.state in (pk.NEEDS_YOU, pk.NEEDS_OTHER) and x.kind != "price" for x in live) and all(x.state != pk.CHECK_NEED for x in items):
         out.append(Check("complete", OK, "Every paper the tender asks for is in the file"))
     compare = [x for x in live if x.check_original and not x.files]
     if compare:
         out.append(Check("compare", WARNING, "Compare these forms with the original", _list([x.title for x in compare]), "Your papers",
-                         "They were read from a scan or an unclear page. Open the tender page beside the form and check the words.", _cite(compare[0].source), [x.id for x in compare]))
+                         "They were read from a scan or an unclear page. Open the tender page beside the form and check the words.", _cite(compare[0].source), [x.id for x in compare], basis=_words(compare)))
     for x in (x for x in items if x.state == pk.CHECK_NEED):
         out.append(Check(f"unsure.{x.id}", WARNING, f"Check if this is needed: {x.title}", f"The tender says: “{((x.source or {}).get('quote') or '')[:220]}”", "Your papers",
                          "Read the line. Then press “It is needed” or “Not needed”. It is not in your bid file yet.", _cite(x.source), [x.id]))
     dropped = [x for x in items if x.state == pk.LEFT_OUT]
     if dropped:
-        out.append(Check("left_out", WARNING, "Papers you left out", _list([x.title for x in dropped]), "Your papers", "Make sure the tender does not need them for your firm.", item_ids=[x.id for x in dropped]))
+        out.append(Check("left_out", WARNING, "Papers you left out", _list([x.title for x in dropped]), "Your papers", "Make sure the tender does not need them for your firm.", item_ids=[x.id for x in dropped], holds=False))
     ai = [x for x in live if x.ai and x.blocks and not x.files and not x.signed_off]
     if ai:
-        out.append(Check("read_drafts", WARNING, "Read the drafted sections", _list([x.title for x in ai]), "Your papers", "AI wrote these from the tender. Read every line before you sign, then mark them done.", item_ids=[x.id for x in ai]))
+        out.append(Check("read_drafts", WARNING, "Read the drafted sections", _list([x.title for x in ai]), "Your papers", "AI wrote these from the tender. Read every line before you sign, then mark them done.", item_ids=[x.id for x in ai], holds=False))  # they stay in "Sign and stamp"
     return out
+
+
+def _words(items: list[pk.Item]) -> str:
+    """The words of these papers: a paper that changed must be looked at again."""
+    return " ".join(pk.content_digest(x) for x in items)
 
 
 def _works(i: pk.Inputs, sources: dict, live: list[pk.Item]) -> list[Check]:
@@ -179,14 +220,14 @@ def _works(i: pk.Inputs, sources: dict, live: list[pk.Item]) -> list[Check]:
     if lists and w.left_out:
         said = "" if years else " The tender states no period that we could read, so we used seven years."
         out.append(Check("works_left_out", WARNING, "Works we did not list as completed", _list([f"{p['name'][:60]}: {why}" for p, why in w.left_out]) + "." + said, lists[0].title,
-                         "If the tender counts one of them, correct it in Company, Completed works, or upload your own list.", item_ids=[x.id for x in lists]))
+                         "If the tender counts one of them, correct it in Company, Completed works, or upload your own list.", item_ids=[x.id for x in lists], basis=repr([(p["name"], why) for p, why in w.left_out])))
     if lists and w.unsure:
         out.append(Check("works_check", WARNING, "Check these works before you sign", _list([f"{p['name'][:60]} {why}" for p, why in w.unsure]) + ".", lists[0].title,
-                         "Complete the details in Company, Completed works. Read how the tender counts such works.", item_ids=[x.id for x in lists]))
+                         "Complete the details in Company, Completed works. Read how the tender counts such works.", item_ids=[x.id for x in lists], basis=repr([(p["name"], why) for p, why in w.unsure])))
     if running:
         n = len(w.in_hand)
         out.append(Check("works_running", WARNING, "Check your works in hand", f"Your profile has {n} running work{'' if n == 1 else 's'}.", running[0].title,
-                         "List every running work and the value still to be done. A work left out is treated as a false statement.", item_ids=[x.id for x in running]))
+                         "List every running work and the value still to be done. A work left out is treated as a false statement.", item_ids=[x.id for x in running], basis=repr([p.get("name") for p in w.in_hand])))
     return out
 
 
@@ -212,7 +253,7 @@ def _leaks(i: pk.Inputs, sources: dict, answers: dict, live: list[pk.Item], cove
     for x in (x for x in live if x.cover in early):
         found = leaks_added(blocks_text(x.blocks), x.raw_text, totals, known) if x.blocks and not x.files else []
         for f in x.files:
-            found += find_leaks(texts.get(f["id"], ""), totals, known)
+            found += scan_upload(texts.get(f["id"], ""), totals, known)
             if re.search(r"\b(?:boq|price\s*bid|financial\s*bid|rate\s*analysis)\b", re.sub(r"[_\-.]+", " ", f["filename"]), re.I):
                 out.append(Check(f"price_file.{f['id']}", BLOCKER, "A price file is in the wrong cover", f["filename"], covers[x.cover]["name"], "Remove it from this cover. It belongs in the financial cover only.", item_ids=[x.id]))
         doubts += [(x, leak.snippet) for leak in found if leak.doubt]
@@ -221,11 +262,11 @@ def _leaks(i: pk.Inputs, sources: dict, answers: dict, live: list[pk.Item], cove
             out.append(Check(f"price_leak.{x.id}", BLOCKER, "Your price is visible in the technical part", f"\"{found[0].snippet}\" {found[0].why}", x.title,
                              "Take the amount out. A price seen before the financial cover is opened gets the bid rejected.", item_ids=[x.id]))
     if doubts:
-        out.append(Check("price_check", WARNING, "Make sure these amounts are not your price", _list([f'"{text}" in {x.title}' for x, text in doubts], 3), "Technical part",
-                         "We cannot tell what they are. A price seen before the financial cover is opened gets the bid rejected.", item_ids=list(dict.fromkeys(x.id for x, _ in doubts))))
-    unread = [f["filename"] for x in live if x.cover in early for f in x.files if not texts.get(f["id"], "").strip()]
+        out.append(Check("price_check", WARNING, "Make sure these amounts are not your price", _list([f'"{text}" in {x.title}' for x, text in doubts], 8), "Technical part",
+                         "We cannot tell what they are. A price seen before the financial cover is opened gets the bid rejected.", item_ids=list(dict.fromkeys(x.id for x, _ in doubts)), basis=repr([text for _, text in doubts])))
+    unread = [f for x in live if x.cover in early for f in x.files if not texts.get(f["id"], "").strip()]
     if unread:
-        out.append(Check("price_unread", WARNING, "Look through these scans yourself", _list(unread), "Technical part", "We cannot read scanned pages here. Make sure none of them shows your price."))
+        out.append(Check("price_unread", WARNING, "Look through these scans yourself", _list([f["filename"] for f in unread], 8), "Technical part", "We cannot read scanned pages here. Make sure none of them shows your price.", basis=repr([f["id"] for f in unread])))
     return out or [Check("price_leak", OK, "No price in the technical part")]
 
 
@@ -237,8 +278,8 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
     if fee and fee.state == pk.NEEDS_YOU:
         out.append(Check("tender_fee", BLOCKER, f"{fee.title}: receipt missing", "", "Your papers", fee.note, item_ids=["tender-fee"]))
     if item and not need and item.state == pk.NEEDS_YOU:
-        out.append(Check("emd", WARNING, "The amount of the EMD is not known", "The tender asks for an EMD, but we could not read one amount for it.", "Tender details", item.note, _cite(item.source), ["emd"]))
-    if not need or not item:
+        out.append(Check("emd", WARNING, "The amount of the EMD is not known", "The tender asks for an EMD, but we could not read one amount for it.", "EMD tracker", "Read the clause. Then open EMD in the list below and upload the proof, or mark it as not needed for your bid.", _cite(item.source), ["emd"], settle="I have arranged the EMD"))
+    if not item:
         return out
     rules = (sources.get("rules") or {}).get("emd") or {}
     inst = pk.emd_instrument(i)
@@ -254,6 +295,8 @@ def _emd(i: pk.Inputs, sources: dict, live: list[pk.Item], now: datetime) -> lis
                                 said.get("fix") or "Read the clause and ask the department in writing, or deposit the EMD to be safe. A bid without EMD is rejected if the exemption is refused.", _cite(said.get("quote")), ["emd"])]
         return [*out, Check("emd_exemption", BLOCKER, "EMD exemption is not confirmed", said.get("why") or f"The tender does not give it, or your {who} status is not in your company profile.", where,
                             said.get("fix") or "Deposit the EMD.", _cite(said.get("quote")), ["emd"])]
+    if not need:
+        return out
     if inst is None:
         if item.files or item.signed_off:
             return [*out, Check("emd_unrecorded", WARNING, "EMD not recorded", "You uploaded the proof, but we cannot check its amount and validity.", where, "Add it to the EMD tracker. We also remind you to get it back.", item_ids=["emd"])]
@@ -466,10 +509,10 @@ def _price(sources: dict, price: dict, live: list[pk.Item]) -> list[Check]:
         detail = f"{n} of {price['items']} items have no rate." if price["basis"] == "item" and n else "No price entered yet."
         out.append(Check("price", BLOCKER, "Your price is not complete", detail, "BOQ tab", "Enter it in the BOQ tab, or mark the price bid done if you fill it directly on the portal.", item_ids=["price-bid"]))
     if price["zero"]:
-        out.append(Check("zero_rates", WARNING, f"{len(price['zero'])} item{'s' if len(price['zero']) > 1 else ''} priced at zero", "A zero usually means you do that item free of cost.", "BOQ tab", "Check that this is what you want.", item_ids=["price-bid"]))
+        out.append(Check("zero_rates", WARNING, f"{len(price['zero'])} item{'s' if len(price['zero']) > 1 else ''} priced at zero", "A zero usually means you do that item free of cost.", "BOQ tab", "Check that this is what you want.", item_ids=["price-bid"], basis=repr(price["zero"])))
     low = price.get("low_bid")
     if low:
-        out.append(Check("low_bid", WARNING, "Your price is low", low["message"], "BOQ tab", "Keep your rate analysis ready." if low["level"] == "note" else "Read the tender's rule and arrange what it asks.", _cite(low.get("rule"))))
+        out.append(Check("low_bid", WARNING, "Your price is low", low["message"], "BOQ tab", "Keep your rate analysis ready." if low["level"] == "note" else "Read the tender's rule and arrange what it asks.", _cite(low.get("rule")), holds=False if low["level"] == "note" else None))
     unclear = pk.price_rules(sources).get("gst_unclear")
     if unclear:
         out.append(Check("gst", WARNING, "Check whether your rates include GST", "The tender says both.", "BOQ tab", "Read the clauses and ask the department if they do not agree.", _cite(unclear), ["price-bid"]))
@@ -522,16 +565,16 @@ def _signing(live: list[pk.Item]) -> list[Check]:
     out = []
     if to_sign:
         out.append(Check("sign", WARNING, f"Sign and stamp {len(to_sign)} paper{'s' if len(to_sign) > 1 else ''}", _list([x.title for x in to_sign]), "Your papers",
-                         "Print, sign, put the company seal and date, then upload the scans or mark each one done.", item_ids=[x.id for x in to_sign]))
+                         "Print, sign, put the company seal and date, then upload the scans or mark them as signed. A bid with an unsigned paper is rejected.", item_ids=[x.id for x in to_sign], settle="I have signed them all", basis=_words(to_sign)))
     out.append(Check("dsc", WARNING, "Check your digital signature", "We cannot see your DSC from here.", "Portal", "Before the last day: check it is not expired, is Class 3 with signing and encryption, and is mapped to your portal login."))
     return out
 
 
 def ready(checks: list[Check]) -> bool:
-    return not any(c.severity == BLOCKER for c in checks)
+    return not any(c.severity == BLOCKER or c.holds for c in checks)
 
 
 def legacy_findings(checks: list[Check]) -> list[dict]:
     """The older finding shape, used by the generated-documents list and earlier clients."""
     return [{"clause_ref": c.where or c.title, "issue": f"{c.title}. {c.detail}".strip(), "severity": "critical" if c.severity == BLOCKER else "warning", "resolution": c.how_to_fix}
-            for c in checks if c.severity != OK]
+            for c in checks if c.severity != OK and not c.settled]

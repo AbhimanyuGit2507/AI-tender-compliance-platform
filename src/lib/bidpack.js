@@ -16,6 +16,22 @@ export function itemStatus(it) {
 /** States that do not count in the bid file. */
 export const NOT_IN_FILE = ['after_award', 'left_out', 'check_need'];
 
+/** "Cover 2, Financial": where the paper with this id sits in the bid file. */
+export function coverOf(pack, itemId) {
+  const no = pack?.items?.find((x) => x.id === itemId)?.cover;
+  const cover = pack?.covers?.find((c) => c.no === no);
+  return cover ? `Cover ${cover.no}, ${cover.name}` : null;
+}
+
+/** The one line that says where the bid stands: {tone, label}. "Ready to submit" only when nothing is open. */
+export function packStatus(pack) {
+  const blockers = pack.checks.filter((c) => c.severity === 'blocker').length;
+  if (blockers) return { tone: 'fail', label: `${blockers} to fix` };
+  const held = pack.checks.filter((c) => c.holds);
+  if (pack.ready && pack.reviewed !== false && !held.length) return { tone: 'pass', label: 'Ready to submit' };
+  return held.some((c) => !['lines', 'unread_pages'].includes(c.id)) ? { tone: 'warn', label: `${held.length} to check` } : { tone: 'warn', label: 'Read the lines below' };
+}
+
 /** Lines in reading order as [key, "Page 4", lines]; the file is named when they come from more than one. */
 export function byPage(lines) {
   const many = new Set(lines.map((x) => x.source?.filename)).size > 1;
