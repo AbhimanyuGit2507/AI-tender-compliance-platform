@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from jose import jwt
+import jwt
 
 from app.core.config import get_settings
 from app.core.security import ALGORITHM, create_access_token, decode_token
@@ -27,9 +27,13 @@ async def _register(c):
     return res.json()["access_token"], res.json()
 
 
+def _claims(token: str) -> dict:
+    return jwt.decode(token, options={"verify_signature": False})
+
+
 def _aged(token: str, *, left: timedelta, started_ago: timedelta) -> str:
     """The same token with its expiry and session start moved, as if time had passed."""
-    claims = jwt.get_unverified_claims(token)
+    claims = _claims(token)
     claims["exp"] = datetime.now(UTC) + left
     claims["auth_at"] = int(time.time() - started_ago.total_seconds())
     return jwt.encode(claims, get_settings().app_secret_key, algorithm=ALGORITHM)
@@ -42,7 +46,7 @@ def _auth(t): return {"Authorization": f"Bearer {t}"}
 async def test_a_fresh_token_is_not_renewed_and_lasts_a_week():
     async with _client() as c:
         token, _ = await _register(c)
-        claims = jwt.get_unverified_claims(token)
+        claims = _claims(token)
         assert 6.9 < (claims["exp"] - time.time()) / 86400 <= 7.0
         res = await c.get("/api/auth/me", headers=_auth(token))
         assert res.status_code == 200 and "x-renewed-token" not in res.headers
@@ -57,7 +61,7 @@ async def test_a_token_past_half_its_life_is_renewed_with_the_same_session_start
         renewed = res.headers["x-renewed-token"]
         new = decode_token(renewed)
         assert (new.exp - datetime.now(UTC)).days >= 6
-        assert abs(new.auth_at - jwt.get_unverified_claims(old)["auth_at"]) <= 1  # the 30-day clock is not reset
+        assert abs(new.auth_at - _claims(old)["auth_at"]) <= 1  # the 30-day clock is not reset
         assert (await c.get("/api/auth/me", headers=_auth(renewed))).status_code == 200
 
 
@@ -98,7 +102,7 @@ async def test_the_thirty_day_limit_is_a_hard_stop_and_renewals_never_pass_it():
 async def test_a_token_without_a_session_start_is_not_renewed():
     async with _client() as c:
         token, _ = await _register(c)
-        claims = jwt.get_unverified_claims(token)
+        claims = _claims(token)
         claims.pop("auth_at"); claims["exp"] = datetime.now(UTC) + timedelta(hours=1)
         old = jwt.encode(claims, get_settings().app_secret_key, algorithm=ALGORITHM)
         res = await c.get("/api/auth/me", headers=_auth(old))
@@ -112,7 +116,7 @@ async def test_the_role_comes_from_the_database_and_a_renewal_responses_are_not_
     from app.models import TenantMembership
     async with _client() as c:
         token, body = await _register(c)
-        uid = jwt.get_unverified_claims(token)["sub"]
+        uid = _claims(token)["sub"]
         async with get_session_factory()() as db:
             await db.execute(update(TenantMembership).where(TenantMembership.user_id == uuid.UUID(uid)).values(role="viewer"))
             await db.commit()

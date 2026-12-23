@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import bcrypt
-from jose import ExpiredSignatureError, JWTError, jwt
+import jwt
 import structlog
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -82,10 +82,10 @@ def decode_token(token: str) -> TokenPayload:
     try:
         data = jwt.decode(token, settings.app_secret_key, algorithms=[ALGORITHM])
         return TokenPayload(**data)
-    except ExpiredSignatureError as exc:
+    except jwt.ExpiredSignatureError as exc:
         logger.info("auth_401", reason="token_expired")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=TOKEN_EXPIRED_DETAIL) from exc
-    except (JWTError, ValueError) as exc:
+    except (jwt.InvalidTokenError, ValueError) as exc:
         logger.info("auth_401", reason="token_invalid")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=TOKEN_INVALID_DETAIL) from exc
 

@@ -6,10 +6,9 @@ GET  /api/trial/status   — Check if current IP has trial available
 from __future__ import annotations
 
 import hashlib
-import io
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import redis.asyncio as aioredis
 import structlog
@@ -291,7 +290,7 @@ async def _save_guest_tender(db: AsyncSession, pdf: bytes, filename: str, result
 async def _run_quick_analysis(pdf_bytes: bytes, filename: str, settings) -> dict:
     """
     Lightweight analysis pipeline for guest trial:
-    1. Extract text via pdfplumber (first 30 pages max)
+    1. Extract text (first 30 pages max)
     2. Send to LLM with a tightly-scoped prompt
     3. Parse structured JSON response
     """
@@ -303,7 +302,7 @@ async def _run_quick_analysis(pdf_bytes: bytes, filename: str, settings) -> dict
     if not re.search(r"\w", re.sub(r"\[p\.\d+\]", "", text_snippet)):
         raise HTTPException(status_code=422, detail=FILE_UNREADABLE_DETAIL)
     word_count = len(text_snippet.split())
-    page_count = _estimate_page_count(pdf_bytes)
+    page_count = _page_count(pdf_bytes)
 
     # Build prompt
     prompt = f"""You are an expert Indian government procurement analyst. Analyze this tender document excerpt and return ONLY valid JSON (no markdown, no explanation).
@@ -381,7 +380,7 @@ Return this exact JSON structure:
 
 
 def _extract_pdf_text(pdf_bytes: bytes, max_pages: int = 30) -> str:
-    """Extract clean text from PDF using PyMuPDF (fitz) or pdfplumber."""
+    """Extract clean text from PDF with its page numbers."""
     try:
         import fitz
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -395,22 +394,10 @@ def _extract_pdf_text(pdf_bytes: bytes, max_pages: int = 30) -> str:
     except Exception as exc:
         logger.warning("fitz_text_extract_failed", error=str(exc))
 
-    try:
-        import pdfplumber
-        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-            pages = pdf.pages[:max_pages]
-            texts = [f"[p.{n}] {t}" for n, p in enumerate(pages, 1) if (t := p.extract_text())]
-            return "\n\n".join(texts)
-    except Exception:
-        return ""
+    return ""
 
 
-def _estimate_page_count(pdf_bytes: bytes) -> int:
-    """Estimate page count from PDF."""
-    try:
-        import pdfplumber
-        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-            return len(pdf.pages)
-    except Exception:
-        # Rough estimate: ~3KB per page
-        return max(1, len(pdf_bytes) // 3000)
+def _page_count(pdf_bytes: bytes) -> int:
+    import fitz
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf:
+        return len(pdf)
