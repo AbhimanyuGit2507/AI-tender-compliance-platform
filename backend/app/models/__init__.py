@@ -34,6 +34,8 @@ from app.models.models import (
     EmailCampaign,
     MarketIntelCache,
     TenderComment,
+    BidPack,
+    BidPackFile,
 )
 
 __all__ = [
@@ -71,5 +73,7 @@ __all__ = [
     "EmailCampaign",
     "MarketIntelCache",
     "TenderComment",
+    "BidPack",
+    "BidPackFile",
 ]
 

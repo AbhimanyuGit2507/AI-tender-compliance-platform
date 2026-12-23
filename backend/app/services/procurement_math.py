@@ -524,14 +524,6 @@ NON_NARRATIVE_KINDS = frozenset({
     "form_c_past_works", "form_c", "past_works", "form_e_ongoing_works", "ongoing_works", "form_d_machinery",
 })
 _STAMP_PAPER_RE = re.compile(r"stamp\s*-?\s*paper|non[\s-]*judicial", re.I)
-_PRICE_PATTERNS = [
-    r"(?:₹|INR|Rs\.?)\s*\d+(?:,\d+)*(?:\.\d{2})?\s*(?:Cr|Lakhs?|Crores?|/-|per\s+\w+)?",
-    r"\bquoted\s+(?:rate|price|amount|percentage)\s+of\b",
-    r"\b(?:total|financial)\s+bid\s+(?:price|value)\s*(?:is|:|=)\b",
-    r"\b(?:discount|rebate)\s+of\s+\d+(?:\.\d+)?\s*%",
-    r"\b\d+(?:\.\d+)?\s*%\s*(?:above|below|at\s+par)\b",
-    r"\bL1\s+price\s+offered\b",
-]
 
 
 def audit_cover1_commercial_leak(sections: "list[NarrativeSection] | str") -> CommercialLeakResult:
@@ -545,23 +537,14 @@ def audit_cover1_commercial_leak(sections: "list[NarrativeSection] | str") -> Co
     if isinstance(sections, str):
         sections = [NarrativeSection("narrative", sections)]
 
+    from app.services.bidpack.price_leak import find_leaks
+
     flagged = []
     for section in sections:
         if (section.kind or "").lower() in NON_NARRATIVE_KINDS:
             continue
-        for line in (section.text or "").splitlines():
-            if _STAMP_PAPER_RE.search(line):
-                continue
-            for pattern in _PRICE_PATTERNS:
-                for m in re.finditer(pattern, line, re.IGNORECASE):
-                    start = max(0, m.start() - 30)
-                    end = min(len(line), m.end() + 30)
-                    snippet = line[start:end].strip()
-                    # Ignore standard EMD / Turnover clauses
-                    lower_snip = snippet.lower()
-                    if any(term in lower_snip for term in ["emd", "turnover", "net worth", "solvency", "similar work of", "estimated cost"]):
-                        continue
-                    flagged.append(f"...{snippet}...")
+        text = "\n".join(line for line in (section.text or "").splitlines() if not _STAMP_PAPER_RE.search(line))
+        flagged.extend(f"...{leak.snippet}..." for leak in find_leaks(text))
 
     has_leak = len(flagged) > 0
     return CommercialLeakResult(

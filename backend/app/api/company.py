@@ -34,6 +34,7 @@ from app.models import CompanyDocument, CompanyFact, CreditLedgerEntry, Tenant
 from app.schemas.schemas import CompanyFactCreate, CompanyFactRead
 from app.services import credits as credits_svc
 from app.services.llm_router import LLMTier, get_llm_router
+from app.services.storage import get_storage_backend, make_storage_key
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/company", tags=["company"])
@@ -1117,6 +1118,14 @@ TEXT:
         analysis_summary=analysis_summary,
     )
 
+    # Keep the file itself: the bid pack encloses it. A storage failure must not lose the facts just read.
+    try:
+        storage_key = make_storage_key(user.tenant_id, doc_record.id, filename)
+        await get_storage_backend().put(storage_key, content, mime_type)
+        doc_record.storage_key = storage_key
+    except Exception as e:
+        logger.warning("company_doc_store_failed", doc_id=str(doc_record.id), error=str(e)[:200])
+
     if extracted.get("valid_until"):
         try:
             expiry_dt = datetime.strptime(str(extracted["valid_until"])[:10], "%Y-%m-%d")
@@ -1293,8 +1302,14 @@ async def delete_company_document(
             CompanyFact.source_doc_id == doc_id,
         )
     )
+    storage_key = doc_rec.storage_key
     await db.delete(doc_rec)
     await db.commit()
+    if storage_key:
+        try:
+            await get_storage_backend().delete(storage_key)
+        except Exception as e:
+            logger.warning("company_doc_file_delete_failed", doc_id=str(doc_id), error=str(e)[:200])
     return {"ok": True, "message": "Company document removed."}
 
 
