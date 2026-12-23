@@ -305,3 +305,88 @@ def test_letters_name_the_validity_only_when_the_tender_is_consistent():
     for said, wanted in SINCE:
         assert f"120 days from {wanted}, as stated in the tender" in letter(said)
     assert "the period stipulated in the tender documents" in letter("Bids shall be valid for 90 days.")
+
+
+# Papers asked for in a list: the opening line belongs to every item, over a page break too.
+LISTS = [
+    (["The bidder shall submit the following:\n1. PAN card\n2. Bank solvency certificate\n3. List of plant and equipment"], {"doc-pan", "doc-solvency", "machinery"}, set()),
+    (["12. Cover-I shall contain the following:\n a) PAN Card\n b) GST certificate", "NIT No 12/2026-27, PWD Raipur\nPage 12 of 60\n c) EPF registration\n d) Affidavit that the firm is not blacklisted"],
+     {"doc-pan", "doc-gst", "doc-epf", "non_blacklisting"}, set()),
+    (["निविदाकार को निम्नलिखित दस्तावेज अपलोड करना अनिवार्य है:\n(क) पैन कार्ड\n(ख) जीएसटी पंजीयन प्रमाण पत्र"], {"doc-pan", "doc-gst"}, set()),
+    (["CHECK LIST OF DOCUMENTS\n• PAN Card\n• Udyam Registration Certificate\n• ISO 9001 certificate"], {"doc-pan", "doc-udyam", "doc-iso"}, set()),
+    (["Technical bid shall comprise the following:\n1. Proof of experience\n (a) Completion certificates\n2. Financial capacity\n (a) Net worth certificate"], {"doc-completion", "doc-net_worth"}, set()),
+    (["The successful bidder shall submit the following within 15 days of issue of LOA:\n1. List of machinery\n2. Methodology and work programme"], set(), {"machinery", "methodology"}),
+    (["The bidder shall furnish the following documents:\n1. PAN card\n8. Machinery list and equipment log will be kept at site by the Engineer."], {"doc-pan"}, {"machinery"}),
+    (["The contractor whose bid is accepted shall furnish EPF registration."], set(), {"doc-epf"}),
+    (["The floor shall have an enclosed bottom pan. Submit test reports. Old work, two coats applied @ 1.67 Itr/10 sqm, copies of invoice attached. Insolvency: the contractor shall be liable."],
+     set(), {"doc-pan", "doc-balance_sheets", "doc-solvency"}),
+]
+
+
+@pytest.mark.parametrize("pages,wanted,never", LISTS)
+def test_papers_asked_for_in_a_list_are_made(pages, wanted, never):
+    i = inputs()
+    made = {x.id for x in run(i, pack.build_sources(i, [DocPages("d1", "n.pdf", pages)]))[1]}
+    assert wanted <= made and not never & made
+
+
+@pytest.mark.parametrize("text,mode,want", [
+    ("EMD shall be paid online only through the e-tendering portal.", "dd", "blocker"),
+    ("The EMD is to be remitted by NEFT/RTGS to the account given below. No other mode of payment shall be entertained.", "dd", "blocker"),
+    ("Earnest money: Bank guarantee will not be accepted towards EMD. Only DD or FDR of a nationalised bank is acceptable.", "bg", "blocker"),
+    ("The Bid Security shall be deposited either in cash through e-payment gateway or submitted as Bank Guarantee bond from a scheduled bank.", "dd", "warning"),
+    ("Tender fee shall be paid online through the portal. EMD shall be submitted in the form of Demand Draft or FDR.", "dd", None),
+    ("EMD shall be in the form of bank guarantee or demand draft. EMD of unsuccessful bidders will be refunded through RTGS.", "bg", None),
+    ("EMD shall be paid by demand draft. Cheques and cash will not be accepted.", "dd", None),
+])
+def test_the_form_of_the_emd_is_compared_with_the_tender(text, mode, want):
+    i = inputs(instruments=[emd(mode=mode)])
+    found = run(i, pack.build_sources(i, [DocPages("d1", "n.pdf", ["Name of work: road. " + text])]))[0].get("emd_mode")
+    assert (found.severity if found else None) == want
+
+
+@pytest.mark.parametrize("text,want", [
+    ("Earnest money in the form of Demand draft drawn in favor of Registrar, I.I.T. Delhi. No relaxation will be allowed.", "Registrar, I.I.T. Delhi"),
+    ("EMD as FDR pledged in favour of the Ex. Engr., P.W.D. (B&R) Divn. No. II, Hisar valid for six months.", "Ex. Engr., P.W.D. (B&R) Divn. No. II, Hisar"),
+    ("EMD by Demand Draft in favour of 'Bureau of Indian Standards' payable at 'Noida' or a Bank Guarantee.", "Bureau of Indian Standards"),
+    ("Bid security by Bank Guarantee in favour of the Authority in the format at Appendix-II.", None),
+])
+def test_the_payee_is_the_whole_name_or_nothing(text, want):
+    assert (rules.emd_rules(corpus(text)).get("beneficiary") or {}).get("name") == want
+
+
+@pytest.mark.parametrize("text,days", [
+    ("Bids shall remain valid for a period of not less than one eighty (180) days after the deadline date for bid submission.", 180),
+    ("Bids shall be valid for 75 days from the date of opening of technical bids.\nIf any tenderer withdraws his tender after expiry of 7 days after last date of submission of bids, the earnest money is forfeited.", 75),
+    ("Validity of Bids: 90 days from opening of technical bid.\nPrices shall be valid for a period of one year.", 90),
+])
+def test_other_periods_are_not_the_bid_validity(text, days):
+    i = inputs()
+    v = pack.build_sources(i, [DocPages("d1", "n.pdf", [text])])["rules"]["validity"]
+    assert v["days"] == days and not v.get("conflict")
+
+
+GEM_LINE = ("EMD EXEMPTION: The bidder seeking EMD exemption, must submit the valid supporting document for the relevant category as per GeM GTC with the bid. "
+            "Under MSE category, only manufacturers for goods and Service Providers for Services are eligible for exemption from EMD. Traders are excluded.")
+
+
+@pytest.mark.parametrize("text,trade,kind,want", [
+    (GEM_LINE, "manufacturing", "goods", "ok"),
+    (GEM_LINE, "services", "goods", "blocker"),
+    (GEM_LINE, "services", "services", "ok"),
+    ("MSEs and Startups recognized by DPIIT are exempted from payment of EMD subject to submission of relevant certificate.", None, "works", "ok"),
+    ("Startups shall not be given any exemption from Earnest Money Deposit.", None, "works", "blocker"),
+])
+def test_exemption_by_trade_and_for_startups(text, trade, kind, want):
+    from tests.golden_verdict.cases import GST, PAN, udyam
+    from tests.golden_verdict.cases import fact as own
+    i = inputs(facts=[GST, PAN, udyam("Micro", trade) if trade else own("registration", "startup", "DIPP88421")], instruments=[emd(mode="exempt", reference_no=None)])
+    i.tender.summary_jsonb = {"procurement_kind": kind}
+    checks = run(i, pack.build_sources(i, [DocPages("d1", "n.pdf", ["EMD of Rs. 10,00,000. " + text])]))[0]
+    assert (checks.get("emd_exemption") or checks["emd"]).severity == want
+
+
+def test_rate_of_each_item_is_an_item_rate():
+    i = inputs()
+    rate = pack.build_sources(i, [DocPages("d1", "n.pdf", ["The bidder shall quote the rate of each item in the price bid."])])["rules"]["price"]["basis"]
+    assert rate["value"] == "item"

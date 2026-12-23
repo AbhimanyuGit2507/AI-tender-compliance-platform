@@ -38,16 +38,19 @@ class Sentence:
         return {"doc_id": self.doc_id, "page": self.page, "quote": self.text[:400]}
 
 
-_NOT_NOW = re.compile(r"\b(?:successful|selected|awarded)\s+(?:bidder|tenderer|contractor|agency|firm|vendor)|after\s+(?:the\s+)?(?:award|issue\s+of\s+(?:LOA|work\s+order))|(?:are|is|need)\s+not\s+(?:to\s+be\s+)?(?:required|submit\w*)|"
-                      r"shall\s+not\s+(?:be\s+)?(?:submit|upload|furnish)|सफल\s+(?:निविदाकार|बोलीदाता)", re.I)
+_NOT_NOW = re.compile(r"\b(?:successful|selected|awarded)\s+(?:bidder|tenderer|contractor|agency|firm|vendor)|after\s+(?:the\s+)?(?:award|issue\s+of\s+(?:LOA|work\s+order)|acceptance\s+of\s+(?:the\s+|his\s+)?(?:bid|tender)|work\s+is\s+awarded)|whose\s+(?:bid|tender)\s+(?:is|has\s+been)\s+accepted|(?:weeks?|days?|months?)\s+(?:of|from)\s+(?:the\s+)?(?:date\s+of\s+)?(?:award|issue\s+of\s+(?:LOA|work\s+order))|(?:are|is|need)\s+not\s+(?:to\s+be\s+)?(?:required|submit\w*)|"
+                      r"shall\s+not\s+(?:be\s+)?(?:submit|upload|furnish)|during\s+(?:the\s+)?(?:execution|currency)|with\s+(?:each|every|the)\s+(?:\w+\s+)?bills?|सफल\s+(?:निविदाकार|बोलीदाता)", re.I)
 _MARK = re.compile(r"\s*(?P<m>\(?(?:\d{1,2}(?:\.\d{1,2}){0,3}|[०-९]{1,2})[.)]|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)|(?:[ivx]{1,5}|[a-z]|[A-Z]|[IVX]{2,5}|[क-ह])\.|\d{1,2}(?:\.\d{1,2}){1,3}|[•●▪◦➢➤✓*–-]|\d{1,2})(?=\s)\s*")
 # A line that starts with one of the marks begins a new item. A bare number does so only before a capital, so that
 # "during the last" + "7 years" broken over two lines stays one sentence.
 _LINE_MARK = re.compile(r"\n(?=[ \t]*(?:\(?\d{1,2}(?:\.\d{1,2}){0,3}[.)]\s|\(?[०-९]{1,2}[.)]\s|\(?(?:[ivx]{1,5}|[IVX]{1,5}|[a-zA-Z]|[क-ह])\)\s|(?:[ivx]{1,5}|[a-z]|[A-Z]|[क-ह])\.\s|[•●▪◦➢➤✓*–-]\s|"
                         r"\d{1,2}(?:\.\d{1,2}){0,3}\s+(?!(?:Days?|Months?|Years?|Weeks?|Lakhs?|Lacs?|Crores?|Cr|Nos?|Hours?|Hrs|MB|KM|Km|MT|DAYS|MONTHS|YEARS)\b)[A-Z\"“\u0900-\u097f]))")
 _LIST_INTRO = re.compile(r":\s*[-–]*\s*$|\bfollowing\b|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|निम्न\S*|नीचे|अधोलिखित", re.I)
-_LIST_OF_PAPERS = re.compile(r"\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|provide|contain\w*|accompan\w*|compris\w*|include[ds]?|consist\w*)\b|\b(?:documents?|certificates?|papers|annexures|enclosures)\b|"
-                             r"check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा", re.I)
+# What makes the list one of papers for the bid: a verb of giving, a checklist, or "Cover 1 shall contain".
+_LIST_OF_PAPERS = re.compile(r"\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|accompan\w*)\b|check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा|"
+                             r"\b(?:cover|envelope|packet|folder|bid|tender|proposal|offer)\b[^.;]{0,60}\b(?:contain|compris|includ|consist|provid)\w*|"
+                             r"\b(?:documents?|certificates?|papers)\b[^.;]{0,40}\b(?:required|necessary|needed|mandatory)\b|\b(?:required|necessary|mandatory|list\s+of)\s+(?:\w+\s+)?(?:documents?|certificates?|papers)\b", re.I)
+_NOT_PAPERS = re.compile(r"form(?:s|ing)?\s+(?:a\s+)?(?:part|integral)|deemed\s+to|order\s+of\s+(?:precedence|priority)|read\s+(?:and|with)|construed|\bmeans?\b|scope\s+of\s+work", re.I)
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10, "xi": 11, "xii": 12, "xiii": 13, "xiv": 14, "xv": 15}
 _HINDI_LETTERS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"
 
@@ -101,7 +104,7 @@ class ListReader:
         self.lead, self.at, self.plain, self.inner = "", None, 0, None
 
     def lead_for(self, mark: str, said: str) -> str:
-        opens = bool(_LIST_INTRO.search(said) and _LIST_OF_PAPERS.search(said))
+        opens = bool(_LIST_INTRO.search(said) and _LIST_OF_PAPERS.search(said) and not _NOT_PAPERS.search(said))
         lead = ""
         if self.lead and mark:
             lead = self.lead if self._carries_on(_place(mark)) else ""
@@ -154,7 +157,7 @@ class Corpus:
         rx = re.compile(pattern, re.I) if isinstance(pattern, str) else pattern
         rx2 = re.compile(also, re.I) if isinstance(also, str) else also
         for s in self.items:
-            if rx.search(s.text) and (rx2 is None or rx2.search(s.text)) and (not asked or (_SUBMIT.search(s.context) and not _NOT_NOW.search(s.context))):
+            if rx.search(s.text) and (rx2 is None or rx2.search(s.text)) and (not asked or ((s.lead or _SUBMIT.search(s.text)) and not _NOT_NOW.search(s.context))):
                 return s
         return None
 
@@ -200,14 +203,19 @@ def emd_rules(c: Corpus) -> dict[str, Any]:
 
 
 _FAVOUR = re.compile(r"(?:in\s+(?:the\s+)?favou?r\s+of|favouring|in\s+the\s+name\s+of|(?:drawn|made|payable|pledged)\s+(?:to|in\s+favou?r\s+of))\s*[:\-–]?\s*(?:the\s+)?[\"'“‘]?(?=[A-Z])", re.I)
-_PAYEE_END = re.compile(r"[;\"”’\n(]|\.(?=\s|$)|,?\s*\b(?:payable|from|issued|valid|drawn|on\s+any|and\s+(?:shall|should|must|payable|valid|to\s+be|the)|as\s+(?:per|EMD|earnest)|towards|shall|should|must|which|along\s+with|encashable|for\s+(?:an?\s+|the\s+)?"
+_PAYEE_END = re.compile(r"[;\"”’\n(]|\.(?=\s|$)|,?\s*\b(?:payable|from|issued|valid|drawn|on\s+any|and\s+(?:shall|should|must|payable|valid|to\s+be|the)|as\s+(?:per|EMD|earnest)|towards|or\s+(?:an?|by|in|through|as)|with\s+(?:UTR|details|a\b|the)|in\s+the\s+(?:form|format|shape)|as\s+(?:mentioned|given|specified|prescribed|detailed)|shall|should|must|which|along\s+with|encashable|for\s+(?:an?\s+|the\s+)?"
                         r"(?:amount|sum|EMD)|having|is\s+to|has\s+to|is\s+required|before|with\s+validity|by\s+(?:way|means)|through|of\s+(?:Rs|₹)|along)\b", re.I)
+
+
+# "In favour of the Authority", "in the name of the bidder": a role, not a name to write on an instrument.
+_NO_NAME = re.compile(r"^(?:Authority|Bidd(?:er|ing)|Tenderer|Beneficiary|Mode\s+of|Employer|Purchaser|Buyer|Contractor|Owner|JV|Joint\s+Venture|Firm|Company|Name\s+of|Department|Client|Bank|Agency|Lead)\b(?!\s+(?:of|[A-Z][a-z]+\s+[A-Z]))|"
+                      r"^Bidding|\bstamps?\b|Mode\s+of\s+Payment|^JV\b", re.I)
 
 
 def _payee(text: str) -> str | None:
     """The name after "in favour of", with its short forms kept whole: "Registrar, I.I.T. Delhi"."""
     m = next((x for x in _FAVOUR.finditer(text) if text[x.end():x.end() + 1].isupper()), None)
-    if not m:
+    if not m or re.search(r"power\s+of\s+attorney|stamp\s+duty", text, re.I):
         return None
     rest = text[m.end():m.end() + 170]
     end = len(rest)
@@ -221,6 +229,8 @@ def _payee(text: str) -> str | None:
             continue
         break
     name = rest[:end].strip(" ,-–'’")
+    if _NO_NAME.search(name):
+        return None
     name = name if re.search(r"(?:[A-Z]\.){2,}$|\b(?:Ltd|Pvt|Co)\.$", name) else name.rstrip(".")
     return name if len(name) > 3 else None
 

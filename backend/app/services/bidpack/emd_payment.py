@@ -25,6 +25,7 @@ _NO = re.compile(r"\bnot\s+(?:be\s+)?(?:\w+\s+)?(?:accept\w*|allow\w*|permit\w*|
                  r"\bcannot\b|\bneither\b|स्वीकार\s+नहीं|मान्य\s+नहीं|स्वीकार्य\s+नहीं", re.I)
 _OTHER_THAN = re.compile(r"\b(?:other\s+than|except(?:\s+for)?|apart\s+from)\b|\bany\s+other\s+(?:form|mode|manner|means)|के\s+अलावा", re.I)
 _ONLY = re.compile(r"\b(?:only|exclusively|solely|mandatorily|compulsorily)\b|केवल|मात्र|\bही\b", re.I)
+_NO_OTHER = re.compile(r"\b(?:no|any)\s+other\s+(?:\w+\s+)?(?:form|mode|manner|means|method|instrument)|अन्य\s+(?:किसी\s+)?(?:माध्यम|रूप|प्रकार)", re.I)
 _PART = re.compile(r"\b(?:balance|remaining|remainder|rest|part\s+of|excess|beyond|over\s+and\s+above|minimum\s+of|at\s+least)\b|\d+\s*%|शेष", re.I)
 _CLAUSE = re.compile(r"[;।]|\.\s+(?=[A-Z])|\b(?:but|however|whereas|while)\b|,?\s+and\s+(?=(?:the\s+)?(?:EMD|earnest|bid\s+security|tender\s+fee|such|no\b))", re.I)
 
@@ -35,7 +36,7 @@ def read(items: list[Any]) -> dict | None:
     refused: set[str] = set()
     part: set[str] = set()
     only: set[str] = set()
-    yes = no = None
+    yes = no = nothing_else = None
     before: str | None = None
     doc = None
     for s in items:
@@ -50,6 +51,8 @@ def read(items: list[Any]) -> dict | None:
             own = [(m.lastgroup, m.start()) for m in _SUBJECT.finditer(clause)]
             named = own[-1][0] if own else named
             ways = list(_WAY.finditer(clause))
+            if not ways and _NO_OTHER.search(clause) and _NO.search(clause) and (own[-1][0] if own else subject) == "emd":
+                nothing_else = no = no or s
             if not ways or _BACK.search(clause):
                 subject = own[-1][0] if own else subject
                 continue
@@ -59,11 +62,12 @@ def read(items: list[Any]) -> dict | None:
                 if (near[-1] if near else subject) != "emd":
                     continue
                 way = m.lastgroup
-                if turned_down and not (others and others.start() < m.start()):
+                far = turned_down and min(abs(turned_down.start() - m.end()), abs(m.start() - turned_down.end())) > 90 and not turned_down.start() < m.start() < turned_down.end()
+                if turned_down and not far and not (others and others.start() < m.start()):
                     refused.add(way)
                     no = no or s
                     continue
-                if turned_down:
+                if turned_down and not far:
                     only.add(way)       # "in any form other than online will not be accepted"
                 elif re.search(r"\bE\.?M\.?D|earnest|security|deposit|paid|pay\b|payment|form\b|submit|furnish|accept|through|जमा|भुगतान", clause, re.I):
                     if sole and (sole.start() - m.end() < 60 and m.start() - sole.end() < 60):
@@ -80,11 +84,12 @@ def read(items: list[Any]) -> dict | None:
             doc, before = s.doc_id, (kinds or lead)[-1]
     if not allowed and not refused:
         return None
-    return {"allowed": sorted(allowed), "refused": sorted(refused), "only": bool(only) and allowed <= only, "part": sorted(part & allowed),
+    return {"allowed": sorted(allowed), "refused": sorted(refused), "only": bool(allowed) and (allowed <= only or nothing_else is not None), "part": sorted(part & allowed),
             "cite": yes.cite() if yes else None, "no_cite": no.cite() if no else None}
 
 
-_AMOUNT_OF = re.compile(r"^[^.;₹]{0,60}$")
+# Between the word EMD and its figure only words that say "amount" may stand: not "50% of EMD or Rs. 20 lakh".
+_AMOUNT_OF = re.compile(r"^(?:[\s:,\-–=/().]|\b(?:of|is|the|an?|for|to|sum|amount\w*|deposit|EMD|tender|bid|security|shall|be|will|rs|inr|value|fixed|at|as|money|required|payable|in|figures)\b|राशि|की|₹)*$", re.I)
 
 
 def amounts(items: list[Any]) -> list[dict]:
@@ -97,7 +102,7 @@ def amounts(items: list[Any]) -> list[dict]:
             if not said or said[-1].lastgroup != "emd" or not _AMOUNT_OF.match(head[said[-1].end():]):
                 continue
             around = head[said[-1].end():] + s.text[m.end:m.end + 30]
-            if m.value < 100 or re.search(r"estimat|cost|turnover|maximum|minimum|limit|subject|more\s+than|less\s+than|up\s*to|exceed|above|below|penalt|per\s+(?:lakh|crore)|works?\s+(?:cost|valu)", around, re.I):
+            if m.value < 1000 or re.search(r"estimat|cost|turnover|maximum|minimum|limit|subject|more\s+than|less\s+than|up\s*to|exceed|above|below|penalt|per\s+(?:lakh|crore)|works?\s+(?:cost|valu)", around, re.I):
                 continue
             out.setdefault(m.value, {"value": m.value, **s.cite()})
     return sorted(out.values(), key=lambda x: -x["value"])

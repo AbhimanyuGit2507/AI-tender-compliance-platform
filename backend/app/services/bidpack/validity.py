@@ -32,8 +32,11 @@ _BEYOND_BEFORE = re.compile(rf"(?:{_BID_VALIDITY}\s*(?:period\s*)?(?:\+|plus|and
 _LATER = re.compile(r"^[\s,)]*(?:or\s+more\s+)?(?:beyond|after|past|over\s+and\s+above|in\s+addition)", re.I)  # beyond something we could not name
 _OPENING = re.compile(r"^[^.;]{0,40}?\b(?:from|after|of|beyond)\b[^.;]{0,50}?\b(?:opening|submission|receipt|due\s+date|closing|last\s+date|tender\s+date|bid\s+date|NIT)|^[^.;]{0,30}(?:खुलने|खोलने|अंतिम)", re.I)
 
-_DATE_BEFORE = re.compile(r"\b(?:opening|submission|receipt|receiving|closing|due\s+date|last\s+date|deadline)\s+(?:of|for)\s+(?:the\s+)?(?:\w+\s+)?$", re.I)
-_DATE_AFTER = re.compile(r"\s*(?:opening|due|closing|end\s+date|submission|documents?|fee|notice|inviting|खुल|खोल|प्रपत्र|शुल्क)", re.I)
+# Periods of something else inside a sentence on validity, and the drafting notes printed under a form.
+_ASIDE = re.compile(r"\b(?:expiry|expiration|lapse)\s+of\s*$|\bwithin\s+(?:a\s+period\s+of\s+)?$|shortfall|claim\s+period|grace|\bafter\s+(?:expiry\s+of\s+)?$", re.I)
+_GUIDANCE = re.compile(r"to\s+be\s+worked\s+out|strike\s+out", re.I)
+_DATE_BEFORE = re.compile(r"\b(?:opening|submission|receipt|receiving|closing|due\s+date|last\s+date|deadline|acceptance|award|value|amount|%|cent)\s+(?:of|for)\s+(?:the\s+)?(?:\w+\s+)?$", re.I)
+_DATE_AFTER = re.compile(r"\s*(?:opening|due|closing|end\s+date|submission|documents?|fee|notice|inviting|amount|value|cost|capacity|number|evaluation|processing|खुल|खोल|प्रपत्र|शुल्क)", re.I)
 
 
 def count_of(text: str) -> int | None:
@@ -62,7 +65,9 @@ class Period:
 def periods(text: str) -> list[Period]:
     out: list[Period] = []
     for m in _PERIOD.finditer(text):
-        n = count_of(m["n"])
+        # "one eighty (180) days": the figure in brackets is surer than the words before it.
+        figure = None if m["n"].strip().isdigit() else re.search(r"[(\[]\s*(\d{1,3})\s*[)\]]", m.group())
+        n = int(figure[1]) if figure else count_of(m["n"])
         if not n:
             continue
         u = m["u"].lower()
@@ -141,7 +146,9 @@ def _read(items: list[Any]) -> list[tuple[str, dict]]:
             if not ok or kind not in ("emd", "bid") or not 7 <= p.days <= 1100:
                 continue
             rest = text[p.end:]
-            if re.match(r"\W*(?:calculated\s+|counted\s+)?(?:from|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:the\s+)?(?:issue\s+of\s+)?(?:rate\s+contract|agreement|award|contract|work\s+order|sign|completion|LOA)", rest, re.I):
+            if _ASIDE.search(text[max(0, p.start - 60):p.start]) or _GUIDANCE.search(text[:p.start]):
+                continue
+            if re.match(r"\W*(?:calculated\s+|counted\s+)?(?:from|after)\s+(?:the\s+|his\s+)?(?:date\s+of\s+)?(?:the\s+|his\s+)?(?:issue\s+of\s+)?(?:rate\s+contract|last\s+payment|defect|BG\b|PBG|agreement|award|contract|work\s+order|sign|completion|LOA)", rest, re.I):
                 continue  # how long a rate contract or an awarded work runs, not how long the bid is open
             if beyond:
                 start = "bid_validity" if kind == "emd" else None
@@ -152,7 +159,7 @@ def _read(items: list[Any]) -> list[tuple[str, dict]]:
             else:
                 start = "opening" if kind == "bid" or p.days >= 90 else "unclear"
             if start:
-                out.append((kind, {"days": p.days, "days_max": p.days_max, "from": start, "since": _since(text, a, p) if kind == "bid" else None, **s.cite()}))
+                out.append((kind, {"days": p.days, "days_max": p.days_max, "from": start, "since": _since(text, a, p) if kind == "bid" else None, "weak": kind == "bid" and bool(ahead) and bool(re.search(r"rate|price|दर", text[ahead[-1][1]:ahead[-1][2]], re.I)), **s.cite()}))
         for m in re.finditer(r"valid[^.;]{0,30}?\b(?:up\s*to|till|until|through)\b", text, re.I):
             ahead = [x for x in subjects if x[1] <= m.start()]
             on = find_dates(text[m.end():m.end() + 30])
@@ -166,12 +173,14 @@ def _read(items: list[Any]) -> list[tuple[str, dict]]:
 def bid_validity(items: list[Any]) -> dict | None:
     """The period bids must stay open. The longest one stated; `conflict` when the tender states different ones."""
     found = [x for k, x in _read(items) if k == "bid"]
+    # "Prices shall be valid for a period of one year" is about the contract when the bid has a period of its own.
+    found = [x for x in found if not x["weak"]] or found
     if not found:
         return None
     best = max(found, key=lambda x: x["days"])
-    out = {k: v for k, v in best.items() if k not in ("from", "since")}
+    out = {k: v for k, v in best.items() if k not in ("from", "since", "weak")}
     # The starting point is repeated in our letters only when every place in the tender agrees on it.
-    since = {x["since"] for x in found if x.get("since")}
+    since = {x["since"] for x in found if x.get("since") and x["days"] == best["days"]}
     if len(since) == 1:
         out["since"] = since.pop()
     if len({x["days"] for x in found}) > 1:

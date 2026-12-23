@@ -378,18 +378,18 @@ class PaperSpec:
 
 
 PAPERS: list[PaperSpec] = [
-    PaperSpec("pan", "PAN card", r"\bPAN\b|permanent\s+account\s+number|पैन\s*कार्ड", ("pan_card",)),
+    PaperSpec("pan", "PAN card", r"\b(?-i:PAN)\b|\bpan\s+(?:card|no\b|number)|permanent\s+account\s+number|पैन\s*कार्ड", ("pan_card",)),
     PaperSpec("gst", "GST registration certificate", r"\bGST(?:IN)?\b[^.;]{0,40}(?:certificate|regist|regn|copy)|(?:copy|certificate)[^.;]{0,30}\bGST|जीएसटी", ("gst_cert",)),
     PaperSpec("constitution", "Firm registration, partnership deed or incorporation certificate",
               r"certificate\s+of\s+incorporation|incorporation\s+certificate|partnership\s+deed|registration\s+of\s+(?:the\s+)?firm|firm\s+registration|memorandum\s+of\s+association", ("incorporation_cert",)),
     PaperSpec("udyam", "Udyam (MSME) certificate", r"उद्यम|\budyam\b|MSME\s+(?:registration|certificate)|\bMSEs?\b[^.]{0,60}certificate", ("msme_udyam",), kind="fee"),
     PaperSpec("startup", "DPIIT startup recognition certificate", r"\bDPIIT\b[^.;]{0,50}certificate|start\s*-?\s*up[^.;]{0,40}certificate", ("startup_cert",), kind="fee"),
-    PaperSpec("balance_sheets", "Audited balance sheets and income tax returns", r"बैलेंस\s*शीट|आयकर\s+(?:विवरणी|रिटर्न)|balance\s+sheet|income[\s-]*tax\s+return|\bITRs?\b|audited\s+(?:accounts|financial)", ("audited_balance_sheet",), many=True),
-    PaperSpec("solvency", "Bank solvency certificate", r"solvency|शोधन\s*-?\s*क्षमता|सॉल्वेंसी", ("solvency_cert",)),
+    PaperSpec("balance_sheets", "Audited balance sheets and income tax returns", r"बैलेंस\s*शीट|आयकर\s+(?:विवरणी|रिटर्न)|balance\s+sheet|income[\s-]*tax\s+return|\b(?-i:ITRs?)\b|audited\s+(?:accounts|financial)", ("audited_balance_sheet",), many=True),
+    PaperSpec("solvency", "Bank solvency certificate", r"\bsolvency|शोधन\s*-?\s*क्षमता|सॉल्वेंसी", ("solvency_cert",)),
     PaperSpec("net_worth", "Net worth certificate", r"net\s*-?\s*worth\s+certificate|certificate[^.]{0,40}net\s*-?\s*worth", ("net_worth_cert",)),
     PaperSpec("completion", "Completion certificates of similar works", r"पूर्णता\s+प्रमाण|completion\s+certificate|certificate[^.]{0,40}(?:completed|completion|experience)|experience\s+certificate", ("completion_cert",), many=True),
     PaperSpec("work_orders", "Work orders of similar works", r"cop(?:y|ies)\s+of\s+(?:the\s+)?(?:work\s+order|LOA|letter\s+of\s+award|agreement)|work\s+orders?\s+(?:and|along|with|/)", ("work_order",), many=True),
-    PaperSpec("licence", "Contractor registration or licence", r"(?:registered|enlisted|registration|enlistment|licen[cs]e)[^.;]{0,60}(?:contractor|class|PWD|CPWD|MES|electrical)|(?:contractor|electrical)[^.;]{0,30}(?:licen[cs]e|registration)", ("contractor_license",)),
+    PaperSpec("licence", "Contractor registration or licence", r"(?:registered\s+(?!post|drawing|office|letter)|enlisted|registration|enlistment|licen[cs]e)[^.;]{0,60}(?:contractor|class|(?-i:PWD|CPWD|MES)\b|electrical)|(?:contractor|electrical)[^.;]{0,30}(?:licen[cs]e|registration)", ("contractor_license",)),
     PaperSpec("epf", "EPF and ESIC registration", r"ईपीएफ|भविष्य\s+निधि|\bEPF\b|\bESIC?\b|provident\s+fund", ("epf_esic",)),
     PaperSpec("iso", "ISO certificate", r"\bISO\s*[-:]?\s*(?:9001|14001|45001|18001|27001)", ("iso_cert",)),
     PaperSpec("integrity_pact", "Integrity Pact, in the department's own form", r"integrity\s+(?:pact|agreement)"),
