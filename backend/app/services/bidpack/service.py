@@ -147,7 +147,7 @@ class View:
         self.sources, self.answers, self.options = row.sources_jsonb or {}, row.answers_jsonb or {}, row.options_jsonb or {}
         self.items, self.price = pack.assemble(i, self.sources, self.answers, self.options, row.pricing_jsonb or {})
         self.stale = pack.stale_reasons(self.sources.get("basis"), pack.basis(i))
-        self.checks = shield.run_checks(i, self.sources, self.items, self.price, self.answers, self.stale)
+        self.checks = shield.run_checks(i, self.sources, self.items, self.price, self.answers, self.stale, options=self.options)
 
     @property
     def covers(self) -> list[dict]:
@@ -171,8 +171,16 @@ class View:
             "ready_count": sum(x.state == pack.READY for x in live), "total_count": len(live),
             "blank_count": len({f["key"] for x in live for f in x.blanks if not x.files and not x.signed_off}),
             "options": {"jv": bool(self.options.get("jv")), "mse_claim": any(x.id == "mse_claim" for x in self.items)},
+            "reviewed": pack.reviewed(self.sources, self.options), "lines": self._lines(),
+            "unread": {"id": pack.unread_id(self.sources), "files": self.sources["unread"], "read": pack.unread_id(self.sources) in (self.options.get("lines") or {})} if self.sources.get("unread") else None,
             "tender_readable": self.sources.get("readable", True),
         }
+
+    def _lines(self) -> list[dict]:
+        """Lines of the tender without a paper, and what the user said about each."""
+        said = self.options.get("lines") or {}
+        return [{"id": x["id"], "title": x["title"], "text": x["text"], "choice": (said.get(x["id"]) or {}).get("as"),
+                 "source": where(self.i, {"doc_id": x["doc_id"], "page": x["page"], "quote": x["text"]})} for x in self.sources.get("lines") or []]
 
     def checks_api(self, checks: list[shield.Check]) -> list[dict]:
         return [{**c.to_dict(), "citation": where(self.i, c.citation)} for c in checks]

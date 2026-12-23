@@ -142,6 +142,32 @@ async def test_the_user_can_say_a_paper_is_needed(router):
 
 
 @pytest.mark.asyncio
+async def test_lines_without_a_paper_are_settled_by_the_user_and_stay_settled(router):
+    texts = page_texts(tender_pdf()) + ["Bidder shall enclose photographs of its office with the technical bid. The tenderer must submit an undertaking along with the bid about night pumping."]
+    _, tid, h = await setup(texts=texts)
+    base = f"/api/generation/{tid}"
+    async with client() as c:
+        await c.post(f"{base}/compile", json={"doc_type": "all"}, headers=h)
+        p = (await c.get(f"{base}/pack", headers=h)).json()
+        photo, local = (next(x for x in p["lines"] if w in x["text"]) for w in ("photographs", "night pumping"))
+        assert photo["choice"] is None and photo["source"]["page"] == len(texts) and photo["source"]["filename"] == "nit.pdf" and p["reviewed"] is False
+        assert (await c.put(f"{base}/pack", json={"lines": {"nope": "paper"}}, headers=h)).status_code == 404
+        assert (await c.put(f"{base}/pack", json={"lines": {photo["id"]: "whatever"}}, headers=h)).status_code == 422
+        assert (await c.put(f"{base}/pack", json={"lines": {photo["id"]: "read"}}, headers=h)).status_code == 422, "read is for pages"
+        p = (await c.put(f"{base}/pack", json={"lines": {photo["id"]: "paper", local["id"]: "not_needed"}}, headers=h)).json()
+        assert p["reviewed"] is True
+        await c.post(f"{base}/compile", json={"doc_type": "all"}, headers=h)
+        p = (await c.get(f"{base}/pack", headers=h)).json()
+        assert {x["id"]: x["choice"] for x in p["lines"]} == {photo["id"]: "paper", local["id"]: "not_needed"}
+        item = next(x for x in p["items"] if x["id"] == f"line-{photo['id']}")
+        up = await c.post(f"{base}/pack/files", files={"file": ("office.pdf", tender_pdf(), "application/pdf")}, data={"item_id": item["id"]}, headers=h)
+        assert next(x for x in up.json()["items"] if x["id"] == item["id"])["state"] == "ready"
+        p = (await c.put(f"{base}/pack", json={"lines": {photo["id"]: None}}, headers=h)).json()
+        assert p["reviewed"] is False and all(x["id"] != item["id"] for x in p["items"])
+        assert any(x["title"] == "office.pdf" for x in p["items"]), "the upload is kept"
+
+
+@pytest.mark.asyncio
 async def test_changes_after_making_are_noticed(router):
     tenant, tid, h = await setup()
     async with client() as c:

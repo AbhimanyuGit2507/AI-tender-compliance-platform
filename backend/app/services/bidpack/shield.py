@@ -66,7 +66,7 @@ def valid_gstin(g: str) -> bool:
     return chars[(36 - total % 36) % 36] == g[14]
 
 
-def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, answers: dict, stale: list[str], now: datetime | None = None) -> list[Check]:
+def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, answers: dict, stale: list[str], now: datetime | None = None, options: dict | None = None) -> list[Check]:
     """`now` is Indian time without a zone, like the tender's closing time."""
     now = now or _ist_now()
     live = [x for x in items if x.state not in pk.NOT_IN_FILE]
@@ -74,7 +74,8 @@ def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, a
     out: list[Check] = []
     out += _deadline(i, now)
     out += _eligibility(i)
-    out += _papers(live, items)
+    out += _papers(live, items, pk.reviewed(sources, options or {}))
+    out += _unsettled(sources, options or {})
     out += _works(i, sources, live)
     out += _leaks(i, sources, answers, live, covers, price)
     out += _emd(i, sources, live, now)
@@ -115,7 +116,22 @@ def _eligibility(i: pk.Inputs) -> list[Check]:
                   "Eligibility", "Open Eligibility to see what falls short, or use a joint venture if this tender allows one.")]
 
 
-def _papers(live: list[pk.Item], items: list[pk.Item]) -> list[Check]:
+def _unsettled(sources: dict, options: dict) -> list[Check]:
+    """Lines that ask for something and have no paper, and pages we could not read. We warn; only the user can tell."""
+    out: list[Check] = []
+    if lines := pk.open_lines(sources, options):
+        n, pages = len(lines), sorted({x["page"] for x in lines})
+        one = n == 1
+        where = f"page{'s' if len(pages) > 1 else ''} {', '.join(map(str, pages[:8]))}{' and more' if len(pages) > 8 else ''}"
+        out.append(Check("lines", WARNING, f"{n} line{'' if one else 's'} of the tender we did not turn into a paper", f"{'It asks' if one else 'They ask'} for something, on {where}.", "Your papers",
+                         "Read each one below. Press “Add as a paper” or “Not needed”. Until then we cannot say your bid file is complete."))
+    if (unread := sources.get("unread")) and pk.unread_id(sources) not in (options.get("lines") or {}):
+        out.append(Check("unread_pages", WARNING, "Some pages are hard to read", "; ".join(f"{x['filename']}: page{'s' if x['count'] > 1 else ''} {x['pages']}" for x in unread) + ". They are scans, or their text is damaged.", "Your papers",
+                         "Read these pages yourself. We may have missed a paper they ask for."))
+    return out
+
+
+def _papers(live: list[pk.Item], items: list[pk.Item], reviewed: bool) -> list[Check]:
     out: list[Check] = []
     blank = [x for x in live if x.state == pk.NEEDS_YOU and x.blanks]
     if blank:
@@ -132,7 +148,7 @@ def _papers(live: list[pk.Item], items: list[pk.Item]) -> list[Check]:
         need = " and ".join(marks[n] for n in x.needs if n in marks) or x.who or "someone else"
         fix = {"your CA": "Give the draft to your CA. Upload the certificate with its UDIN."}.get(x.who or "", "Print it, get it executed, scan it and upload it here.")
         out.append(Check(f"third_party.{x.id}", BLOCKER, f"{x.title}: needs {need}", "We prepared the draft. It counts only after it is signed by them.", "Your papers", fix, _cite(x.source), [x.id]))
-    if not blank and not missing:
+    if not blank and not missing and reviewed:
         out.append(Check("complete", OK, "Every paper the tender asks for is in the file"))
     compare = [x for x in live if x.check_original and not x.files]
     if compare:

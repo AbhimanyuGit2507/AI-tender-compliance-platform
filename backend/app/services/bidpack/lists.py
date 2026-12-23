@@ -79,7 +79,7 @@ def is_fee(text: str) -> bool:
                 and not re.search(r"exempt|(?<!non-)(?<!non )refund", text, re.I))
 
 
-def _title(said: str) -> str:
+def heading(said: str) -> str:
     """The tender's words as a heading: without "The bidder shall submit", and without the second column of a table."""
     text = _ASKS.sub("", re.sub(r"^\W*PDF\s+", "", re.sub(r"\s+", " ", said))).strip(" .:;,-–*•\uf0b7")
     for stop in re.finditer(r"(?<=[a-z)\d]{3})[.;:]\s+(?=[A-Z(])|\s+[\uf000-\uf0ff•]\s|\s+\*\*|(?<=[\w)])\s+(?=(?:Bidders?|Tenderers?)\s+(?:shall|should|must)\b)|(?<=[\w)])\s+(?=Duly\s+[Ss]igned\s+[A-Z])|\s+(?=[Ii]n\s+(?:the\s+)?prescribed\b)", text):
@@ -111,7 +111,7 @@ def read(corpus: Corpus, is_known: Callable[[str], bool]) -> list[ListItem]:
 
 
 def _item(x: Listed) -> ListItem | None:
-    title = _title(x.text)
+    title = heading(x.text)
     if len(re.sub(r"[\W\d_]", "", title)) < 3 or _NO_PAPER.search(title) or _MONEY.search(title) or re.search(r"\b(?:like|of|following|namely)\W*$", title, re.I):
         return None
     financial = bool(RATE_ANALYSIS.search(title))
@@ -120,8 +120,8 @@ def _item(x: Listed) -> ListItem | None:
     criteria = asking.of_conditions(x.lead)
     if re.search(r"\.{6,}|…{3,}|_{5,}", x.text) or "hereinafter" in x.text:
         return None  # a line to fill in, or the tender speaking of itself
-    heading = re.search(r":\W*$", x.text) and len(x.text) < 120 and not _PAPER.search(title) and not _UNPRICED.search(title)
-    if heading or re.search(r"\[\d+\]", title):
+    headed = re.search(r":\W*$", x.text) and len(x.text) < 120 and not _PAPER.search(title) and not _UNPRICED.search(title)
+    if headed or re.search(r"\[\d+\]", title):
         return None  # "HUF:", "Sole proprietorship firm:", a line of the contents
     head = re.split(r"\b(?:that|which|who|as)\b", title)[0]
     paper, told, modal = bool(_PAPER.search(head)), bool(_ASKS.search(x.text) or asking.gives(x.text)), bool(_MODAL.search(head))

@@ -16,7 +16,7 @@ from typing import Any
 import structlog
 
 from app.services.bidpack import annexures as ax
-from app.services.bidpack import asking, exemption, lists
+from app.services.bidpack import asking, exemption, leftovers, lists
 from app.services.bidpack import rules as tr
 from app.services.bidpack.blocks import blocks_text, fields_in
 from app.services.bidpack.boq_pricing import compute, price_values
@@ -35,7 +35,7 @@ CHECK_NEED = "check_need"  # the tender may not ask for it: the user says so, or
 NOT_IN_FILE = (AFTER_AWARD, LEFT_OUT, CHECK_NEED)
 SKIP_CATEGORIES = {"boq", "prebid", "company"}
 ANSWERS_FACT = "bid_pack_answers"
-READER = "6"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
+READER = "7"  # raise it when build_sources reads something differently, so that older bid files ask to be updated
 _MONEY_KEY = re.compile(r"^(?:turnover\.fy\d{4}|works\.\w+\.(?:value|share_value)|net_worth|solvency|commitments|capacity\.(?:a|total)|emd_amount)$")
 _REUSED = re.compile(r"^(?:turnover\.|works\.|equipment\.|net_worth$|solvency$|commitments$)")
 
@@ -245,6 +245,27 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
     return places
 
 
+# Other words for a paper of the pack: read only to tell that a line is already covered.
+_ALSO_CALLED = [({k for k in names.split()}, re.compile(rx, re.I)) for names, rx in (
+    ("balance_sheets turnover", r"\bprofit\s+loss|\baudit|annual\s+(?:reports?|accounts)|\bIT\s+returns?|income\s*-?\s*tax|financial\s+(?:statement|information|standing|capa)"),
+    ("constitution", r"memorandum|articles\s+of|partnership|legal\s+status|incorporat|registrar\s+of\s+compan|bye-?laws"),
+    ("similar_works completion work_orders", r"\bexperience|work\s+orders?|completion|similar|performance\s+(?:certificate|report)|works?\s+(?:done|executed|carried)|\bTDS\b"),
+    ("licence", r"\bregistration\b|\benlist|electrical\s+licen"), ("epf", r"\bP\.?F\.?\b|state\s+insurance|\bchallan"),
+    ("machinery", r"\bequipment|machiner|\bplants?\b|\bT\s*&\s*P\b|\btools\b"), ("key_personnel", r"\bpersonnel|\bstaff\b|\bmanpower|\bemployees\b|\bengineers?\b"),
+    ("authorisation", r"authori[sz]|\battorney"), ("non_blacklisting", r"black\s*-?\s*list|debar"), ("no_deviation", r"\bdeviation|\baccept"),
+    ("methodology", r"\bprogramme|\bbar\s*chart|\bmethod|\bwork\s+plan"), ("signed_tender", r"\ball\s+pages|\bevery\s+page|\bsigned\s+(?:copy|tender)"), ("compliance_sheet", r"\bcomplian"),
+    ("litigation", r"litigat"), ("performance_report", r"\bperformance"), ("works_in_hand bid_capacity", r"works?\s+in\s+(?:hand|progress)|committed"))]
+
+
+def _leftovers(corpus: tr.Corpus, docs: list[ax.DocPages], forms: list[dict], asked: dict, papers: list[dict]) -> dict:
+    """The lines that ask for something we made no paper of, and the pages we could not read well."""
+    have = {t for f in forms for t in f["topics"]} | set(asked) | {p["spec"] for p in papers}
+    known = [re.compile(x.asks, re.I) for x in (*SPECS, *PAPERS) if x.asks and x.id in have] + [ax.TOPICS[t] for t in have if t in ax.TOPICS]
+    known += [rx for names, rx in _ALSO_CALLED if have & names]
+    quotes = [*asked.values(), *(p["source"] for p in papers)]
+    return leftovers.find(corpus, docs, forms, [x["title"] for x in (*forms, *papers)], known, quotes, [p["source"] for p in papers if p["spec"] is None and p["source"]])
+
+
 def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     """Everything the pack needs from the tender, as JSON. No AI."""
     tender, s = i.tender, i.tender.summary_jsonb or {}
@@ -291,6 +312,8 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     places = _from_lists(corpus, forms, asked, papers, prescribed, assumed=covers["assumed"])
     _licence_title(papers, corpus)
 
+    rest = _leftovers(corpus, docs, forms, asked, papers)
+
     mse = exemption.read(tender, i.facts, i.requirements, corpus)
     # The look-back for similar works: the shortest is not safer, so take the longest the tender names.
     spans = [n for x in corpus.items if re.search(r"similar|(?:works?|contracts?)\s+(?:\w+\s+){0,3}(?:completed|executed)|(?:completed|executed)\s+(?:\w+\s+){0,4}works?|कार्य", x.text, re.I)
@@ -300,7 +323,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     # Papers a corrigendum was read from, by file, and the changes themselves for the narrative sections.
     names = [d.filename for d in i.documents if d.is_corrigendum]
     return {
-        "covers": covers, "places": places, "forms": forms, "asked": asked, "papers": papers,
+        "covers": covers, "places": places, "forms": forms, "asked": asked, "papers": papers, "lines": rest["lines"], "unread": rest["unread"],
         "rules": {"emd": tr.emd_rules(corpus), "files": tr.file_rules(corpus), "validity": tr.validity_days(corpus),
                   "capacity": tr.bid_capacity_formula(corpus), "price": tr.price_rules(corpus)},
         "mse": mse, "work_years": max(spans, default=None), "turnover_years": years or 3,
@@ -406,6 +429,22 @@ def _emd_words(inst: Any, i: Inputs) -> str:
     when = f" dated {inst.issued_on:%d-%m-%Y}" if inst.issued_on else ""
     bank = f" of {real(inst.bank)}" if real(inst.bank) else ""
     return f"The Earnest Money Deposit of Rs. {group(inst.amount_inr)} is furnished by {how} No. {real(inst.reference_no)}{when}{bank}."
+
+
+def unread_id(sources: dict) -> str:
+    """The mark for "I have read the pages you could not read": asked again when other pages are unclear."""
+    return "pages-" + leftovers.key(" ".join(f"{x['filename']} {x['pages']}" for x in sources.get("unread") or []))
+
+
+def open_lines(sources: dict, options: dict) -> list[dict]:
+    """The lines the user has not settled yet."""
+    settled = options.get("lines") or {}
+    return [x for x in sources.get("lines") or [] if x["id"] not in settled]
+
+
+def reviewed(sources: dict, options: dict) -> bool:
+    """Every line without a paper is settled and the unclear pages are read. A bid file from before this list never is."""
+    return "lines" in sources and not open_lines(sources, options) and (not sources.get("unread") or unread_id(sources) in (options.get("lines") or {}))
 
 
 def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: dict) -> tuple[list[Item], dict]:
@@ -549,6 +588,12 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         elif not all(d.storage_key for d in docs):
             it.state, it.note = NEEDS_YOU, "We read this file earlier but did not keep a copy. Upload it once more."
         finish(it)
+
+    # Lines of the tender the user turned into a paper
+    for key, x in (options.get("lines") or {}).items():
+        if x.get("as") == "paper":
+            finish(Item(f"line-{key}", "paper", x["title"], cover_for(covers, "technical"), NEEDS_YOU, "You added this from the tender. Upload it here.",
+                        source={"doc_id": x["doc_id"], "page": x["page"], "page_end": None, "quote": x["text"]}))
 
     # The price
     it = Item("price-bid", "price", "Price bid (BOQ)", cover_for(covers, "financial"), READY if price["complete"] else NEEDS_YOU,

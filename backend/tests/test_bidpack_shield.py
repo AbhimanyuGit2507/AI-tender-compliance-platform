@@ -44,7 +44,7 @@ def inputs(**kw):
 
 def run(i, src, answers=None, options=None, pricing=None, stale=()):
     items, price = pack.assemble(i, src, answers or {}, options or {}, pricing or {})
-    return {c.id: c for c in shield.run_checks(i, src, items, price, answers or {}, list(stale), NOW)}, items
+    return {c.id: c for c in shield.run_checks(i, src, items, price, answers or {}, list(stale), NOW, options)}, items
 
 
 def test_blanks_missing_papers_and_outside_signatures_block(sources):
