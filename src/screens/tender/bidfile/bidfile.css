@@ -29,6 +29,9 @@
 .pack-files li { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
 .pack-files li > span { min-width: 0; overflow-wrap: anywhere; }
 .pack-files li > svg { width: 16px; height: 16px; flex: none; color: var(--ink-3); }
+.line-page { border-top: 1px solid var(--rule); }
+.line-page > p { padding: var(--s-3) var(--s-5) 0; }
+.line-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2) var(--s-4); align-items: start; padding: var(--s-3) var(--s-5); overflow-wrap: anywhere; }
 .pack-old { padding: var(--s-3) var(--s-5); }
 .pack-old summary, .shield-fine summary { cursor: pointer; font-size: var(--t-sm); font-weight: 600; color: var(--ink-2); }
 .pack-old .pack-files { margin-top: var(--s-3); }
@@ -69,6 +72,8 @@
   .pack-top { grid-template-columns: minmax(0, 1fr); }
   .pack-buttons > .btn { flex: 1 1 auto; }
   .pack-row, .shield-row, .pack-old, .shield-foot { padding-left: var(--s-4); padding-right: var(--s-4); }
+  .line-page > p, .line-row { padding-left: var(--s-4); padding-right: var(--s-4); }
+  .line-row { grid-template-columns: minmax(0, 1fr); }
   .pack-detail { padding-left: var(--s-4); padding-right: var(--s-4); }
   .shield-row { grid-template-columns: minmax(0, 1fr); gap: var(--s-2); }
   .shield-fine summary { padding: 0 var(--s-4); }

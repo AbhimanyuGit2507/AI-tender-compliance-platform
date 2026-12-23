@@ -56,6 +56,56 @@ it('lets the user settle a paper the tender may not ask for', async () => {
   expect(save).toHaveBeenCalledWith('t1', { left_out: { 'doc-epf': '' } });
 });
 
+const line = (n, page, x) => ({ id: `l${n}`, title: `Ask ${n}`, text: `Bidder shall enclose paper ${n}.`, choice: null, source: { page, quote: `paper ${n}`, filename: 'nit.pdf', openable: false }, ...x });
+
+it('shows the lines without a paper by page, and remembers what the user says', async () => {
+  const open = pack({ lines: [line(1, 4), line(2, 4), line(3, 9)], reviewed: false });
+  vi.spyOn(api, 'getBidPack').mockResolvedValue(open);
+  const save = vi.spyOn(api, 'updateBidPack').mockResolvedValue({ ...open, lines: [line(1, 4, { choice: 'paper' }), line(2, 4), line(3, 9)] });
+  const user = userEvent.setup();
+  renderWithProviders(<BidFileTab t={t} />);
+  const panel = await screen.findByRole('region', { name: 'Lines we did not turn into a paper' });
+  expect(within(panel).getByText('3 to read')).toBeInTheDocument();
+  expect(within(panel).getByText('Page 4')).toBeInTheDocument();
+  expect(within(panel).getByText('Bidder shall enclose paper 3.')).toBeInTheDocument();
+  await user.click(within(panel).getByRole('button', { name: 'Add as a paper: Ask 1' }));
+  expect(save).toHaveBeenLastCalledWith('t1', { lines: { l1: 'paper' } });
+  expect(await within(panel).findByText('2 to read')).toBeInTheDocument();
+  await user.click(within(panel).getByRole('button', { name: 'Not needed: Ask 2' }));
+  expect(save).toHaveBeenLastCalledWith('t1', { lines: { l2: 'not_needed' } });
+  await user.click(within(panel).getByText('1 settled'));
+  await user.click(within(panel).getByRole('button', { name: 'Undo: Ask 1' }));
+  expect(save).toHaveBeenLastCalledWith('t1', { lines: { l1: null } });
+});
+
+it('keeps a long list of lines short until asked', async () => {
+  vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ lines: Array.from({ length: 12 }, (_, n) => line(n + 1, n + 1)), reviewed: false }));
+  renderWithProviders(<BidFileTab t={t} />);
+  const panel = await screen.findByRole('region', { name: 'Lines we did not turn into a paper' });
+  expect(within(panel).queryByText('Bidder shall enclose paper 12.')).toBeNull();
+  await userEvent.click(within(panel).getByRole('button', { name: 'Show all 12' }));
+  expect(within(panel).getByText('Bidder shall enclose paper 12.')).toBeInTheDocument();
+});
+
+it('names the pages we could not read, and lets the user say they read them', async () => {
+  const unread = { id: 'pages-1', files: [{ doc_id: 'd', filename: 'nit.pdf', pages: '3–5', count: 3 }], read: false };
+  vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ lines: [], unread, reviewed: false }));
+  const save = vi.spyOn(api, 'updateBidPack').mockResolvedValue(pack({ lines: [], unread: { ...unread, read: true }, reviewed: true }));
+  renderWithProviders(<BidFileTab t={t} />);
+  expect(await screen.findByText(/nit\.pdf, pages 3–5/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'I have read them' }));
+  expect(save).toHaveBeenCalledWith('t1', { lines: { 'pages-1': 'read' } });
+  await waitFor(() => expect(screen.queryByText(/nit\.pdf, pages 3–5/)).toBeNull());
+});
+
+it('does not say "Ready to submit" while lines are unread', async () => {
+  vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ checks: [], ready: true, lines: [line(1, 4)], reviewed: false }));
+  renderWithProviders(<BidFileTab t={t} />);
+  expect(await screen.findByText('Read the lines below')).toBeInTheDocument();
+  expect(screen.queryByText('Ready to submit')).toBeNull();
+  expect(screen.queryByText(/Nothing we can check blocks/)).toBeNull();
+});
+
 it('offers a free update when the tender changed', async () => {
   vi.spyOn(api, 'getBidPack').mockResolvedValue(pack({ stale: ['A corrigendum changed the tender'] }));
   const make = vi.spyOn(api, 'compileBid').mockResolvedValue({});

@@ -200,7 +200,8 @@ def find(corpus: Corpus, docs: list[DocPages], forms: list[dict], titles: list[s
     for s in corpus.items:
         at = (s.doc_id, s.page)
         on_form = any(d == s.doc_id and a <= s.page <= b for d, a, b in form_pages)
-        if on_form and not s.lead and at not in listing or at in bad_pages or _plain(s.text)[-60:] in opening:
+        asks_on_form = asking._WITH_BID.search(s.text) and asking._BIDDER.search(s.text)
+        if on_form and not s.lead and not asks_on_form and at not in listing or at in bad_pages or _plain(s.text)[-60:] in opening:
             continue
         for text in _rows(s.text):
             if _asks(s, text, at in asked_on, at in listing) and _uncovered(text, covered, bool(at in listing or s.lead and lists.for_the_bid(s.lead) or asking._WITH_BID.search(text))):

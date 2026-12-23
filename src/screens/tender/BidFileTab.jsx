@@ -9,6 +9,7 @@ import { costState } from '../../lib/costState';
 import api from '../../services/api';
 import { Paywall } from './Paywall';
 import { PackItem, PreviewSheet, UploadButton } from './bidfile/PackItem';
+import { LinesPanel } from './bidfile/LinesPanel';
 import { ShieldPanel } from './bidfile/ShieldPanel';
 import { Source } from './bidfile/Source';
 import './bidfile/bidfile.css';
@@ -112,6 +113,7 @@ function Pack({ t, pack, onMake, making }) {
       {pack.covers_assumed && <Notice>The tender does not clearly say how many covers to use, so we used {pluralize(pack.covers.length, 'cover')}. Check it on the portal.</Notice>}
 
       <ShieldPanel tenderId={t.id} pack={pack} />
+      <LinesPanel tenderId={t.id} pack={pack} />
 
       {pack.covers.map((c, n) => {
         const items = pack.items.filter((x) => x.cover === c.no);
