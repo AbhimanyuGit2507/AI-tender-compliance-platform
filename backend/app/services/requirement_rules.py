@@ -499,9 +499,9 @@ def _turnover_at(req: Any, text: str, ctx: Context, primary: bool) -> Evaluation
 
 
 _TOTAL_RE = re.compile(r"\b(?:in\s+)?(?:cumulative(?:ly)?|aggregate|total(?!\s+(?:estimated|project|contract|tender|bid|cost|value\s+of))|combined|taken\s+together|put\s+together|altogether|sum\s+total)\b", re.I)
-_PERIOD_RE = re.compile(r"\b(?:(?:during|within|in|over|for|of)\s+)?(?:the\s+)?(?:immediate(?:ly)?\s+)?(?:last|previous|preceding|past|पिछले|विगत|गत)\s+(?:immediate(?:ly)?\s+)?(?:preceding\s+)?"
-                        r"(?:(\d{1,2}|[a-z]+|एक|दो|तीन|चार|पांच|पाँच|सात|दस)(?:\s*\(\s*[\w ]+\s*\))?\s+)?(?:(?:consecutive|completed|financial|audited|accounting|वित्तीय)\s+){0,3}(?:years?|yrs?|fys?|वर्षों|वर्ष|साल)(?:\s+में)?", re.I)
-_YEAR_END_WORDS_RE = re.compile(r"\b(?:ending|ended|as\s+on|upto|up\s+to|till)\s+(?:on\s+)?(?:the\s+)?(?:31(?:st)?\s*(?:of\s+)?march,?\s*20\d\d|31[./-]0?3[./-]20\d\d)", re.I)
+_PERIOD_RE = re.compile(r"\b(?:(?:during|within|in|over|for|of)\s+)?(?:the\s+)?(?:immediate(?:ly)?\s+)?(?:last|previous|preceding|past|पिछले|विगत|गत)\s+(?:immediate(?:ly)?\s+|लगातार\s+)?(?:preceding\s+)?"
+                        r"(?:(\d{1,2}|[a-z]+|एक|दो|तीन|चार|पांच|पाँच|सात|दस)(?:\s*\(\s*[\w ]+\s*\))?(?:\s+|-))?(?:(?:consecutive|completed|financial|audited|accounting|वित्तीय)\s+){0,3}(?:years?|yrs?|fys?|वर्षों|वर्ष|साल)(?:\s+में)?", re.I)
+_YEAR_END_WORDS_RE = re.compile(r"\b(?:ending|ended|as\s+on|upto|up\s+to|till)\s+(?:on\s+)?(?:the\s+)?(?:31(?:st)?\s*(?:of\s+)?mar(?:ch)?,?\s*20\d\d|31[./-]0?3[./-]20\d\d)", re.I)
 
 
 def _period_words(clause: str, span: Any) -> list[Any]:
@@ -1017,6 +1017,7 @@ _GOVT_WORDS_RE = re.compile(r"\b(?:for|in|with|under|of|from|by)\s+(?:any\s+)?(?
                             r"organi[sz]ations?|authorit(?:y|ies))\b[\s,./&()-]*(?:(?:or|and)\s+)?(?:any\s+(?:other\s+)?(?=govt|government|public))?(?!of\b)){1,14}", re.I)
 # "in MCGM / Semi Govt. / Govt.": the buyer's own name at the head of such a list.
 _NAMED_GOVT_RE = re.compile(r"\b(?:in|with|for|under|of)\s+(?-i:[A-Z]{3,8})\s*[/,]\s*(?=(?:semi|govt|government|public|central|state|psu))", re.I)
+_NAMED_GOVT_LIST_RE = re.compile(_NAMED_GOVT_RE.pattern + r"(?:(?:central|state|semi|local|public|sector|govt|government|psus?|undertakings?|departments?|bod(?:y|ies)|organi[sz]ations?)\b[\s,./&()-]*(?:or\s+)?)+", re.I)
 _BARE_COUNT_RE = re.compile(r"\b(?:one|two|three|four|five|1|2|3|4|5)\b", re.I)
 
 
@@ -1105,9 +1106,9 @@ def _answered(row: Evaluation, solo: str, own: str, texts: list[str], spec: Any,
         row.read += [_size_words(solo, s) for s in sizes.sizes]
     if all(_is_govt(w.client) for w in works):
         row.read.append(re.compile(r"(?:शासकीय|सरकारी)(?:\s*/\s*अर्[धद्]*\s*-?\s*(?:शासकीय|सरकारी))?\s+विभाग(?:ों)?(?:\s+में)?"))
-        row.read += [_GOVT_WORDS_RE, re.compile(_NAMED_GOVT_RE.pattern + r"(?:(?:central|state|semi|local|public|sector|govt|government|psus?|undertakings?|departments?|bod(?:y|ies)|organi[sz]ations?)\b[\s,./&()-]*(?:or\s+)?)+", re.I)]
+        row.read += [_GOVT_WORDS_RE, _NAMED_GOVT_LIST_RE]
         row.read.append(re.compile(r"\b(?:or|/|and/or)\s*(?:any\s+|for\s+|in\s+)?(?:reputed\s+)?private\s+(?:limited\s+|ltd\s+)?(?:organi[sz]ations?|compan(?:y|ies)|sector|firms?|bod(?:y|ies)|clients?|parties)\b", re.I))
-        blank_govt = lambda d: _GOVT_WORDS_RE.sub(" ", d)  # noqa: E731
+        blank_govt = lambda d: _GOVT_WORDS_RE.sub(" ", _NAMED_GOVT_LIST_RE.sub(" ", d))  # noqa: E731
     else:
         blank_govt = lambda d: d  # noqa: E731
     # The counts that carry a figure were tested. A further count without one ("and one flyover work") was not.
@@ -1401,6 +1402,9 @@ def _shut_out(group: list[creds.Credential], barred: list[str], held: list[creds
     return None
 
 
+# The state itself is matched by the credential; the office that signs for it is not a further condition.
+_LICENSING_BOARD_RE = re.compile(r"\bissued\s+by\s+(?:the\s+)?(?:industries\s*,?\s*energy\s+(?:and|&)\s+labou?r\s+department\s*,?\s*)(?:the\s+)?(?:govt|government)\.?\s+of\s+maharashtra(?:\s*,\s*licensing\s+board)?", re.I)
+_EPF_ESI_RE = re.compile(r"\bemployees?['’]?s?\s+(?:provident\s+fund|state\s+insurance)\s*(?:\(\s*(?:epfo?|esic?)\s*\)\s*)?(?:organi[sz]ation|corporation)?", re.I)
 _FOR_STATE_RE = re.compile(r"\b(?:for|in|of)\s+the\s+state\s+of\s+([A-Z][a-z]+(?:\s+(?:&\s+|and\s+)?[A-Z][a-z]+)*)", re.I)
 
 
@@ -1410,7 +1414,7 @@ def _credentials(req: Any, text: str, ctx: Context, primary: bool, kind: str) ->
         text = " ; ".join(s for s in sentences(text) if s not in barred)
     groups = creds.parse(text)
     row = Evaluation("NEEDS_REVIEW", kind, need=" and ".join(" or ".join(dict.fromkeys(c.label for c in g)) for g in groups)[:240] or None,
-                     read=[*creds.understood(text), _DEPARTMENTS_RE])
+                     read=[*creds.understood(text), _DEPARTMENTS_RE, _LICENSING_BOARD_RE, _EPF_ESI_RE])
     if not groups:
         return replace(row, confirmable=True, clause_unclear=False,
                        rationale="This asks for a paper we do not check automatically.",

@@ -18,7 +18,7 @@ from app.services.clause_text import req_text, sentences
 from app.services.company_profile import CompanyProfile, CompanyWork, build_profile
 from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage, TenderView, emd_position, evaluate, experience_relief, reserved_for_mse
 
-ENGINE_VERSION = 3      # raise when a rule changes, so that stored verdicts are worked out again
+ENGINE_VERSION = 4      # raise when a rule changes, so that stored verdicts are worked out again
 
 ELIGIBLE, NOT_ELIGIBLE, OPEN, NO_PAPERS = "ELIGIBLE", "NOT_ELIGIBLE", "CONDITIONALLY_ELIGIBLE", "PROFILE_INCOMPLETE"
 
