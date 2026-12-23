@@ -1,11 +1,13 @@
 """Loads what a verdict needs, runs the engine (services/verdict.py) and stores the result. The caller commits."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 import structlog
@@ -33,6 +35,15 @@ logger = structlog.get_logger(__name__)
 _TERM_RE = re.compile("|".join(rf"\b{re.escape(t.strip())}" for t in verdict.PASSAGE_TERMS), re.I)
 
 
+# What the rules read of a requirement.
+_READ = ("id", "title", "category", "exact_snippet", "numeric_value", "unit", "is_mandatory", "clause_ref", "page_number", "citation_status")
+
+
+def _detached(ctx: Context) -> Context:
+    """The context without database objects, so that another thread can work on it: those may reach for the session."""
+    return replace(ctx, requirements=[SimpleNamespace(**{k: getattr(r, k) for k in _READ}) for r in ctx.requirements])
+
+
 @dataclass
 class Loaded:
     tender: Tender
@@ -48,8 +59,15 @@ class Loaded:
     def answers(self) -> dict[uuid.UUID, dict]:
         return {rid: r.user_answer_jsonb for rid, r in self.stored.items() if r.user_answer_jsonb}
 
-    def assess(self) -> verdict.Assessment:
-        return verdict.assess(self.ctx, self.all_facts, answers=self.answers, pending_changes=self.pending)
+    async def assess(self) -> verdict.Assessment:
+        """A long tender takes up to a second, so the rules run off the event loop."""
+        a = await asyncio.to_thread(verdict.assess, _detached(self.ctx), self.all_facts, answers=self.answers, pending_changes=self.pending)
+        for row, req in zip(a.rows, self.ctx.requirements):
+            row.req = req
+        return a
+
+    async def what_if(self, w: verdict.WhatIf) -> dict:
+        return await asyncio.to_thread(verdict.what_if, _detached(self.ctx), self.all_facts, w, answers=self.answers, pending_changes=self.pending)
 
     def fingerprint(self) -> str:
         return verdict.fingerprint(self.tender, self.requirements, self.facts, self.docs, self.pending)
@@ -100,7 +118,7 @@ def row_payload(req: Any, ev: Evaluation) -> dict[str, Any]:
 
 async def store(db: AsyncSession, data: Loaded) -> tuple[verdict.Assessment, list[dict]]:
     """Evaluate and save rows, verdict and readiness. Returns the assessment and the pre-bid questions. Does not commit."""
-    a = data.assess()
+    a = await data.assess()
     queries = []
     for row in a.rows:
         p = row_payload(row.req, row.ev)
@@ -169,6 +187,7 @@ async def refresh_open_verdicts() -> int:
             Tender.summary_jsonb["eligibility_verdict"].astext.is_not(None)))).all()
     saved = 0
     for tender_id, tenant_id in rows:
+        await asyncio.sleep(0)      # let waiting requests in between two tenders
         try:
             async with db_session() as db:
                 saved += await refresh_if_stale(db, tender_id, tenant_id, always=True)
@@ -179,10 +198,10 @@ async def refresh_open_verdicts() -> int:
     return saved
 
 
-def view(data: Loaded, a: verdict.Assessment, today: date | None = None) -> dict[str, Any]:
+async def view(data: Loaded, a: verdict.Assessment, today: date | None = None) -> dict[str, Any]:
     """Go / no-go, path and routes for the Eligibility tab."""
     today = today or today_ist()
-    ways = verdict.routes(data.ctx, today)
+    ways = await asyncio.to_thread(verdict.routes, _detached(data.ctx), today)
     readings = clause_reader.for_page(data.tender, a.open_rows)  # an AI explanation beside a row; no row is decided by it
     path = [{**p, "reading": readings.get(p["requirement_id"])} for p in verdict.path(a, ways)]
     return {"decision": verdict.decision(a, data.ctx, today), "path": path, "routes": ways}

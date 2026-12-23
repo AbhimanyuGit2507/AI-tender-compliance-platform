@@ -9,15 +9,15 @@ from __future__ import annotations
 import re
 
 from app.services.clause_text import sentences
-from app.services.money_parse import find_amounts
+from app.services.money_parse import bounded, find_amounts
 
 _COST = r"(?:estimated\s+(?:cost|value)|tender(?:ed)?\s+(?:value|cost|amount)|value\s+of\s+(?:the\s+)?(?:work|tender)|cost\s+of\s+(?:the\s+)?work|(?:tenders?|works?|contracts?|bids?)(?:\s+(?:costing|valued|of\s+value))?)"
 _OVER = r"(?:above|over|exceed\w*|more\s+than|beyond|greater\s+than)"
 _UNDER = r"(?:up\s*to|not\s+(?:above|exceeding|more\s+than)|less\s+than|below|under|within)"
 _FIGURE = r"(?:rs\.?|₹|inr)?\s*[\d.,]*\d\s*(?:lakhs?|lacs?|crores?|cr)\b\.?"
 _ONLY_OVER_RE = re.compile(rf"\b(?:need(?:ed)?|required|applicable|applies|apply|asked|insisted(?:\s+(?:upon|on))?|necessary)\s+only\s+(?:where|when|if|for|in\s+(?:the\s+)?case\s+of)\s+(?:the\s+)?{_COST}\s+(?:is\s+|are\s+)?{_OVER}\s+(?P<bar>{_FIGURE})", re.I)
-_BAND_LOW_RE = re.compile(rf"(?P<said>[^,;]*?)\s+(?:for|where|when|if|in\s+(?:the\s+)?case\s+of)\s+(?:the\s+)?{_COST}\s+(?:is\s+|are\s+)?{_UNDER}\s+(?P<bar>{_FIGURE})", re.I)
-_BAND_HIGH_RE = re.compile(rf"^\s*[,;]?\s*(?:and\s+|but\s+)?(?P<said>[^,;]*?)\s+(?:for|where|when|if|in\s+(?:the\s+)?case\s+of)\s+(?:the\s+)?{_COST}\s+(?:is\s+|are\s+)?{_OVER}\s+(?P<bar>that(?:\s+(?:amount|limit|value))?|this|it|{_FIGURE})\s*[.;]?\s*$", re.I)
+_BAND_LOW_RE = bounded(rf"(?<![^,;])(?P<said>[^,;]*?)\s+(?:for|where|when|if|in\s+(?:the\s+)?case\s+of)\s+(?:the\s+)?{_COST}\s+(?:is\s+|are\s+)?{_UNDER}\s+(?P<bar>{_FIGURE})", re.I)
+_BAND_HIGH_RE = bounded(rf"^\s*(?:[,;]\s*)?(?:and\s+|but\s+)?(?P<said>[^,;]*?)\s+(?:for|where|when|if|in\s+(?:the\s+)?case\s+of)\s+(?:the\s+)?{_COST}\s+(?:is\s+|are\s+)?{_OVER}\s+(?P<bar>that(?:\s+(?:amount|limit|value))?|this|it|{_FIGURE})\s*[.;]?\s*$", re.I)
 
 
 def not_needed(text: str, estimated_inr: float | None) -> str | None:
@@ -46,7 +46,7 @@ def own_band(text: str, estimated_inr: float | None) -> str | None:
         bar, other = find_amounts(low.group("bar")), find_amounts(high.group("bar"))
         if len(bar) != 1 or other and other != bar:
             continue
-        figure = re.compile(r"(?:(?:rs\.?|₹|inr)\s*)?[\d.,]*\d\s*(?:%|per\s*cent|percent|lakhs?|lacs?|crores?|cr)\b.*$|(?:(?:rs\.?|₹|inr)\s*)?[\d.,]*\d\s*%.*$", re.I)
+        figure = bounded(r"(?:(?:rs\.?|₹|inr)\s*)?[\d.,]*\d\s*(?:%|per\s*cent|percent|lakhs?|lacs?|crores?|cr)\b.*$|(?:(?:rs\.?|₹|inr)\s*)?[\d.,]*\d\s*%.*$", re.I)
         first, second = figure.search(low.group("said")), figure.search(high.group("said"))
         if not first or not second:
             continue
@@ -106,7 +106,7 @@ def never_below(text: str) -> str | None:
 _CITY_HI = {"जयपुर": "Jaipur", "जोधपुर": "Jodhpur", "कोटा": "Kota", "उदयपुर": "Udaipur", "अजमेर": "Ajmer", "भोपाल": "Bhopal", "इंदौर": "Indore", "इन्दौर": "Indore", "जबलपुर": "Jabalpur", "ग्वालियर": "Gwalior", "लखनऊ": "Lucknow",
             "कानपुर": "Kanpur", "वाराणसी": "Varanasi", "आगरा": "Agra", "प्रयागराज": "Prayagraj", "मेरठ": "Meerut", "पटना": "Patna", "गया": "Gaya", "रांची": "Ranchi", "राँची": "Ranchi", "धनबाद": "Dhanbad", "जमशेदपुर": "Jamshedpur",
             "रायपुर": "Raipur", "बिलासपुर": "Bilaspur", "देहरादून": "Dehradun", "हरिद्वार": "Haridwar", "शिमला": "Shimla", "दिल्ली": "Delhi", "नई दिल्ली": "New Delhi", "मुंबई": "Mumbai", "पुणे": "Pune", "नागपुर": "Nagpur"}
-_OFFICE_HI_RE = re.compile(rf"\s*(?:(?:फर्म|निविदादाता|बोलीदाता|संवेदक|ठेकेदार|एजेंसी|बिडर)\s+(?:का|के|की)\s+)?(?:(?P<reg>पंजीकृत)\s+)?(?P<a>कार्यालय\s+)?(?P<city>{'|'.join(sorted(_CITY_HI, key=len, reverse=True))})\s+(?:शहर\s+)?में\s+(?:(?P<reg2>पंजीकृत\s+)?(?P<b>कार्यालय)\s+)?(?:स्थित\s+)?(?:होना|हो)\s*(?:आवश्यक|अनिवार्य|चाहिए|चाहिये|जरूरी|ज़रूरी)?\s*(?:है|होगा)?\s*[।.]?\s*")
+_OFFICE_HI_RE = bounded(rf"\s*(?:(?:फर्म|निविदादाता|बोलीदाता|संवेदक|ठेकेदार|एजेंसी|बिडर)\s+(?:का|के|की)\s+)?(?:(?P<reg>पंजीकृत)\s+)?(?P<a>कार्यालय\s+)?(?P<city>{'|'.join(sorted(_CITY_HI, key=len, reverse=True))})\s+(?:शहर\s+)?में\s+(?:(?P<reg2>पंजीकृत\s+)?(?P<b>कार्यालय)\s+)?(?:स्थित\s+)?(?:होना|हो)\s*(?:आवश्यक|अनिवार्य|चाहिए|चाहिये|जरूरी|ज़रूरी)?\s*(?:है|होगा)?\s*[।.]?\s*")
 
 
 def office_in_english(text: str) -> str | None:

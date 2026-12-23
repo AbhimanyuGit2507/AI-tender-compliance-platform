@@ -9,6 +9,7 @@ from functools import lru_cache
 
 from app.services import clause_residue, clause_weight
 from app.services.clause_text import WORD_NUM
+from app.services.money_parse import bounded
 
 _EXTRA = """average annual turnover turnovers during preceding previous financial years solvency experience similar completed completion execution executed construction supply supplied supplying services service housekeeping
 institution institutions university universities government department departments undertaking undertakings private public sector enterprise enterprises proprietor partnership consortium venture joint
@@ -74,7 +75,7 @@ def without_hindi_half(text: str) -> str | None:
         return None
     figures = lambda t: {f.rstrip(".,").lstrip("0") for f in re.findall(r"\d[\d.,]*", t)} - {""}  # noqa: E731
     # The figure may stand after the Hindi words alone: "Turnover (For 3 Years)/ बिडर का औसत 431 Lakh".
-    last = re.search(r"\d[\d.,]*\s*(?:Lakhs?|Lacs?|Crores?|Cr)\b[^ऀ-ॿ]*$", text, re.I)
+    last = bounded(r"\d[\d.,]*\s*(?:Lakhs?|Lacs?|Crores?|Cr)\b[^ऀ-ॿ]*$", re.I).search(text)
     if last and not figures(last.group(0)) <= figures(english):
         english = f"{english.rstrip()} {last.group(0)}"
     beside = lambda m: "/" in m.group(0)[-3:] or text[:m.start()].rstrip().endswith("/")  # noqa: E731

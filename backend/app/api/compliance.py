@@ -50,9 +50,9 @@ def _docs(data: eligibility.Loaded) -> list[dict[str, Any]]:
              "analysis_status": d.analysis_status, "analysis_summary": d.analysis_summary} for d in data.docs]
 
 
-def _matrix(data: eligibility.Loaded) -> ComplianceMatrixResponse:
+async def _matrix(data: eligibility.Loaded) -> ComplianceMatrixResponse:
     """Worked out from today's papers and tender on every read, so the page never shows a stale verdict."""
-    a = data.assess()
+    a = await data.assess()
     items = []
     for row in a.rows:
         p = eligibility.row_payload(row.req, row.ev)
@@ -70,14 +70,14 @@ def _matrix(data: eligibility.Loaded) -> ComplianceMatrixResponse:
         disqualification_blockers=[i for i, r in zip(items, a.rows) if r.mandatory and i.status == "NON_COMPLIANT"],
         items=items, eligibility_verdict=a.verdict, profile_completeness_pct=a.completeness_pct, disqualification_reasons=a.reasons,
         missing_profile_docs=a.missing_docs, analyzed_company_docs=_docs(data), math_checks=_math_checks(data),
-        credit_guard_active=a.verdict == verdict.NOT_ELIGIBLE, needs_recheck=saved != data.fingerprint(), **eligibility.view(data, a))
+        credit_guard_active=a.verdict == verdict.NOT_ELIGIBLE, needs_recheck=saved != data.fingerprint(), **await eligibility.view(data, a))
 
 
 @router.get("/{tender_id}", response_model=ComplianceMatrixResponse)
 async def get_compliance_matrix(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     # Paywall: 402 stage_locked until "eligibility" is paid for this tender (404 if not the tenant's).
     await credits_svc.require_stage(db, user.tenant_id, tender_id, "eligibility")
-    return _matrix(await eligibility.load(db, tender_id, user.tenant_id))
+    return await _matrix(await eligibility.load(db, tender_id, user.tenant_id))
 
 
 async def _email_pre_bid_queries(db: AsyncSession, tender: Tender, tenant_id: uuid.UUID, count: int) -> None:
@@ -173,7 +173,7 @@ async def what_if(tender_id: uuid.UUID, body: WhatIfRequest, db: AsyncSession = 
     """The same rules on numbers the user types in. Free once the stage is paid; saves nothing."""
     await credits_svc.require_stage(db, user.tenant_id, tender_id, "eligibility")
     data = await eligibility.load(db, tender_id, user.tenant_id)
-    return verdict.what_if(data.ctx, data.all_facts, verdict.WhatIf(**body.model_dump()), answers=data.answers, pending_changes=data.pending)
+    return await data.what_if(verdict.WhatIf(**body.model_dump()))
 
 
 class RowAnswerRequest(BaseModel):
@@ -186,7 +186,7 @@ async def confirm_requirement(tender_id: uuid.UUID, requirement_id: uuid.UUID, b
     """Record the user's own answer. Only for conditions the rules leave to a person: a failed figure cannot be waved through."""
     await credits_svc.require_stage(db, user.tenant_id, tender_id, "eligibility")
     data = await eligibility.load(db, tender_id, user.tenant_id)
-    row = next((r for r in data.assess().rows if r.req.id == requirement_id), None)
+    row = next((r for r in (await data.assess()).rows if r.req.id == requirement_id), None)
     if row is None:
         raise HTTPException(status_code=404, detail="Requirement not found")
     if body.answer != "clear" and not (row.ev.confirmable or row.ev.user_answer):
@@ -198,7 +198,7 @@ async def confirm_requirement(tender_id: uuid.UUID, requirement_id: uuid.UUID, b
         "answer": body.answer, "by": str(user.user_id), "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     await eligibility.store(db, data)
     await db.commit()
-    return _matrix(await eligibility.load(db, tender_id, user.tenant_id))
+    return await _matrix(await eligibility.load(db, tender_id, user.tenant_id))
 
 
 async def _queries(db: AsyncSession, tenant_id: uuid.UUID, tender_id: uuid.UUID) -> list[dict]:
