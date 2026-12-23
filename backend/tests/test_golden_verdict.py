@@ -10,10 +10,11 @@ from app.services.requirement_rules import Passage
 from app.services.verdict import assess, make_context
 from tests.golden_verdict.cases import CASES, CR, PAN, Case, cert, req, tender, work
 from tests.golden_verdict.clause_kit import Q, X
-from tests.golden_verdict.fresh_clauses import FRESH_1, FRESH_2, FRESH_3, FRESH_4, FRESH_5
+from tests.golden_verdict.fresh_clauses import FRESH_1, FRESH_2, FRESH_3, FRESH_4, FRESH_5, FRESH_6
 from tests.golden_verdict.ordinary import ORDINARY
 from tests.golden_verdict.real_clauses import REAL
 from tests.golden_verdict.reviewed import REVIEWED
+from tests.golden_verdict.second_blind import ORDINARY_2, TRAPS_2
 from tests.golden_verdict.traps import ALTERNATIVES, RELIEF, TRAPS
 
 LETTER = {"ELIGIBLE": "E", "NOT_ELIGIBLE": "N", "CONDITIONALLY_ELIGIBLE": "O", "PROFILE_INCOMPLETE": "O"}
@@ -100,7 +101,7 @@ def test_reserved_line_outside_the_requirements_holds_the_verdict():
     assert a.verdict == "CONDITIONALLY_ELIGIBLE" and "micro and small" in a.holds[0]
 
 
-BOOKS = {"real": REAL, "fresh 1": FRESH_1, "fresh 2": FRESH_2, "fresh 3": FRESH_3, "fresh 4": FRESH_4, "fresh 5": FRESH_5}
+BOOKS = {"real": REAL, "fresh 1": FRESH_1, "fresh 2": FRESH_2, "fresh 3": FRESH_3, "fresh 4": FRESH_4, "fresh 5": FRESH_5, "fresh 6": FRESH_6}
 
 
 @pytest.mark.parametrize("name", BOOKS)
@@ -111,6 +112,14 @@ def test_real_clauses_are_decided_and_their_traps_are_not_passed(name):
     assert [(c.name, c.expect, v) for c, v in got if v not in (c.expect, "O")] == []
     ordinary = [(c.name, c.expect, v) for c, v in got[:len(book.ordinary)]]
     assert sum(1 for _, e, v in ordinary if e == v) / len(ordinary) >= 0.93, [n for n, e, v in ordinary if e != v]
+
+
+def test_the_second_blind_set_has_no_wrong_answer():
+    """Raise the floors, never lower them."""
+    for cases, floor in ((ORDINARY_2, 0.87), (TRAPS_2, 0.88)):
+        got = [(c.name, c.expect, LETTER[run(c).verdict]) for c in cases]
+        assert [g for g in got if g[2] not in (g[1], "O")] == []
+        assert sum(1 for _, e, v in got if e == v) / len(got) >= floor, [g for g in got if g[1] != g[2]]
 
 
 def test_demo_tender_clauses_decide():
@@ -153,3 +162,13 @@ def test_a_condition_added_to_a_clause_that_passes_is_noticed():
     assert tried > 1500
     assert missed_sentence == []
     assert len(missed_words) / tried <= 0.012, missed_words       # words hung on the end of a definition or a formula
+
+
+@pytest.mark.parametrize("extra", ["in coastal areas", ", done in coastal areas", "at airports"])
+def test_words_after_a_quoted_definition_go_with_all_of_it(extra):
+    by_name = {c.name: c for c in ORDINARY_2}
+    for name in ("nhpc audit ok", "nccs two works ok", "isro building ok"):
+        c = by_name[name]
+        r = copy(c.reqs[0])
+        r.exact_snippet = f"{r.exact_snippet.rstrip(' .')} {extra}."
+        assert run(c).verdict == "ELIGIBLE" and run(replace(c, reqs=[r])).verdict != "ELIGIBLE", name

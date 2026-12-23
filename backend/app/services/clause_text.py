@@ -82,9 +82,11 @@ def req_text(req: Any) -> str:
 
 PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*(?:%|per\s*cent\b|percent\b|प्रतिशत)", re.I)
 _PCT_BASE_RE = re.compile(r"estimated|\bE\b|\becv\b|\becpt\b|tender(?:ed)?\s+(?:value|cost|amount)|put\s+to\s+tender|"
-                          r"advertised|nit\s+(?:cost|value|amount)|cost\s+of\s+(?:the\s+)?work|contract\s+(?:value|cost)|"
+                          r"advertised|probable\s+amount|\bPAC\b|nit\s+(?:cost|value|amount)|cost\s+of\s+(?:the\s+)?work|contract\s+(?:value|cost)|"
                           r"value\s+of\s+(?:the\s+)?(?:work|contract|tender)|project\s+cost|bid\s+value|"
                           r"अनुमानित|निविदा", re.I)
+# "a solvency equal to the estimated cost"
+_WHOLE_COST_RE = re.compile(r"\bequal\s+to\s+(?:the\s+)?estimated\s+cost\b|अनुमानित\s+लागत\s+के\s+बराबर", re.I)
 _STRICT_RE = re.compile(r"(?<!not\s)(?<!no\s)\b(?:more\s+than|exceed\w*|greater\s+than|in\s+excess\s+of)\b", re.I)
 _AT_LEAST_RE = re.compile(r"not\s+(?:be\s+)?less\s+than|at\s*least|minimum|equal\s+to\s+or|or\s+(?:more|above)|"
                           r"no\s+less\s+than|>=|≥|न्यूनतम|कम\s+से\s+कम", re.I)
@@ -121,7 +123,7 @@ class Threshold:
             return None
         if have > self.high or (have == self.high and not self.strict):
             return True
-        if have < self.low:
+        if have < self.low or self.low == self.high:      # equal to a bar that must be passed
             return False
         return None
 
@@ -142,6 +144,8 @@ def money_threshold(text: str, *, extracted: int | None, estimated_inr: float | 
     near = lambda a, b: b > 0 and abs(a - b) <= max(1, b * 0.01)  # noqa: E731
     pcts = [float(p) for p in PCT_RE.findall(text) if 0 < float(p) <= 200] if _PCT_BASE_RE.search(text) else []
     figures = [a for a in find_amounts(text) if a >= 1000]
+    if not pcts and not figures and _WHOLE_COST_RE.search(text):
+        pcts = [100.0]
     if extracted and not any(near(extracted, f) for f in figures):
         figures.append(extracted)
     if pcts and est:
@@ -167,11 +171,11 @@ def money_threshold(text: str, *, extracted: int | None, estimated_inr: float | 
 
 _WINDOW_RE = re.compile(
     rf"(?:last|previous|preceding|past|immediate(?:ly)?|पिछले|विगत|गत)\s+(?:[a-zऀ-ॿ]+\s+){{0,2}}?"
-    rf"(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:[a-zऀ-ॿ]+\s+){{0,3}}?(?:years?|yrs?|वर्ष|वर्षों|साल)", re.I)
+    rf"(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?(?:\s+|-)(?:[a-zऀ-ॿ]+\s+){{0,3}}?(?:years?|yrs?|वर्ष|वर्षों|साल)", re.I)
 # "during 5 (five) years prior to the date of issue of the notice"
 YEARS_PRIOR_RE = re.compile(rf"\b(?:during|within|in)\s+(?:the\s+)?(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:years?|yrs?)\s+(?:immediately\s+)?(?:prior\s+to|preceding|before)\b", re.I)
 _FY_RE = re.compile(r"(?<!\d)(20\d\d)\s*[-–/]\s*(20\d\d|\d\d)(?!\d)")
-_YEAR_END_RE = re.compile(r"(?:31(?:st)?\s*(?:of\s+)?march,?\s*|31[./-]0?3[./-])(20\d\d)", re.I)
+_YEAR_END_RE = re.compile(r"(?:31(?:st)?\s*(?:of\s+)?mar(?:ch)?,?\s*|31[./-]0?3[./-])(20\d\d)", re.I)
 
 
 def window_years(text: str) -> int | None:

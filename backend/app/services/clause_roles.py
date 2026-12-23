@@ -113,7 +113,7 @@ _TIME = (r"(?:the|last|previous|preceding|prior|immediate|immediately|day|date|d
          r"price|submission|submitting|opening|receipt|receiving|closing|due|issue|publication|publishing|published|invitation|inviting|invited|uploading|floating|floated|is|are|were|was|has|have|had|been|being|"
          r"completion|original|originally|stipulated|scheduled|fixed|deadline|techno\s*-?\s*commercial|pre\s*-?\s*qualification|completed|relevant|respective|e|current\s+tender|present\s+tender|their|its|when|on\s+which|called|under\s+consideration|notice|online)")
 _ANCHOR_RE = re.compile(rf"\b{_HEAD}\s+{_TIME}\b(?:[\s,/()-]+{_TIME}\b)*", re.I)
-_ANCHOR_POINT_RE = re.compile(r"\b(?:submission|submitting|opening|receipt|receiving|closing|due\s+date|issue|publication|publishing|published|invit\w+|deadline|floating|floated|close|(?:last|previous|preceding)\s+(?:day|date|month|financial|year|fy)|(?:month|year)\s+(?:previous|preceding|prior))\b", re.I)
+_ANCHOR_POINT_RE = re.compile(r"\b(?:submission|submitting|opening|receipt|receiving|closing|due\s+date|issue|publication|publishing|published|invit\w+|deadline|floating|floated|close|(?:last|previous|preceding)\s+(?:day|date|month|financial|year|fy)|(?:month|year)\s+(?:previous|preceding|prior)|(?:month|year)\s+of\s+(?:this\s+|the\s+)?(?:notice|tender|nit|bid))\b", re.I)
 _HI_ANCHOR_RE = re.compile(r"(?:निविदा\s+)?(?:आमंत्रण|आमंत्रित|प्रकाशन|प्रस्तुत|जमा|खुलने|खोलने)\s+(?:\S+\s+){0,3}?(?:तिथि|दिनांक|माह|वर्ष)(?:\s+(?:के|से|की|तक|को|पूर्व|पहले|ठीक))*", re.I)
 
 

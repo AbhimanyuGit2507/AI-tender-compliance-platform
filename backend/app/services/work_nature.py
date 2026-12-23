@@ -153,6 +153,24 @@ def required_nature(clause: str | None, definitions: list[str], tender_title: st
     return own if own.kinds else nature_of((scope or "")[:300])
 
 
+_WEAK_WORDS = frozenset("""work works construction supply supplying installation installing testing commissioning providing laying erection maintenance repair repairs operation annual rate contract new old various
+different other all any kind type nature similar system systems service services project the of for and in at on with to including from by up under gradation upgradation upgrade कार्य कार्यों का की के में एवं और हेतु लिए नए नया निर्माण""".split())
+
+
+def _named(text: str) -> list[str]:
+    return [w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith("ss") else w for w in re.findall(r"[a-z]+|[ऀ-ॣ]+", _PLACE_RE.split(re.sub(r"[“”\"‘’']", "", text.lower()), maxsplit=1)[0])]
+
+
+def same_words(name: str, wanted: str | None) -> bool:
+    """
+    The work and the wanted kind share a name of their own: "security audit", "water recycling", "सम्मेलन कक्ष". Two words
+    side by side in both, neither of them a word every contract uses, and nothing in the name that points elsewhere.
+    """
+    a, b = _named(name), _named(wanted or "")
+    pairs = {(x, y) for x, y in zip(b, b[1:]) if x not in _WEAK_WORDS and y not in _WEAK_WORDS}
+    return any(p in pairs for p in zip(a, a[1:]))
+
+
 def compare(name: str, category: str | None, need: Nature) -> tuple[bool, str]:
     """(is_similar, reason). False means "cannot count this work without a person looking", with the reason."""
     have = nature_of(name)

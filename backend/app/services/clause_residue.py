@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable
 
 from app.services import clause_roles as roles
+from app.services import relief_sentences
 from app.services.clause_text import sentences, squash
 from app.services.money_parse import find_money, fold_digits
 
@@ -50,7 +51,7 @@ stipulated defined refer reference indicating specifying mentioning demonstratin
 address behalf name names vide according accordance adjudged judged judge judging assessed assessing opinion word words thousand hundred supplementary illustrative undersigned forthwith
 obtained data applicable manner techno commercial annexed appended placed regards counted reckoned arrive arriving arrived against purpose purposes case cases accordingly
 निविदादाता निविदादाताओं निविदाकर्ता निविदादाताओ बोलीदाताओं आवेदक इच्छुक छायाप्रति छायाप्रतियां स्वप्रमाणित सत्यापित अपलोड प्रस्तुत संलग्न चार्टर्ड अकाउंटेंट अकाउण्टेंट एकाउंटेंट लेखाकार सीए प्रमाणित लेखा परीक्षित
-बैलेंस शीट सफलतापूर्वक संतोषजनक संतोषप्रद स्वयं अपने उसके उसकी उनके जाना जाएगा जायेगा जावेगा अपेक्षित पात्रता शर्त शर्तें शर्तों हेतु लिए साथ गये हों हुए हुये हुआ हुई किए गए चुका चुके करता करते करनी करने ने किया पूर्णता पूरा पूरी पूरे कर लिया कार्यादेश अपलोड करनी करना करने होगी होगा छायाप्रति नंबर नम्बर क्रमांक रखना रखती वाले वाली वाला आवेदन करें ऐसे ऐसी रखता रखते धारक दस्तावेज अभिलेख
+बैलेंस शीट सफलतापूर्वक संतोषजनक संतोषप्रद स्वयं अपने उसके उसकी उनके जाना जाएगा जायेगा जावेगा अपेक्षित पात्रता शर्त शर्तें शर्तों हेतु लिए साथ गये हों हुए हुये हुआ हुई किए गए चुका चुके करता करते करनी करने ने किया पूर्णता पूरा पूरी पूरे कर लिया कार्यादेश अपलोड करनी करना करने होगी होगा छायाप्रति टर्न ओवर ऋणशोधन क्षमता वित्तीय विधिवत लगातार दौरान न्यूनतम नंबर नम्बर क्रमांक रखना रखती वाले वाली वाला आवेदन करें ऐसे ऐसी रखता रखते धारक दस्तावेज अभिलेख
 mentioned respectively hereunder hereinafter called referred therefore thereof respective
 """)
 
@@ -70,6 +71,9 @@ _COMMON_PHRASES = tuple(re.compile(p, re.I) for p in (
     r"\bas\s+(?:indicated|mentioned|given|stated)\s+(?:above|below)(?:\s+in\s+the\s+(?:bid|tender)\s+documents?)?",
     r"\b(?:he|it|they|the\s+(?:bidder|tenderer|contractor))\s+(?:has|have)\s+definite\s+proof\s+from\s+the\s+appropriate\s+authority\b|\bto\s+the\s+satisfaction\s+of\s+the\s+competent\s+authority\b",
     r"^\s*eligibility\s+criteria\s+for\s+[a-z &/-]{2,40}?\s*(?:works?|system)?\s*:",
+    r"\bclearly\s+indicating\s+(?:the\s+)?date\s+of\s+start\s+and\s+(?:the\s+)?date\s+of\s+completion(?:\s+of\s+(?:the\s+)?works?(?:/s)?)?", r"\bto\s+this\s+effect\b|\bfrom\s+the\s+(?:appropriate|allotting|concerned|competent)\s+authorit(?:y|ies)\b|\ballotment\s+letters?\b|\b(?:e\s*-?\s*)?tenders?\s+(?:is|are)\s+(?:hereby\s+)?invited\s+from\s+(?:approved\s+and\s+eligible\s+|approved\s+|eligible\s+)?",
+    r"\bshould\s+(?=carried\s+out\b)|\bconsisting\b(?=\s*(?:\x01|not\s+less|of\s+not))|\bfrom\s+the\s+concerned\s+(?:departments?\s*/\s*)?(?:clients?|departments?)\b|\bparticipating\s+bidders?\b|\b(?:department|authority)\s*/\s*clients?\b",
+    r"(?:ऑडिट|लेखापरीक्षित)\s+(?:किए\s+गए\s+)?वित्तीय\s+विवरण(?:ों|ो)?\s+(?:द्वारा|से)\s+समर्थित|(?:इसे\s+)?(?:एक\s+)?(?:पंजीकृत\s+)?चार्टर्ड\s+ए?काउंटें?ट\s+द्वारा(?:\s+विधिवत)?\s+(?:ऑडिट\s+किया\s+जाना|प्रमाणित|सत्यापित)(?:\s+(?:होना|किया\s+जाना))?|(?:अनुरक्षण|निर्माण|सिविल)(?:\s*/\s*(?:अनुरक्षण|निर्माण|सिविल))*\s+कार्यों\s+(?:पर|से)(?=\s)|कम\s*-\s*से\s*-\s*कम|(?:के\s+)?बराबर\s+(?:की\s+)?राशि(?:\s+(?:का|की|के|से))?|इच्छुक\s+निविदाकर्ता(?:ओं)?(?:\s+ने)?|जिन(?:में|मे)\s*(?:से\s+)?प्रत्येक|निष्पादित\s+किए?\s+(?:होने|हों)|निम्नलिखित\s+मूल्य",
     r"\b(?:from|by)\s+(?:the\s+)?(?:respective|concerned)\s+(?:clients?|employers?|owners?|departments?)\b",
     r"\b(?:as\s+)?(?:at|on)\s+(?:the\s+)?(?:current|present|today's)\s+date\b",
     r"\(\s*(?:[a-z]+[\s-]*){1,3}?per\s*cent\s*\)", r"\(\s*or\s*\)",
@@ -88,8 +92,8 @@ _MONEY_TAIL_RE = re.compile(r"\s*(?:\(s\)\s*)?(?:/-|/=)?\s*(?:\)\s*)?(?:only\b)?
 _MONEY_HEAD_RE = re.compile(r"(?:\b(?:more|greater|higher)\s+than|\bexceed(?:s|ing)?|\bin\s+excess\s+of|>\s*=?|≥)\s*$", re.I)
 _PCT = r"\d{1,3}(?:\.\d+)?\s*(?:%|per\s*cent\b|percent\b|प्रतिशत)"
 _BASE = (r"(?:(?:amount|value|cost)\s+of\s+(?:the\s+)?)?\b(?:ecv|ecpt|pac)\b|(?:total\s+)?(?:estimated|advertised|tendered|approximate|probable|nit|bid|tender|contract|project)?\s*(?:cost|value|amount|price)\s*(?:of\s+(?:the\s+)?(?:work|works|"
-         r"tender|contract|project|bid|nit|package)s?|put\s+to\s+(?:tender|bid))*|अनुमानित\s+(?:लागत|राशि)")
-PCT_OF_BASE_RE = re.compile(rf"(?:अनुमानित|प्राक्कलित|निविदा)\s+(?:लागत|राशि|मूल्य)\s+(?:का|की|के)\s+{_PCT}|{_PCT}\s*(?:\([\w\s%-]{{0,30}}\)\s*)?(?:of\s+|का\s+|की\s+|के\s+)?(?:the\s+|a\s+)?(?:{_BASE})", re.I)
+         r"tender|contract|project|bid|nit|package)s?|put\s+to\s+(?:tender|bid))*|(?:अनुमानित|प्राक्कलित|निविदा)\s+(?:लागत|राशि|मूल्य)")
+PCT_OF_BASE_RE = re.compile(rf"(?:अनुमानित|प्राक्कलित|निविदा)\s+(?:लागत|राशि|मूल्य)\s+(?:का|की|के)\s+(?:न्यूनतम\s+|कम\s+से\s+कम\s+)?{_PCT}|{_PCT}\s*(?:\([\w\s%-]{{0,30}}\)\s*)?(?:of\s+|का\s+|की\s+|के\s+)?(?:the\s+|a\s+)?(?:{_BASE})", re.I)
 
 _CERTIFIED = _words("""audited balance sheet sheets profit loss account accounts statement statements chartered accountant accountants ca udin certified duly certificate
 certificates statutory auditor auditors signed issued seal books finance annual report""")
@@ -140,21 +144,23 @@ _PHRASES: dict[str, tuple[re.Pattern, ...]] = {k: tuple(re.compile(p, re.I) for 
                  r"\(\s*(?:rs\.?|₹|inr)?\s*in\s+(?:lakhs?|lacs?|crores?)\s*\)"),
     "net_worth": (_AUDIT_DAY, _LAST_AUDIT, _BID_DAY, PCT_OF_BASE_RE.pattern, r"\bas\s+on\s+(?:the\s+)?last\s+day\s+of\s+(?:the\s+)?(?:previous|preceding|last)\s+(?:financial\s+)?year",
                   r"\b(?:for|in|during|of)\s+(?:the\s+)?(?:immediate(?:ly)?\s+)?(?:last|latest|preceding|previous)\s+(?:audited\s+|completed\s+)?(?:financial|accounting)\s+year(?!s)", r"\bshall\s+be\s+calculated\b"),
-    "solvency": (r"\bfrom\s+any\b|\bany\s+(?=(?:nationali|schedul|commerc|bank))", r"\b(?:nationali[sz]ed|scheduled|commercial)\b(?=[\s/,]*(?:or\b|and\b|/|,|nationali|schedul|commerc|bank|\s)*)",
+    "solvency": (r"(?:अनुमानित|प्राक्कलित)\s+लागत(?=\s*(?:\x01|के\s+बराबर))", r"\bfrom\s+any\b|\bany\s+(?=(?:nationali|schedul|commerc|bank))", r"\b(?:nationali[sz]ed|scheduled|commercial)\b(?=[\s/,]*(?:or\b|and\b|/|,|nationali|schedul|commerc|bank|\s)*)",
                  PCT_OF_BASE_RE.pattern),
     "working_capital": (_AUDIT_DAY, _LAST_AUDIT, r"\b(?:nationali[sz]ed|scheduled|commercial)\s+banks?", PCT_OF_BASE_RE.pattern),
-    "profit": (r"\b(?:ending|ended)\s+(?:on\s+|with\s+)?(?:the\s+)?(?:financial\s+year|fy)\b(?!\s*\d)", _AUDIT_DAY, _LAST_AUDIT, r"\(?\s*\bprofit\s+after\s+tax\s+(?:should|shall|must)\s+be\s+positive\s*\)?", r"\bavailable\b", r"\(?\s*standalone\s+(?:financial\s+)?(?:statements?|accounts?|balance\s+sheets?)\s*\)?", r"\bnot\s+(?:have\s+)?(?:incurred|incur|suffered|suffer|sustained|reported)\s+(?:any\s+)?(?:loss\w*)?", r"\bconsecutive\b", r"\bin\s+(?:not\s+)?more\s+than\s+(?:one|two|three|\d)\s*(?:\(\s*\w+\s*\)\s*)?years?"),
+    "profit": (r"\b(?:ending|ended)\s+(?:on\s+|with\s+)?(?:the\s+)?(?:financial\s+year|fy)\b(?!\s*\d)", _AUDIT_DAY, _LAST_AUDIT, r"\(?\s*\bprofit\s+after\s+tax\s+(?:should|shall|must)\s+be\s+positive\s*\)?", r"\bavailable\b", r"\(?\s*standalone\s+(?:financial\s+)?(?:statements?|accounts?|balance\s+sheets?)\s*\)?", r"\bnot\s+(?:have\s+)?(?:incurred|incur|suffered|suffer|sustained|reported|made|make|had|have)\s+(?:an?\s+|any\s+)?(?:loss\w*)?", r"\bconsecutive\b", r"\bin\s+(?:not\s+)?more\s+than\s+(?:one|two|three|\d)\s*(?:\(\s*\w+\s*\)\s*)?years?"),
     "bid_capacity": (r"\bat\s+(?:the\s+)?current\s+price\s+level", r"\bmore\s+than\s+(?=(?:the\s+)?(?:total\s+)?(?:bid|estimated|tender|amount|value))", r"\bin\s+any\s+one\s+(?:of\s+(?=(?:the\s+)?(?:last|preceding|previous)\b|\x01)|(?=\x01)|(?:financial\s+)?year\b)",
                      r"\bduring\s+(?:the\s+)?(?:next\s+)?n\s+years?|\bduring\s+(?:the\s+)?(?:completion\s+)?period\s+of\s+completion\b|\bfor\s+(?:which\s+)?(?:the\s+)?(?:bids?|tenders?)\s+(?:is|are|has\s+been)?\s*invited",
                      r"\bas\s+well\s+as\b", r"\bonly\s+if\b", r"\bnext\b(?=[^.;]{0,20}\byears?)"),
-    "similar_work": (r"\bof\s+(?:the\s+)?(?:ecv|ecpt|pac)\b", r"\bsimilar\s+nature\s+(?:shall\s+|would\s+)?means?\b", r"\bof\s+aggregate\s+(?=value|cost|amount)", r"\bof\s+magnitude\b", r"\b(?:one|a)\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)", r"\bnon\s*-?\s*(?:cpwd\s+)?(?:registered|enlisted)\s+(?:contractors?|bidders?|firms?)\b", r"\b(?:any\s+(?:one\s+)?|either\s+(?:one\s+)?|one\s+)of\s+the\s+(?:following|above|below)(?:\s+(?:criteria|conditions|options))?|\beither\b", r"\bcompleted\s+or\s+substantially\s+completed\b",
+    "similar_work": (r"(?<![ऀ-ॿ])(?:अथवा|या)(?=\s*(?:\(\s*\w\s*\)\s*)?(?:कोई\s+)?(?:एक|दो|तीन|\d)\s+(?:[ऀ-ॿ]+\s+){0,2}कार्य)", r"\bcarried\s+out\b", r"\beach\s+work\s+executed\b", r"\btechnical\s+(?:capacity|capability)\b", r"\bof\s+(?:the\s+)?(?:ecv|ecpt|pac)\b", r"\bsimilar\s+nature\s+(?:shall\s+|would\s+)?means?\b", r"\bof\s+aggregate\s+(?=value|cost|amount)", r"\bof\s+magnitude\b", r"\b(?:one|a)\s+single(?=\s+(?:similar\s+|completed\s+){0,2}(?:work|contract|order|project)\b)", r"\bnon\s*-?\s*(?:cpwd\s+)?(?:registered|enlisted)\s+(?:contractors?|bidders?|firms?)\b", r"\b(?:any\s+(?:one\s+)?|either\s+(?:one\s+)?|one\s+)of\s+the\s+(?:following|above|below)(?:\s+(?:criteria|conditions|options))?|\beither\b", r"\bcompleted\s+or\s+substantially\s+completed\b",
                      r"\beach\b(?=\s*(?:\(|of\b|cost|valu|work|contract|i\.?\s*e|not\b|at\s*least|having|worth|with\b|amount|minimum|equal|\x01|≥|>|rs|₹|inr|,|;|\.|or\b|$|\d|in\s+(?:the\s+)?last|during|completed))",
                      r"\b(?:from|by)\s+(?:the\s+)?(?:client|employer|owner)s?\b", r"\b(?:ongoing|on\s*-?\s*going|incomplete|running)\s+works?\s+(?:shall|will|are|is)\s+not\s+(?:be\s+)?(?:considered|counted|accepted|eligible)", _PCT,
                      r"\b(?:in|under|through|by|against)\s+(?:a\s+|one\s+)?single\s+(?:contract|work\s*order|order|agreement)\b", r"\bas\s+(?:a\s+)?(?:prime|main|sole)\s+contractor\b",
                      r"\b(?:the\s+)?(?:(?:work|completion|experience|performance)\s+)*certificates?\s+(?:to\s+be\s+|shall\s+be\s+|should\s+be\s+|must\s+be\s+|duly\s+)*(?:signed|issued|certified|countersigned)\s+by\s+"
                      r"(?:an?\s+|the\s+)?(?:officer|authority)?\s*(?:not\s+below|of|in)?\s*(?:the\s+)?(?:rank\s+of\s+)?(?:an?\s+|the\s+)?(?:executive\s+engineer|competent\s+authority|engineer\s*-?\s*in\s*-?\s*charge|client|employer)"
                      r"(?:\s+or\s+(?:equivalent|above|its\s+equivalent))?", r"\b(?:signed|issued)\s+by\s+(?:an?\s+)?officer\s+not\s+below\s+(?:the\s+)?(?:rank\s+of\s+)?executive\s+engineer"),
-    "certificate": (r"\b(?:up|mp|ap|hp|wb|tn)\s+(?:state\s+)?(?:pwd|public\s+works(?:\s+department)?)\b", r"\b(?:and\s+)?(?:shall|should|must)\s+quote\s+(?:the\s+|its\s+|their\s+)?(?=gst|pan\b|\x01)", r"\bunder\s+the\s+private\s+security\s+agencies\s*(?:\(\s*regulations?\s*\)\s*)?act\s*,?\s*(?:2005)?", r"\bof\s+both\b|,?\s*\bif\s+(?:so\s+)?(?:registered|enrolled|available)(?:\s+(?:as|under|with)\s+(?:an?\s+)?(?:mses?|msmes?|start\s*-?\s*ups?|micro\s+(?:and|or|/)\s+small\s+enterprises?))?\b", r"\((?:quality|occupational|environmental?|information|food|energy)\s+(?:health\s+(?:and|&)\s+safety|management|security|safety)[^()]{0,40}\)", r"\balong\s*-?\s*with\s+(?:the\s+)?(?:technical\s+|online\s+)?(?:bid|tender|offer)s?\b", _BID_DAY, r"\bissued\s+by\s+(?:the\s+|any\s+)?(?:(?:central|state)\s*(?:government|govt)?\s*(?:/|or|and)\s*(?:the\s+)?){1,2}(?:(?:central|state|electricity|electrical|government|govt)\.?\s*)*(?:authority|authorities|government|govt|board|department)\b",
+    "certificate": (r"\bwith\s+the\s+income\s*-?\s*tax\s+department\b|\bprovident\s+fund\s*\(\s*epf\s*\)(?:\s+organi[sz]ation)?|\bstate\s+insurance\s*\(\s*esic?\s*\)(?:\s+corporation)?",
+                    r"\bor\s+['‘]?appropriate['’]?\s+class\s+in\s+any\s+(?:govt|government)\.?(?:\s*/\s*semi\s*-?\s*(?:govt|government)\.?)?\s+(?:dept|department)s?\.?",
+                    r"\bwith\s+j\s*&\s*k\s+govt\.?|\band\s+other\s+state\s*/\s*u\.?t\.?\s*/\s*central\s+governments?\b", r"\b(?:up|mp|ap|hp|wb|tn)\s+(?:state\s+)?(?:pwd|public\s+works(?:\s+department)?)\b", r"\b(?:and\s+)?(?:shall|should|must)\s+quote\s+(?:the\s+|its\s+|their\s+)?(?=gst|pan\b|\x01)", r"\bunder\s+the\s+private\s+security\s+agencies\s*(?:\(\s*regulations?\s*\)\s*)?act\s*,?\s*(?:2005)?", r"\bof\s+both\b|,?\s*\bif\s+(?:so\s+)?(?:registered|enrolled|available)(?:\s+(?:as|under|with)\s+(?:an?\s+)?(?:mses?|msmes?|start\s*-?\s*ups?|micro\s+(?:and|or|/)\s+small\s+enterprises?))?\b", r"\((?:quality|occupational|environmental?|information|food|energy)\s+(?:health\s+(?:and|&)\s+safety|management|security|safety)[^()]{0,40}\)", r"\balong\s*-?\s*with\s+(?:the\s+)?(?:technical\s+|online\s+)?(?:bid|tender|offer)s?\b", _BID_DAY, r"\bissued\s+by\s+(?:the\s+|any\s+)?(?:(?:central|state)\s*(?:government|govt)?\s*(?:/|or|and)\s*(?:the\s+)?){1,2}(?:(?:central|state|electricity|electrical|government|govt)\.?\s*)*(?:authority|authorities|government|govt|board|department)\b",
                     r"\bin\s+the\s+name\s+of\s+(?:the\s+)?(?:bidder|tenderer|contractor|firm|agency|company|applicant)\b", r"\bissued\s+by\s+(?:the\s+)?(?:income\s*-?\s*tax\s+(?:department|authorit\w+)|(?:competent|concerned|appropriate|respective)\s+(?:\w+\s+)?(?:authorit\w+|department)|(?:an?\s+)?(?:accredited|recogni[sz]ed)\s+(?:body|agency|certification\s+body))",
                     r"\bfrom\s+(?:an?\s+)?(?:accredited|recogni[sz]ed)\s+(?:body|agency|certification\s+body)", r"\bemployees?['’]?s?\s+provident\s+fund(?:\s+organi[sz]ation)?", r"\bemployees?['’]?s?\s+state\s+insurance(?:\s+corporation)?", r"\bto\s+participate\b", r"\(\s*regulation\s+(?:and|&)\s+abolition\s*\)", r"\bunder\s+(?:the\s+)?(?:centrali[sz]ed|single\s+window|unified|online|electronic|e)\s*-?\s*registration(?:\s+(?:system|scheme|process))?\b", r"\b(?:or|and)\s+(?:above|higher)(?:\s+(?:class|category|grade))?\b", r"\bif\s+(?:applicable|any)\b|\bwherever\s+applicable\b", r"\bact,?\s*(?:19|20)\d\d\b",
                     r"\bor\s+(?:its\s+)?equivalent\b", r"\b(?:any\s+)?(?:(?:central|state)\s*(?:/|or|and)?\s*){0,2}(?:government|govt)\s+(?:departments?|organi[sz]ations?|bod(?:y|ies))",
@@ -222,7 +228,37 @@ def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pat
     The pieces of `text` no rule understood, as they stand in the clause. `kinds` are the rules that read it, `read` the
     exact phrases those rules used, `words` further words that are answered (the name of the matching work).
     """
-    kinds = list(kinds)
+    t, now, known = _uncut(text, list(kinds), read, words)
+    return _pieces(t, now, known) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)]
+
+
+# Words that let a bidder in by another door, whatever stands around them. A failure is not final while one of them is unread.
+_LETS_IN_RE = re.compile(
+    r"\bneed(?:s|ed)?\s+not\b|\bnot\s+(?:be\s+)?(?:necessary|required|needed|essential|mandatory|compulsory|insisted|applicable|apply)\b|\bnot\s+(?:a\s+)?bar\b|"
+    r"\b(?:also|even|equally|still)\s+(?:be\s+)?(?:accept\w*|consider\w*|count\w*|eligible|qualif\w*|admissible|allowed|taken|treated|recogni[sz]\w*|reckon\w*|suffic\w*|do\b)|"
+    r"\b(?:may|can|could)\s+(?:also\s+|however\s+)?(?:be\s+)?(?:accept\w*|consider\w*|count\w*|taken|relax\w*|reckon\w*|club\w*|add\w*|met|satisf\w*|qualif\w*|rely|use)|"
+    r"\b(?:may|can|could|might|reserves?\s+the\s+right\s+to|at\s+(?:its|his|their)\s+discretion)\s+(?:also\s+|however\s+)?(?:be\s+)?(?:overlook\w*|ignor\w*|permit\w*|allow\w*|condon\w*|disregard\w*|admit\w*|agree\w*|treat\w*|recogni[sz]\w*|extend\w*)|\bshortfalls?\b|\btoleran\w*|\bmarginal\w*|\bdiscretion\w*|"
+    r"\b(?:shall|will)\s+(?:be\s+)?(?:suffic\w*|do\b|condon\w*|overlook\w*)|\b(?:is|are)\s+(?:also\s+)?(?:acceptable|sufficient|enough|permissible|admissible)\b|"
+    r"\brelax\w*|\bexempt\w*|\bwaive\w*|\bexcus\w*|\bconcession\w*|\bdispens\w*|\bcondon\w*|\bspared\b|\blenien\w*|\bunless\b|\bexcept\w*|\balternativ\w*|\bin\s+lieu\b|\binstead\b|\bin\s+place\s+of\b|\bfailing\s+which\b|"
+    r"\bdeemed\b|\bnotwithstanding\b|\brel(?:y|ies|ied|iance)\b|\bsuffic\w*|\b(?:best|top)\b|\bany\s+(?:two|three|four|2|3|4)\b|\bconsecutive\s+(?:two|three|2|3)\b|\bpooled\b|"
+    "छूट|शिथिल|रियायत|(?:आवश्यक|अनिवार्य|लागू|ज़रूरी|जरूरी)\\s+नहीं|भी\\s+(?:मान्य|स्वीकार|मान|विचार|पात्र|गणना)|के\\s+(?:स्थान\\s+पर|बदले)|अथवा|(?<![ऀ-ॿ])या(?![ऀ-ॿ])|सिवाय|छोड़कर|सर्वश्रेष्ठ|सर्वोत्तम|किन्ही", re.I)
+
+
+def lets_in(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pattern] = (), words: Iterable[str] = ()) -> list[str]:
+    """The sentences of `text` with loosening words that no rule used. Ordinary words around them do not hide them."""
+    t, now, _ = _uncut(text, list(kinds), read, words)
+    out: list[str] = []
+    for m in _LETS_IN_RE.finditer(now):
+        start = max(t.rfind(x, 0, m.start()) + len(x) for x in (". ", "; ", "। ")) if any(t.rfind(x, 0, m.start()) >= 0 for x in (". ", "; ", "। ")) else 0
+        ends = [i for x in (". ", ";", "।") if (i := t.find(x, m.end())) >= 0]
+        said = t[start:min(ends, default=len(t))].strip(" .;")
+        if not relief_sentences.refuses(said) and said not in out:
+            out.append(said)
+    return out
+
+
+def _uncut(text: str | None, kinds: list[str], read: Iterable[str | re.Pattern], words: Iterable[str]) -> tuple[str, str, frozenset[str] | set[str]]:
+    """(the clause, the clause with every understood phrase blanked, the words that need no check)."""
     t = fold_digits(squash(text))
     shown = list(t)
     known = _COMMON.union(*(_VOCAB.get(k, frozenset()) for k in kinds)) | {w.lower() for w in words}
@@ -260,8 +296,7 @@ def leftover(text: str | None, kinds: Iterable[str], read: Iterable[str | re.Pat
     for rx in (_MARKER_RE, _CLAUSE_NO_RE):
         for m in rx.finditer("".join(shown)):
             _cut(shown, m.start(), m.end())
-    now = "".join(shown)
-    return _pieces(t, now, known) + [t[m.start():m.end()] for m in _HIDDEN_RE.finditer(now)]
+    return t, "".join(shown), known
 
 
 def _pieces(original: str, shown: str, known: frozenset[str] | set[str]) -> list[str]:
