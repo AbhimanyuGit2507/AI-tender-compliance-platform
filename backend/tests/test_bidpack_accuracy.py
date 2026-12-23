@@ -446,3 +446,24 @@ def test_a_cut_payee_is_completed_or_left_to_the_user(text, name):
     said = run(i, s)[0]["emd_beneficiary"]
     assert (s["rules"]["emd"].get("beneficiary") or {}).get("name") == name
     assert (name in said.detail) if name else (said.title == "Check the payee of the EMD" and said.citation)
+
+
+# ── The tender's own lists of papers ─────────────────────────────────
+
+def listed(*pages: str) -> list:
+    return rules.Corpus([DocPages("d", "nit.pdf", list(pages))]).listed
+
+
+def test_a_list_goes_on_after_a_list_inside_it_and_over_a_page():
+    found = listed("The bidder shall upload the following documents:\n1) Solvency certificate\n2) Valid certificates of\na. PAN\nb. Labour licence\n", "3) Undertaking on stamp paper\n4. Site visit report\n")
+    assert [(x.text, x.detail) for x in found] == [("Solvency certificate", False), ("Valid certificates of", False), ("PAN", True), ("Labour licence", True),
+                                                   ("Undertaking on stamp paper", False), ("Site visit report", False)]
+
+
+def test_a_contents_page_opens_no_list():
+    assert listed("11. Check List 105\nPART II\n1. Notice Inviting Tender 9\n2. General Conditions 24\n") == []
+
+
+def test_a_table_read_cell_by_cell_is_a_list():
+    found = listed("CHECK LIST OF DOCUMENTS SUBMITTED:\nSr No.\nParticulars\nSubmitted\n1 \nCopy of PAN card\n2 \nDetailed tentative BAR Chart\n3\nCopies of work orders with\ncompletion certificate\n")
+    assert [x.text for x in found] == ["Copy of PAN card", "Detailed tentative BAR Chart", "Copies of work orders with completion certificate"]
