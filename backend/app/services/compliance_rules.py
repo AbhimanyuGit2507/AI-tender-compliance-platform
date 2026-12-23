@@ -113,7 +113,7 @@ _COUNT = r"(?<!\w)(?<!\d\.)0?(one|single|two|three|four|[1-4]|एक|दो|त�
 _COUNT_RE = re.compile(_COUNT + r"(?!\s+(?:[a-z]+\s+){0,2}years?\b)\s+(?:nos?\.?\s+)?(?:of\s+)?(?:[a-z&,/-]+\s+){0,5}?(?:works?|jobs?|contracts?|projects?|orders?|services?)\b"
                        r"|(?<!\w)(एक|दो|तीन)\s+(?:\S+\s+){0,3}?(?:कार्य|काम)", re.I)
 # "one work of 80% / two of 60% / three >= 40%": later options drop the word "work".
-_COUNT_ELIDED_RE = re.compile(_COUNT + r"\s*(?:nos?\.?\s*)?(?=>=|≥|>|\(|@|each\b|costing\b|valu|not\s+less|of\s+(?:rs|₹|inr|\d|at\s+least|"
+_COUNT_ELIDED_RE = re.compile(_COUNT + r"\s*(?:nos?\.?\s*)?(?=>=|≥|>|\(|@|each\b|costing\b|valu|not\s+less|of\s+(?:rs|₹|inr|\d|at\s*least|"
                               r"not\s+less|value|minimum|each)|(?:rs|₹)|\d{2}\s*%)", re.I)
 _RULE_RE = re.compile(r"(?<![\w.])([1-4])\s*[x×]\s*(\d{2,3})\b", re.I)   # "1x80", "2 x 50"
 _PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*(?:%|per\s*cent\b|percent\b|प्रतिशत)"
@@ -123,11 +123,33 @@ _ESC_RE = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*(?:%|per\s*cent|percent)\s*(?:\(?\s
 _NON_MONEY_UNITS = ("percent", "%", "count", "nos", "number", "year", "month", "day")
 
 
+# "Rs. 6 crore in a single order or Rs. 4.5 crore for two orders": the figure stands before the count.
+_VALUE_FIRST_RE = re.compile(r"\b(?:in|for|by|through|against)\s+(?:an?\s+|the\s+)?(single|one|two|three|four)\s+(?:\w+\s+)?(?:works?|jobs?|contracts?|orders?)\b", re.I)
+
+
+def _value_first(text: str) -> list[SimilarWorkOption]:
+    """The options of a clause that gives two or more of them figure first; empty when one of them is not plain."""
+    marks = list(_VALUE_FIRST_RE.finditer(text))
+    if len(marks) < 2 or find_amounts(text[marks[-1].end():]):
+        return []
+    out, start = [], 0
+    for m in marks:
+        amounts = [a for a in find_amounts(text[start:m.start()]) if a >= 1000]
+        if len(amounts) != 1 or start and not re.search(r"\bor\b", text[start:m.start()], re.I):
+            return []
+        word = m.group(1).lower()
+        out.append(SimilarWorkOption(count=1 if word == "single" else _COUNT_WORDS[word], pct=None, amount_inr=amounts[0], low_pct=None, low_inr=None))
+        start = m.end()
+    return out
+
+
 def _parse_options(text: str, estimated_inr: int = 0) -> list[SimilarWorkOption]:
     """
     One option per "N works of ..." phrase; its figures are the ones up to the next such phrase. An option that states
     two different figures keeps the higher as the bar and the lower in `low_inr` / `low_pct` (never the easy one).
     """
+    if value_first := _value_first(text):
+        return value_first
     main = [m for rx in (_RULE_RE, _COUNT_RE) for m in rx.finditer(text)]
     if not main:
         return []
@@ -159,6 +181,8 @@ def _parse_options(text: str, estimated_inr: int = 0) -> list[SimilarWorkOption]
 
 def count_phrases(text: str) -> tuple[list[str], list[str]]:
     """(counts that carry a figure, phrases with a count and no figure) in a similar-work clause."""
+    if _value_first(text):
+        return [m.group(1) for m in _VALUE_FIRST_RE.finditer(text)], []
     text = re.sub(r"\b(?:any\s+)?one\s+of\s+the\b|\b(?:in|under|through|against|by)\s+(?:a\s+|one\s+)?single\s+(?:contract|work\s*order|order|agreement)\b|(?<=\bone )single\b", lambda m: " " * len(m.group(0)), text, flags=re.I)
     main = [m for rx in (_RULE_RE, _COUNT_RE) for m in rx.finditer(text)]
     if not main:

@@ -72,7 +72,7 @@ def maker(text: str, company: Any) -> Answer | None:
 
 # ── Office ───────────────────────────────────────────────────────────
 
-_OFFICE_RE = re.compile(r"\b(?P<kind>(?:registered|head|corporate|principal|regional|branch|local|project|service)?)\s*(?:/\s*\w+\s+)?(?:offices?|service\s+cent(?:re|er)s?|establishments?)\s+(?:\w+\s+){0,2}?(?:in|at|within|located\s+(?:in|at)|situated\s+(?:in|at))\s+"
+_OFFICE_RE = re.compile(r"\b(?P<kind>(?:(?:registered|head|corporate|principal|regional|zonal|branch|local|project|service|head\s*quarters?)(?:\s*(?:/|,|\bor\b)\s*)?)*)\s*(?:offices?|service\s+cent(?:re|er)s?|establishments?)\s+(?:\w+\s+){0,2}?(?:in|at|within|located\s+(?:in|at)|situated\s+(?:in|at))\s+"
                         r"(?P<where>(?:the\s+)?(?:state\s+of\s+|city\s+of\s+|district\s+of\s+)?(?-i:[A-Z])[\w/]*(?:(?:\s*(?:/|,|\bor\b|&)\s*|\s+)(?-i:[A-Z])[\w/]*)*)", re.I)
 _LIMITS_RE = re.compile(r"\boffices?\b[^.;]{0,120}?\b(?:in|within)\s+(?:the\s+)?(?:geographical\s+|municipal\s+|territorial\s+)?(?:limits?|boundar(?:y|ies)|jurisdiction|area)\s+of\s+(?P<where>(?:the\s+)?(?:state\s+of\s+|city\s+of\s+)?(?-i:[A-Z])\w*(?:\s+(?-i:[A-Z])\w*)*)", re.I)
 _NCR = ("delhi", "new delhi", "ncr", "noida", "greater noida", "gurgaon", "gurugram", "ghaziabad", "faridabad")
@@ -103,7 +103,7 @@ def office(text: str, company: Any) -> Answer | None:
     if not m:
         return None
     asked, kind = re.sub(r"\s+state$", "", m.group("where").strip(" ,/"), flags=re.I), (m.groupdict().get("kind") or "").lower()
-    if re.search(r"\bbranch\b|\bor\b[^.;]{0,30}\boffice", text, re.I):
+    if re.search(r"\bbranch\b|\bor\b[^.;]{0,30}\boffice", text, re.I) or re.search(r"/|,|\bor\b", kind):
         kind = ""           # another office will do as well, and only the bidder knows of those
     need = f"{(kind + ' office').strip().capitalize()} in {asked}"
     if not company.location:
@@ -163,6 +163,14 @@ _ONLY_AGE_RE = re.compile(rf"\b(?:in\s+existence|in\s+operation|incorporated|est
 
 # The age of a person, a product or another firm is not the age of the bidder.
 _NOT_THE_BIDDER_RE = re.compile(r"\b(?:offered|models?|products?|equipments?|machine\w*|brands?|makes?|oem|engineers?|managers?|personnel|staff|employees?|supervisors?|experts?|consultants?|team|operators?|technicians?|key|warrant\w*|guarantee\w*|liability|maintenance\s+period|promoters?|directors?)\b", re.I)
+
+
+MAKER_WORDS_RE = re.compile(r"\b(?:shall|should|must|to)\s+be\s+(?:either\s+)?(?:an?\s+|the\s+)?(?:oem|original\s+equipment\s+manufacturer|manufacturer)\b[^.;]*?(?=\band\b|\bhaving\b)", re.I)
+
+
+def without_maker_words(text: str) -> str:
+    """"The firm should be an OEM / authorised distributor of an OEM and in business for 10 years": the years are the firm's."""
+    return MAKER_WORDS_RE.sub(" ", text)
 
 
 def years_asked(text: str) -> int | None:

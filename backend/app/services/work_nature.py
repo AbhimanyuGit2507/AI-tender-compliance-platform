@@ -57,8 +57,8 @@ _REPAIR_RE = re.compile(r"\brepairs?\b|\brenovation\b|\bmaintenance\b|\brehabili
 # "Construction of school building at Ring Road, Pune": what follows the place word names the place, not the work.
 _PLACE_RE = re.compile(r"\s(?:at|near|opposite|opp\.?|behind|adjacent\s+to|adjoining|along|situated|located|"
                        r"within|under)\s", re.I)
-_DEF_RE = re.compile(r"similar\s*\*?\s+(?:nature\s+(?:of\s+)?)?(?:completed\s+)?works?\b[^.;]{0,40}?\b(?:means?|(?<=similar\sworks\s)are\s+(?=construction|supply|providing|laying|execution|erection|repair|maintenance|design|installation)|shall\s+mean|"
-                     r"(?:shall|will)\s+be\s+(?:considered|treated|taken|deemed)\s+as|is\s+defined\s+as|are\s+defined\s+as|refers?\s+to|includes?|:)\s*(?P<d>.{5,400})", re.I | re.S)
+_DEF_RE = re.compile(r"similar\s*\*?\s+(?:nature\s+(?:of\s+)?)?(?:completed\s+)?(?:works?|orders?|contracts?|services?|jobs?)\b[^.;]{0,40}?\b(?:means?|(?<=similar\sworks\s)are\s+(?=construction|supply|providing|laying|execution|erection|repair|maintenance|design|installation)|shall\s+mean|"
+                     r"(?:shall|will)\s+be\s+(?:considered|treated|taken|deemed)\s+as|is\s+defined\s+as|are\s+defined\s+as|refers?\s+to|includes?|:(?!\s*(?:the\s+|a\s+)?(?:bidders?|tenderers?|contractors?|agency|firm|applicants?)\b))\s*(?P<d>.{5,400})", re.I | re.S)
 _PREP_RE = re.compile(r"\s(?:of|in|for|to|on)\s", re.I)
 _EXTRA_RE = re.compile(r"\b(?:including|along\s+with|together\s+with|with)\b", re.I)
 
@@ -196,7 +196,7 @@ def same_thing(name: str, wanted: str | None, tender_title: str | None = None) -
     needed. "Erection of steel structure for farm house" is "fabrication and erection of steel structure".
     """
     text = re.sub(r"[“”\"‘’'*]", " ", re.split(r"(?<=[a-z)])[.;](?:\s|$)", wanted or "", maxsplit=1)[0])
-    text = re.split(r"\b(?:including|along\s+with|together\s+with|with|having|mentioned|as\s+per|carried\s+out|executed|done)\b", text, maxsplit=1, flags=re.I)[0]
+    text = re.split(r"\b(?:including|along\s+with|together\s+with|with|having|mentioned|as\s+per|carried\s+out|executed|done|(?:of|having)\s+(?:a\s+)?(?:value|cost)|costing|valu(?:ed|ing))\b", text, maxsplit=1, flags=re.I)[0]
     if not text.strip():
         return False
     # "HT/LT overhead lines" is "HT overhead lines / LT overhead lines".
@@ -207,10 +207,12 @@ def same_thing(name: str, wanted: str | None, tender_title: str | None = None) -
         return False
     if "mend" in acts and "build" not in acts and "mend" not in asked | _acts(tender_title or ""):
         return False
+    # In a supply the goods are the last word: "supply of hostel furniture" is a supply of furniture.
+    goods = _things(name)[-1:] if "supply" in acts & asked and not re.search(r"\b(?:for|to|with|of)\b", re.split(r"\bof\b", name, maxsplit=1, flags=re.I)[-1], re.I) else None
     for item in re.split(r",|/|;|\bor\b", text, flags=re.I):
         words = _things(item)
         # One word alone is enough only when it is what the work's own name starts from.
-        if words and all(w in have for w in words) and (len(words) > 1 or _things(name)[:1] == words) and seen:
+        if words and all(w in have for w in words) and (len(words) > 1 or _things(name)[:1] == words or goods == words) and seen:
             return True
     return False
 

@@ -28,7 +28,7 @@ def _words(text: str) -> frozenset[str]:
 
 # Words that carry no condition of their own in any clause.
 _COMMON = _words("""
-a an the of in on at to for by with from as is are be been being was were has have having had shall should must will would can could may
+atleast a an the of in on at to for by with from as is are be been being was were has have having had shall should must will would can could may
 that which who whose whom it its their his her this these those such and or also then there here so s es i e etc namely
 bidder bidders tenderer tenderers contractor contractors applicant applicants firm firms company companies agency agencies participant
 participants party intending prospective interested offeror
@@ -59,6 +59,11 @@ mentioned respectively hereunder hereinafter called referred therefore thereof r
 
 # Condition words are understood only inside these phrases.
 _COMMON_PHRASES = tuple(re.compile(p, re.I) for p in (
+    # what the tender calls its bidder: "The Security Agency should possess"
+    r"(?:^|(?<=[.;:]\s))(?:the\s+|any\s+)?(?:security|housekeeping|cleaning|service|manpower|placement|catering|outsourcing|facility)(?:\s+(?:service|management))?\s+(?:agency|agencies|providers?|contractors?)(?=\s+(?:shall|should|must|has|have|is)\b)",
+    # what may serve as proof, by example
+    r"\b(?:evidences?|proofs?|documents?)\s*,?\s+(?:like|such\s+as|namely|viz\.?)(?:\s*,?\s*(?:an?|the|and|or|copy|copies|of|audited|balance\s+sheets?|profit\s*(?:&|and)\s*loss\s+(?:statements?|accounts?)|income\s+tax\s+returns?|\(?\s*itrs?\s*\)?|statements?\s+of\s+accounts?|(?:ca|chartered\s+accountant['’]?s?)\s+certificates?)(?![a-z]))+",
+    r"\bwith\s+(?:full\s+)?contact\s+(?:details|numbers?)\b", r"\bpreferably\s+(?:in|at)\s+(?-i:[A-Z])\w+",
     r"\b(?:shall|should|must|will)?\s*not\s+(?:be\s+)?(?:less(?:er)?|lower|below)\b(?:\s+than)?|\bno(?:t)?\s+less\s+than\b|(?:से\s+)?कम\s+(?:न|नहीं)\s+(?:हो[ऀ-ॿ]*)|कम\s+से\s+कम",
     r"\bequal\s+to\s+or\s+(?:more|greater|higher)\s+than\b|\b(?:more|greater|higher)\s+than\s+or\s+equal\s+to\b|\bequal\s+to\b",
     r"\b(?:clause|section|para(?:graph)?|annexure|annex|appendix|form|schedule|item|table|chapter|volume|page|sl|sr|s)\b\s*[-–:.]*\s*(?:no\.?\s*)?"
@@ -90,7 +95,7 @@ _MARKER_RE = re.compile(rf"\((?:[ivx]{{1,4}}|[a-hA-H]|\d{{1,2}})\)|(?:(?<=^)|(?<
 _OPTION_MARK_RE = re.compile(r"(?<![\w.])\(?(?:[ivx]{1,4}|[a-h]|\d)\s*[.)]\s*(?=(?:at\s*least\s+)?(?:0?[1-4]\b(?!\s*(?:%|years?|months?))|one|two|three|four|single|any|similar|completed|work)\b)", re.I)
 _CLAUSE_NO_RE = re.compile(r"(?:(?<=^)|(?<=;\s)|(?<=\.\s))\d{1,2}(?:\.\d{1,2}){1,4}\.?(?=\s+(?!(?:Crores?|Cr|Lakhs?|Lacs?|MW|MLD|KLD|KM|Km|MT|Mtrs?|M|KV|kV|KVA|MVA|Nos?|Ha|Sqm|Cum)\b)[A-Z])")
 _WORD_FIGURE_RE = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s*\(\s*\d{1,2}\s*\)|\b\d{1,2}\s*\(\s*(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s*\)", re.I)
-_MONEY_TAIL_RE = re.compile(r"\s*(?:\(s\)\s*)?(?:/-|/=)?\s*(?:\)\s*)?(?:only\b)?\s*(?:\(\s*(?:rupees|rs)?[^()0-9]{0,90}\bonly\s*\)?)?\s*(?:(?:or|and)\s+(?:more|above|higher)\b)?|\s*मात्र", re.I)
+_MONEY_TAIL_RE = re.compile(r"\s*(?:\(s\)\s*)?(?:/-|/=)?\s*(?:\)\s*)?(?:only\b)?\s*(?:\(\s*(?:rupees|rs)?[^()0-9]{0,90}\bonly\s*\)?|\(\s*rupees(?:[\s-]+(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakhs?|lacs?|crores?|and|only))+\s*\))?\s*(?:(?:each\s+)?(?:or|and)\s+(?:more|above|higher)\b)?|\s*मात्र", re.I)
 _MONEY_HEAD_RE = re.compile(r"(?:\b(?:more|greater|higher)\s+than|\bexceed(?:s|ing)?|\bin\s+excess\s+of|>\s*=?|≥)\s*$", re.I)
 _PCT = r"\d{1,3}(?:\.\d+)?\s*(?:%|per\s*cent\b|percent\b|प्रतिशत)"
 _BASE = (r"(?:(?:amount|value|cost)\s+of\s+(?:the\s+)?)?\b(?:ecv|ecpt|pac)\b|(?:total\s+)?(?:estimated|advertised|tendered|approximate|probable|nit|bid|tender|contract|project)?\s*(?:cost|value|amount|price)\s*(?:of\s+(?:the\s+)?(?:work|works|"
@@ -118,7 +123,7 @@ _VOCAB: dict[str, frozenset[str]] = {
     "similar_work": _words("""similar nature type category class kind work works job jobs contract contracts project projects order orders experience experienced executed executing execution
         completed complete completes completing completion period successful successfully satisfactory satisfactorily past performance certificate certificates cost costing costs valued valuing worth
         amounting equal estimated advertised put issued engineering estimate definition respective successfully
-        commissioned commissioning physically substantially done performed carried handled delivered finished awarded sector services service undertaking handling
+        individually tendered commissioned commissioning physically substantially done performed carried handled delivered finished awarded sector services service undertaking handling
         विगत पिछले समान कार्य कार्यों अनुभव लागत पूर्ण किया किये अनुमानित मूल्य प्रकृति प्रकार निविदित एक दो तीन कार्यानुभव संपादित सम्पादित निष्पादित"""),
     "certificate": _words("""valid validity certificate certificates certification certified registration registrations registered register licence licences license licenses licensed number no code issued
         issuing issue authority concerned competent department departments government enlisted enlistment empanelled empanelment enrolled enrolment class category grade act mp miscellaneous
@@ -188,7 +193,7 @@ _VOCAB["emd_relief"] = _VOCAB["mse_relief"] | _VOCAB["emd"] - _words("plus non i
 
 _JV = r"(?:joint\s*[-–]?\s*ventures?|consorti(?:ums?|a)|jvs?)"
 _JV_RE = re.compile(rf"\b{_JV}\b|\b(?:lead|each|other)\s+(?:partner|member)", re.I)
-_JV_RULE_RE = re.compile(rf"(?:\b(?:the\s+)?(?:formation\s+of\s+|participation\s+(?:by|of|through|in)\s+|bids?\s+(?:by|from)\s+)?\(?{_JV}\)?(?:\s*(?:/|and\s*/?\s*or|or|and|,)\s*\(?{_JV}\)?)*\s*(?:/\s*\w+\s+)?(?:bids?\s+)?"
+_JV_RULE_RE = re.compile(rf"(?:\b(?:the\s+)?(?:formation\s+of\s+|participation\s+(?:by|of|through|in)\s+|bids?\s+(?:by|from)\s+)?\(?{_JV}\)?(?:\s*(?:/|and\s*/?\s*or|or|and|,|(?=\())\s*\(?{_JV}\)?)*\s*(?:/\s*\w+\s+)?(?:bids?\s+)?"
                          r"(?::|-|–|(?:is|are|shall|will|may|can)\s+)?\s*(?:not\s+|also\s+|be\s+)*(?:allowed|permitted|accepted|acceptable|considered|entertained|eligible|applicable|permissible)"
                          rf"|\bno\s+{_JV}\b(?:\s*(?:/|or)\s*{_JV})*(?:\s+(?:is|are|shall\s+be|will\s+be)\s+(?:allowed|permitted|accepted|considered|entertained))?)", re.I)
 # From here on the sentence speaks to a joint venture only.

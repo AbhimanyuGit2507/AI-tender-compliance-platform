@@ -1,0 +1,67 @@
+"""Round 7: 40 clauses quoted from 12 notices not used before, lightly trimmed, labelled before the first run, which gave 26 right, 13 cautious and 1 wrong."""
+from __future__ import annotations
+
+from tests.golden_verdict.cases import CR, GST, PAN, L, cert, fact  # noqa: F401
+from tests.golden_verdict.lakh_kit import TD, A, B, LakhBook, T, W, loc, nw, pl, reg, solv, startup, udy  # noqa: F401
+
+FRESH_7 = LakhBook()
+O, X = FRESH_7.o, FRESH_7.x
+NISM=TD("Annual Maintenance Contract for civil related works in NISM premises at Patalganga","works",46.35,"2026-01-05","2025-12-15")
+HKD=TD("Housekeeping services at IIT Delhi","services",1269,"2024-02-01","2024-01-02",2)
+RKL=TD("Housekeeping and sanitation services at NIT Rourkela","services",162,"2025-12-20","2025-11-26")
+CHE=TD("Providing security services at NITTTR Chennai","services",120,"2024-06-28","2024-06-05")
+CIM=TD("Security services at CIMP campus, Patna","services",40,"2026-01-12","2025-12-19")
+TIR=TD("Supply and installation of furniture at IISER Tirupati","goods",750,"2022-08-30","2022-07-28")
+TVR=TD("Supply of office furniture to Central University of Tamil Nadu","goods",90,"2020-09-04","2020-08-05")
+OUT=TD("Supply of furniture for boys hostel, OUTR Bhubaneswar","goods",100,"2025-10-20","2025-09-25")
+ISR=TD("Electrical works at ISRO Propulsion Complex","works",20.54,"2026-02-10","2026-01-19")
+CRP=TD("Re-carpeting of internal bitumen roads of all campus at GC New Delhi","works",200.04,"2025-04-15","2025-03-29")
+KUR=TD("Repair of false ceiling in E-222 of Electrical Engineering Department, NIT Kurukshetra","works",4.476,"2025-02-10","2025-01-20")
+NTP=TD("Civil maintenance works at NTPC station","works",62,"2025-08-20","2025-07-25")
+simN="The contractor should have satisfactorily completed at least any of the following work (s) during the last 7 years as on November 30, 2025: One similar work* costing not less than Rs. 37,08,271/- OR Two similar works* each costing not less than Rs.23,17,670/- OR Three similar works* each costing not less than Rs. 18,54,136/- The period of 7 years for the purpose of having completed similar work(s) shall be from 01.12.2018 to 30.11.2025. * Similar work(s) shall mean completed work consisting of \"Execution /maintenance of civil works.\""
+O("nism","E","Similar work experience","experience",simN,[W(41,"2023-08-31","Civil maintenance of staff quarters at Panvel","CPWD")],NISM)
+O("nism","N","Similar work experience","experience",simN,[W(30,"2023-08-31","Civil maintenance of staff quarters at Panvel","CPWD")],NISM)
+O("nism","E","Annual turnover","financial","The annual average turnover of the contractor should not be less than Rs. 41,71,806/- during the last 3 years ending March 31, 2025.",[T(2025,48,43,40)],NISM,41.71806*L)
+O("iitd","E","Solvency","financial","The firm should produce a solvency certificate from any Nationalized / Scheduled Bank for an amount of Rupees 5.08 Crores (Rupees Five Crore Eight Lakhs only).",[solv(600,"2023-12-18")],HKD,508*L)
+hk="Bidder should have completed / executed: (i) At least One single similar work order of more than Rs.10.15 Crore or (ii) At least Two similar work orders of more than Rs.7.61 Crore each or (iii) At least Three similar work orders of more than Rs.5.08 Crore."
+O("iitd","E","Experience","experience",hk,[W(560,"2022-03-31","Housekeeping services at Safdarjung campus","AIIMS New Delhi"),W(620,"2021-03-31","Housekeeping services","Delhi University"),W(540,"2023-03-31","Mechanised housekeeping services","IIT Roorkee")],HKD)
+O("iitd","N","Experience","experience",hk,[W(560,"2022-03-31","Housekeeping services at Safdarjung campus","AIIMS New Delhi"),W(620,"2021-03-31","Housekeeping services","Delhi University")],HKD)
+O("nitrkl","E","Financial Capacity","financial","The Bidders should have a minimum average annual turnover of Rs. 2,50,00,000/- (Rupees Two Crore Fifty Lakh) in the last three financial years i.e. FY 2022- 2023, 2023-2024, 2024-25. Bidders are required to submit documentary evidence like an Audited Balance Sheet, Profit & Loss Statement, and Income Tax Return (ITR) duly certified by a Chartered Accountant.",[T(2025,270,240,265)],RKL,250*L)
+of="Joint Venture (JV) / Consortium is not permitted to participate. The agency / firm must have a Regional / Registered Office within the state of Odisha."
+O("nitrkl","E","Regional office","legal",of,[loc("Bhubaneswar, Odisha")],RKL)
+X("nitrkl","O","Regional office","legal",of,[loc("Ranchi, Jharkhand")],RKL)
+X("nitrkl","O","Experience & Past Performance","experience","One similar completed works during last five years costing not less than amount equal to Rs. 1.30 Crores, wherein the minimum service area should be 1,80,000 sq. mtr. in a single contract order.",[W(150,"2024-03-31","Housekeeping and sanitation services","IIT Bhubaneswar")],RKL)
+sv="The bidders must have to produce a Bank Solvency Certificate for a minimum of Rs. 50,00,000/- (Rupees Fifty Lakh only). The certificate should not be older than three (03) months from the date of bid publication."
+O("nitrkl","E","Bank solvency","financial",sv,[solv(65,"2025-10-20")],RKL,50*L)
+O("nitrkl","N","Bank solvency","financial",sv,[solv(30,"2025-10-20")],RKL,50*L)
+O("nitttr","N","Turnover","financial","The Security Agency must have exclusively a total turnover of Rs. 3.0 Cr (Rupees Three Crores) cumulatively during the last preceding three years i.e 2021-22,and 2022-23, 2023- 24.",[T(2024,60,70,80)],CHE,300*L)
+O("nitttr","E","Office in Tamil Nadu","legal","The Security Agency must have Head Quarters or Zonal or Regional offices in Tamil Nadu preferably at Chennai.",[loc("Coimbatore, Tamil Nadu")],CHE)
+O("nitttr","E","PSARA licence","legal","The Security Agency should possess a valid license from the appropriate authority under the Private Security Agencies (Regulation) Act 2005.",[cert("PSARA licence Tamil Nadu")],CHE)
+O("nitttr","E","Solvency Certificate","financial","Solvency Certificate for an amount not less than Rs.48 lakhs (Rupees Forty Eight Lakhs only) issued by a Scheduled Bank/ Nationalised Banks must be obtained on or after 01.04.2024 (Annexure - V)",[solv(60,"2024-04-22")],CHE,48*L)
+X("nitttr","O","Experience","experience","The Security Agency must have experience in performance of similar nature of contracts continuously for last preceding five years ending 31.03.2024 in Central/State Govt. Depts./Organization/PSUs / Central Autonomous organisation or in reputed establishments/ Educational Institutions.",[W(40,"2020-03-31","Security services","Anna University"),W(45,"2024-03-31","Security services","IIT Madras")],CHE)
+tc="The Tenderer must have achieved minimum average annual turnover of Rs. 50 Lakh during the last three completed financial years and should be profit making."
+O("cimp","E","Turnover and profit","financial",tc,[T(2025,60,55,70),*pl(y2025="P",y2024="P",y2023="P")],CIM,50*L)
+X("cimp","O","Turnover and profit","financial",tc,[T(2025,60,55,70)],CIM,50*L)
+O("cimp","E","ISO certification","certificate","The tenderer must possess a valid ISO 9001:2015 Certification as on the date of submission of the tender document.",[cert("ISO 9001:2015")],CIM)
+X("cimp","O","Office in Bihar","legal","The Registered Office or one of the Regional/Branch Offices of the tenderer must be located in Bihar/Patna for the last three years.",[loc("Patna, Bihar")],CIM)
+sc="Should have successfully completed ONE similar work of value equal to Rs. 25 Lakh or more in reputed national educational/research institutions like IIM, IIT, IIIT, IISER, AIIMS, NIFT, Govt. organization/leading PSUs etc. in last three years."
+O("cimp","E","Similar work","experience",sc,[W(32,"2024-12-31","Security services at campus","IIT Patna")],CIM)
+O("cimp","N","Similar work","experience",sc,[W(32,"2021-06-30","Security services at campus","IIT Patna")],CIM)
+O("iisert","N","Annual turnover","financial","The Bidder should have an annual turnover of minimum 20 crores in each of the last five consecutive financial years and Audited Balance sheet must be submitted along with a statement of account certified by a C.A (Charted Accountant).",[T(2022,2500,2400,1800,2200,2100)],TIR,2000*L)
+X("iisert","O","Certifications","certificate","Manufacturing bidders should be a certified ISO-9001 organization and also possess ISO- 14001 & OHSAS 45001 valid certification. The bidder should also submit a valid BIFMA membership and Green guard certification.",[cert("ISO 9001:2015"),cert("ISO 14001:2015"),cert("ISO 45001:2018")],TIR)
+O("iisert","N","Business experience","legal","The firm should be OEM (Original Equipment Manufacturer)/ Authorized distributor of OEM and must be in this business for last 10 years or more.",[reg(2016)],TIR)
+O("iisert","E","Similar order","experience","Copies of previous completion certificate of similar order* which is not older than 5 years (last 5 financial years) along with details like place of installation, contact person, phone no. and email id's. Note: similar order* means \"Supply & installation of furniture\" of value not less than Rs. 6 crores in a single order (or) of value not less than Rs. 4.5 crore for two orders to any central/state government institutions/organization/ PSU's/ Institutes of national importance/Autonomous bodies",[W(650,"2021-02-28","Supply and installation of hostel furniture","IIT Hyderabad")],TIR)
+tv="The tenderer should have an annual turnover of at least Rs. 70 Lakhs per year during the last THREE financial years viz. 2016-17, 2017-18 and 2018-19."
+O("cutn","E","Annual turnover","financial",tv,[T(2019,80,75,72)],TVR,70*L)
+O("cutn","N","Annual turnover","financial",tv,[T(2019,80,75,60)],TVR,70*L)
+X("cutn","O","Service centres","legal","The tenderer should have authorized service centers in Chennai/Trichy/Tanjore/Kumbakonam or any other nearby city/town for the past five years with required manpower for effecting after sales and services.",[loc("Chennai, Tamil Nadu")],TVR)
+O("outr","E","Experience","experience","Experience of having successfully executed the similar type of order in IIT/ NIT/ IIIT/ CFTI/ Central University/State University/Govt. Institutions during the last three financial years as on 31st March 2025 with at least Two (02) similar category completed work of order value Rs. 0.7 crore each and above.",[W(80,"2023-12-20","Supply of hostel furniture","NIT Rourkela"),W(75,"2024-11-15","Supply of classroom furniture","Utkal University")],OUT)
+O("outr","E","Average turnover","financial","Minimum Average Annual Turn Over of the bidder of last 3 financial years should amount to Rs. 2 crores. (The bidder should submit Audited Financial Statement for last 3 years to this effect, 2021-22, 2022-23 and 2023-24).",[T(2025,90,240,210,180)],OUT,200*L)
+X("outr","O","GST","legal","Bidder should have valid GST registration certificate with up-to-date return.",[],OUT)
+O("isro","E","Similar works","experience","Three similar works each costing not less than 8.22 Lakh (या/or) Two similar works each costing not less than 12.32 Lakh (या/or) One similar work costing not less than 16.43 Lakh during the last seven years. Similar work shall mean \"General electrical works\"",[W(13,"2023-05-31","Electrical wiring and lighting works in office building","CPWD"),W(12.5,"2024-02-29","Internal electrical installation works","BSNL")],ISR)
+O("isro","E","Electrical licence","legal","The bidder shall possess valid electrical contractor's licence of appropriate class and category issued by Central or state Electricity Authority.",[cert("Electrical contractor licence Class A")],ISR)
+O("isro","N","Annual turnover","financial","Should have had average annual financial turnover not less than 6.16 Lakh of the work during the last three years ending 31st March of preceding year (i.e. 31/03/2025).",[T(2025,5,4,6)],ISR,6.16*L)
+O("crpf","N","Similar work","experience","Satisfactorily completed as a prime contractor at least one similar work of 80% value or two works of atleast 60% value or 3 works of atleast 40% value during last seven years. Similar works means works that pertain to Construction/Repair/Re-carpeting of Roads",[W(130,"2023-10-31","Repair and re-carpeting of colony roads","Delhi PWD")],CRP)
+O("crpf","E","Banker's certificate or net worth","financial","Non-enlisted bidders are required to submit either Banker's Certificate of Rs. 128 Lakh (Proforma as Appendix-E) OR Net worth Certificate of Rs. 40 Lakh (proforma as Appendix-D)",[nw(55)],CRP)
+O("nitkkr","E","Similar work","experience","The Contractor/Agency should have executed in last three years ending last date of tender, at least one work of similar type of 80% or more magnitude or two works of similar type of minimum 60% magnitude or three works of similar type of minimum 40% magnitude individually for executing the tendered work in IITs / IISc / NITs / Research Organizations like DRDO / Government Departments/ Undertakings/ public sectors with contact details.",[W(4.2,"2024-03-31","Repair of false ceiling in seminar hall","NIT Hamirpur")],KUR)
+X("ntpc","O","Annual turnover","financial","The average annual turnover of the Bidder, should not be less than Rs. 55.72 Lakh (Rupees Fifty-Five Lakh and Seventy-Two Thousand only) during the preceding three (3) completed financial years as on the date of Techno-commercial bid opening. In case the bidder does not satisfy the financial criteria on its own, its holding company would be required to meet the stipulated turnover requirements.",[T(2025,40,35,42)],NTP,55.72*L)
