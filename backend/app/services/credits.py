@@ -16,6 +16,14 @@ Ledger idempotency keys (unique column):
   docs:{tenant}:{irn}               one-time unlock of a live tender's documents (10 credits)
   itr-trial:{tenant}:{n}            one of the lifetime free ITR imports of a tenant that never bought credits
   itr-trial-returned:{ledger_id}    a free import given back after a failed read (limited, frees slot n)
+  rzp-{payment}                     the credits of one captured payment
+  reversal:{gateway_ref}            credits taken back for a refund or dispute (gateway refund / dispute id)
+  reversal-returned:{gateway_ref}   those credits given back (dispute won, refund failed)
+  expiry:{lot}                      what was unused of a top-up when it expired
+  transfer-out:{transfer}:{lot}     credits moved to another company of the same owner; transfer-in: the other side
+
+In daily-free and itr-trial keys, {tenant} is the company whose free allowances apply (allowance_scope): companies
+added by one person share them.
 """
 from __future__ import annotations
 
@@ -26,10 +34,20 @@ from datetime import datetime, timedelta, timezone
 import structlog
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select, text, tuple_, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import CreditLedgerEntry, Tenant
+from app.models import (
+    CreditLedgerEntry,
+    Notification,
+    PaymentOrder,
+    PaymentReversal,
+    Tenant,
+    TenantEntitlement,
+)
+from app.services.credit_lots import Lot, replay
+from app.services.memberships import role_in, works_in
 
 logger = structlog.get_logger(__name__)
 
@@ -81,8 +99,19 @@ def _debit_key(tenant_id, tender_id, stage: str) -> str:
     return f"debit:{tenant_id}:{tender_id}:{stage}"
 
 
-def _daily_key(tenant_id) -> str:
-    return f"daily-free:{tenant_id}:{datetime.now(IST).strftime('%Y-%m-%d')}"
+def _daily_key(scope_id) -> str:
+    return f"daily-free:{scope_id}:{datetime.now(IST).strftime('%Y-%m-%d')}"
+
+
+async def allowance_scope(db: AsyncSession, tenant_id) -> uuid.UUID:
+    """The company whose free allowances (daily read, trial imports) this company uses: usually itself."""
+    return (await db.execute(select(func.coalesce(Tenant.allowance_tenant_id, Tenant.id))
+                             .where(Tenant.id == tenant_id))).scalar_one_or_none() or tenant_id
+
+
+def _allowance_family(scope_id):
+    """Every company that shares one set of free allowances."""
+    return select(Tenant.id).where(func.coalesce(Tenant.allowance_tenant_id, Tenant.id) == scope_id)
 
 
 async def _balance(db: AsyncSession, tenant_id) -> int:
@@ -124,7 +153,7 @@ async def lock_tenant(db: AsyncSession, tenant_id) -> None:
 
 
 async def daily_free_available(db: AsyncSession, tenant_id) -> bool:
-    return await _ledger_by_key(db, _daily_key(tenant_id)) is None
+    return await _ledger_by_key(db, _daily_key(await allowance_scope(db, tenant_id))) is None
 
 
 def insufficient(stage: str, required: int, available: int) -> HTTPException:
@@ -139,6 +168,13 @@ def insufficient(stage: str, required: int, available: int) -> HTTPException:
             "stage": stage,
         },
     )
+
+
+async def require_spender(db: AsyncSession, tenant_id, user_id) -> None:
+    """403 for someone who may only view this company."""
+    if user_id is not None and await role_in(db, user_id, tenant_id) == "viewer":
+        raise HTTPException(status_code=403, detail={
+            "code": "role_forbidden", "message": "You can view this company but not spend its credits."})
 
 
 async def charge(
@@ -161,11 +197,12 @@ async def charge(
     if one_time and await _already_paid(db, tenant_id, tender_id, stage):
         return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
 
+    await require_spender(db, tenant_id, user_id)
     daily_key, discounted_irn = None, None
     if stage == "stage1_screening" and tender_id is not None:
         await lock_tenant(db, tenant_id)
     if stage == "stage1_screening" and use_daily_pass and await daily_free_available(db, tenant_id):
-        daily_key = _daily_key(tenant_id)
+        daily_key = _daily_key(await allowance_scope(db, tenant_id))
         cost = 0
     elif stage == "stage1_screening" and tender_id is not None:
         irn = await _tender_irn(db, tenant_id, tender_id)
@@ -254,7 +291,7 @@ async def _send_low_credit_warning_safe(tenant_id, balance: int, threshold: int)
             users = (
                 await db.execute(
                     select(User).where(
-                        User.tenant_id == tenant_id,
+                        works_in(tenant_id),
                         User.email.is_not(None),
                         User.is_anonymous.is_(False),
                     )
@@ -507,6 +544,229 @@ async def grant_signup_bonus(db: AsyncSession, tenant_id) -> bool:
     return True
 
 
+# ── Purchases: the only place a payment becomes credits ──
+
+UNLIMITED_ALERTS = "unlimited_alerts"
+PASS_ENTITLEMENTS = {"annual_alerts": UNLIMITED_ALERTS}  # plan id -> what it gives beyond its credits
+
+
+@dataclass
+class Settlement:
+    balance: int
+    expires_at: datetime
+    ledger_id: uuid.UUID
+
+
+async def settle_purchase(db: AsyncSession, order: PaymentOrder, payment_id: str, method: str | None,
+                          operation_type: str) -> Settlement | None:
+    """
+    Give a captured payment's credits, its pass, and mark the order paid. The caller has locked `order`, confirmed
+    that the money was captured, and commits. None when this payment was already credited.
+    """
+    key = f"rzp-{payment_id}"
+    await lock_tenant(db, order.tenant_id)
+    if order.status == "paid" or await _ledger_by_key(db, key) is not None:
+        return None
+    now = datetime.utcnow()
+    expires_at = now + timedelta(days=int(order.validity_days))
+    credits = int(order.credits_to_grant)
+    order.status, order.payment_id, order.payment_method, order.paid_at = "paid", payment_id, method, now
+    order.invoice_no = order.invoice_no or f"INV-{now.strftime('%Y%m')}-{uuid.uuid4().hex[:6].upper()}"
+    entry = CreditLedgerEntry(id=uuid.uuid4(), tenant_id=order.tenant_id, operation_type=operation_type,
+                              credits_delta=credits, cost_inr=float(order.amount_inr), expires_at=expires_at,
+                              idempotency_key=key)
+    db.add(entry)
+    await db.execute(update(Tenant).where(Tenant.id == order.tenant_id)
+                     .values(credit_balance=Tenant.credit_balance + credits, plan_tier=order.plan_id))
+    kind = PASS_ENTITLEMENTS.get(order.plan_id)
+    if kind:
+        start = await entitled_until(db, order.tenant_id, kind) or now  # an early renewal adds to the end
+        db.add(TenantEntitlement(tenant_id=order.tenant_id, kind=kind, order_id=order.order_id, starts_at=start,
+                                 expires_at=start + timedelta(days=int(order.validity_days))))
+    await db.flush()
+    early = (await db.execute(select(PaymentReversal).where(
+        PaymentReversal.payment_id == payment_id, PaymentReversal.status == "pending").with_for_update())).scalars().all()
+    for reversal in early:
+        await _take_back(db, reversal, order)
+    return Settlement(await _balance(db, order.tenant_id), expires_at, entry.id)
+
+
+async def entitled_until(db: AsyncSession, tenant_id, kind: str) -> datetime | None:
+    """End of the last pass that is not over or revoked; None when there is none."""
+    return (await db.execute(select(func.max(TenantEntitlement.expires_at)).where(
+        TenantEntitlement.tenant_id == tenant_id, TenantEntitlement.kind == kind,
+        TenantEntitlement.revoked_at.is_(None), TenantEntitlement.expires_at > datetime.utcnow()))).scalar_one()
+
+
+# ── Refunds and disputes of a payment ──
+
+async def reverse_payment(db: AsyncSession, ref: str, kind: str, payment_id: str, amount_paise: int) -> PaymentReversal:
+    """
+    Take back the credits of refunded or disputed money, in proportion, once per gateway id (`ref`). The balance
+    stops at zero; the rest is recorded as owed. Does NOT commit.
+    """
+    await db.execute(pg_insert(PaymentReversal).values(
+        id=uuid.uuid4(), provider_ref=ref, kind=kind, payment_id=payment_id, amount_paise=int(amount_paise),
+        status="pending").on_conflict_do_nothing(index_elements=["provider_ref"]))
+    reversal = await _locked_reversal(db, ref)
+    if reversal.status == "pending":
+        order = (await db.execute(select(PaymentOrder).where(
+            PaymentOrder.payment_id == payment_id, PaymentOrder.status == "paid").with_for_update())).scalar_one_or_none()
+        if order is not None:  # otherwise settle_purchase applies it
+            await _take_back(db, reversal, order)
+    return reversal
+
+
+async def _locked_reversal(db: AsyncSession, ref: str) -> PaymentReversal:
+    return (await db.execute(select(PaymentReversal).where(PaymentReversal.provider_ref == ref).with_for_update()
+                             .execution_options(populate_existing=True))).scalar_one()
+
+
+async def _take_back(db: AsyncSession, reversal: PaymentReversal, order: PaymentOrder) -> None:
+    await lock_tenant(db, order.tenant_id)
+    earlier = (await db.execute(select(PaymentReversal).where(
+        PaymentReversal.payment_id == reversal.payment_id, PaymentReversal.status == "applied"))).scalars().all()
+    paise = min(order.amount_paise, sum(r.amount_paise for r in earlier) + reversal.amount_paise)
+    due = round(int(order.credits_to_grant) * paise / order.amount_paise)
+    due = max(0, due - sum(r.credits_taken + r.credits_owed for r in earlier))
+    taken = min(due, await _balance(db, order.tenant_id))
+    reversal.status, reversal.tenant_id = "applied", order.tenant_id
+    reversal.credits_taken, reversal.credits_owed = taken, due - taken
+    why = "Payment refunded" if reversal.kind == "refund" else "Payment disputed"
+    if taken:
+        db.add(CreditLedgerEntry(tenant_id=order.tenant_id, operation_type="payment_reversal", credits_delta=-taken,
+                                 idempotency_key=f"reversal:{reversal.provider_ref}", reason=why,
+                                 model_id=reversal.payment_id))
+        await db.execute(update(Tenant).where(Tenant.id == order.tenant_id)
+                         .values(credit_balance=Tenant.credit_balance - taken))
+    if reversal.kind == "dispute" or paise >= order.amount_paise:
+        await db.execute(update(TenantEntitlement).where(TenantEntitlement.order_id == order.order_id,
+                                                         TenantEntitlement.revoked_at.is_(None))
+                         .values(revoked_at=datetime.utcnow()))
+    await notify(db, order.tenant_id, "credits", f"{why}: {taken} credits removed",
+                 f"{order.plan_name}, invoice {order.invoice_no}.", "/billing", f"reversal:{reversal.provider_ref}")
+    await db.flush()
+    logger.warning("payment_reversed", tenant_id=str(order.tenant_id), ref=reversal.provider_ref, kind=reversal.kind,
+                   taken=taken, owed=due - taken)
+
+
+async def return_reversal(db: AsyncSession, ref: str, kind: str, payment_id: str, amount_paise: int) -> PaymentReversal:
+    """The dispute was won (or the refund failed): give the credits back once. Does NOT commit."""
+    await db.execute(pg_insert(PaymentReversal).values(
+        id=uuid.uuid4(), provider_ref=ref, kind=kind, payment_id=payment_id, amount_paise=int(amount_paise),
+        status="restored").on_conflict_do_nothing(index_elements=["provider_ref"]))
+    reversal = await _locked_reversal(db, ref)
+    if reversal.status == "applied":
+        await lock_tenant(db, reversal.tenant_id)
+        if reversal.credits_taken:
+            db.add(CreditLedgerEntry(
+                tenant_id=reversal.tenant_id, operation_type="payment_reversal_returned",
+                credits_delta=reversal.credits_taken, idempotency_key=f"reversal-returned:{ref}",
+                reason="Dispute closed in your favour" if kind == "dispute" else "Refund did not go through",
+                model_id=payment_id))
+            await db.execute(update(Tenant).where(Tenant.id == reversal.tenant_id)
+                             .values(credit_balance=Tenant.credit_balance + reversal.credits_taken))
+        still_reversed = (await db.execute(select(PaymentReversal.id).where(
+            PaymentReversal.payment_id == payment_id, PaymentReversal.status == "applied",
+            PaymentReversal.id != reversal.id).limit(1))).first()
+        if still_reversed is None:
+            order_id = select(PaymentOrder.order_id).where(PaymentOrder.payment_id == payment_id).scalar_subquery()
+            await db.execute(update(TenantEntitlement).where(TenantEntitlement.order_id == order_id)
+                             .values(revoked_at=None).execution_options(synchronize_session=False))
+    reversal.status, reversal.credits_owed = "restored", 0
+    await db.flush()
+    return reversal
+
+
+async def credits_owed(db: AsyncSession, tenant_id) -> int:
+    """Credits of reversed payments that were already spent."""
+    return int((await db.execute(select(func.coalesce(func.sum(PaymentReversal.credits_owed), 0)).where(
+        PaymentReversal.tenant_id == tenant_id, PaymentReversal.status == "applied"))).scalar_one())
+
+
+async def notify(db: AsyncSession, tenant_id, kind: str, title: str, body: str, link: str, dedupe_key: str) -> bool:
+    """One in-app notification for the whole company; the daily reminder email includes it. True when new."""
+    res = await db.execute(pg_insert(Notification).values(
+        id=uuid.uuid4(), tenant_id=tenant_id, user_id=None, kind=kind, title=title[:255], body=body, link=link,
+        dedupe_key=dedupe_key).on_conflict_do_nothing(constraint="uq_notifications_tenant_dedupe").returning(Notification.id))
+    return res.first() is not None
+
+
+# ── Expiry: credits are valid for the period shown at purchase; the first to expire are used first ──
+
+async def open_lots(db: AsyncSession, tenant_id) -> list[Lot]:
+    """What is left of each top-up, the first to expire first."""
+    rows = (await db.execute(select(CreditLedgerEntry).where(
+        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.credits_delta != 0))).scalars().all()
+    return replay(rows)
+
+
+async def expire_lot(db: AsyncSession, tenant_id, lot_id: uuid.UUID) -> int:
+    """Remove what is unused of one top-up. Returns credits removed (0 when already done). Does NOT commit."""
+    await lock_tenant(db, tenant_id)
+    lot = next((x for x in await open_lots(db, tenant_id) if x.id == lot_id), None)
+    unused = min(lot.remaining, await _balance(db, tenant_id)) if lot else 0
+    if not unused or await _ledger_by_key(db, f"expiry:{lot_id}") is not None:
+        return 0
+    db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type="credit_expiry", credits_delta=-unused,
+                             idempotency_key=f"expiry:{lot_id}",
+                             reason=f"Unused credits, valid until {lot.expires_at:%d %b %Y}"))
+    await db.execute(update(Tenant).where(Tenant.id == tenant_id)
+                     .values(credit_balance=Tenant.credit_balance - unused))
+    await db.flush()
+    logger.info("credits_expired", tenant_id=str(tenant_id), credits=unused, lot=str(lot_id))
+    return unused
+
+
+# ── Transfer between two companies of one owner ──
+
+async def transfer(db: AsyncSession, user_id, from_id: uuid.UUID, to_id: uuid.UUID, amount: int, client_key: str) -> dict:
+    """
+    Move bought credits between two companies `user_id` owns. They keep their expiry; welcome credits stay where
+    they are. A replay of client_key returns the current balances and moves nothing. Does NOT commit.
+    """
+    if from_id == to_id or amount <= 0:
+        raise HTTPException(status_code=422, detail={"code": "invalid_transfer", "message": "Choose two different companies."})
+    if [await role_in(db, user_id, t) for t in (from_id, to_id)] != ["owner", "owner"]:
+        raise HTTPException(status_code=403, detail={
+            "code": "role_forbidden", "message": "You can move credits only between companies you own."})
+    for tenant_id in sorted((from_id, to_id), key=str):  # one order, so two opposite transfers cannot deadlock
+        await lock_tenant(db, tenant_id)
+    mark = f"{from_id}:{client_key}"
+    done = (await db.execute(select(CreditLedgerEntry.tenant_id, func.sum(CreditLedgerEntry.credits_delta)).where(
+        CreditLedgerEntry.idempotency_key.like(f"transfer-in:{mark}:%")).group_by(CreditLedgerEntry.tenant_id))).first()
+    if done is not None:
+        if done[0] != to_id or int(done[1]) != amount:
+            raise HTTPException(status_code=409, detail={"code": "idempotency_key_reused",
+                                                         "message": "This transfer was already made with other values."})
+    else:
+        lots = [x for x in await open_lots(db, from_id) if x.operation_type != "signup_bonus"]
+        available = min(sum(x.remaining for x in lots), await _balance(db, from_id))
+        if available < amount:
+            raise HTTPException(status_code=409, detail={
+                "code": "insufficient_balance", "available": available, "requested": amount,
+                "message": f"Only {available} credits can be moved. Welcome credits stay with the company that got them."})
+        names = dict((await db.execute(select(Tenant.id, Tenant.name).where(Tenant.id.in_((from_id, to_id))))).all())
+        left = amount
+        for lot in lots:
+            part = min(left, lot.remaining)
+            db.add(CreditLedgerEntry(tenant_id=from_id, operation_type="credit_transfer_out", credits_delta=-part,
+                                     idempotency_key=f"transfer-out:{mark}:{lot.id}", actor_user_id=user_id,
+                                     reason=f"Moved to {names[to_id]}"[:250]))
+            db.add(CreditLedgerEntry(tenant_id=to_id, operation_type="credit_transfer_in", credits_delta=part,
+                                     idempotency_key=f"transfer-in:{mark}:{lot.id}", actor_user_id=user_id,
+                                     expires_at=lot.expires_at, reason=f"Moved from {names[from_id]}"[:250]))
+            left -= part
+            if not left:
+                break
+        for tenant_id, delta in ((from_id, -amount), (to_id, amount)):
+            await db.execute(update(Tenant).where(Tenant.id == tenant_id)
+                             .values(credit_balance=Tenant.credit_balance + delta))
+        await db.flush()
+        logger.info("credits_transferred", from_tenant=str(from_id), to_tenant=str(to_id), credits=amount, user_id=str(user_id))
+    return {"from_balance": await _balance(db, from_id), "to_balance": await _balance(db, to_id), "credits": amount}
+
+
 # ── Paid tenants, and the free ITR imports of everyone else ──
 # An ITR import costs us real money (about Rs 6); a self-uploaded PDF does not.
 
@@ -520,8 +780,16 @@ def paid_tenant_ids():
         CreditLedgerEntry.operation_type.in_(TOPUP_OPS), CreditLedgerEntry.credits_delta > 0)
 
 
+def customer_tenant_ids():
+    """Paid tenants and the other companies of their owners (they are run on the same purchases)."""
+    scope = func.coalesce(Tenant.allowance_tenant_id, Tenant.id)
+    return select(Tenant.id).where(scope.in_(select(scope).where(Tenant.id.in_(paid_tenant_ids()))))
+
+
 async def has_purchased(db: AsyncSession, tenant_id) -> bool:
-    res = await db.execute(paid_tenant_ids().where(CreditLedgerEntry.tenant_id == tenant_id).limit(1))
+    """This company, or one sharing its owner's free allowances, has bought credits."""
+    family = _allowance_family(await allowance_scope(db, tenant_id))
+    res = await db.execute(paid_tenant_ids().where(CreditLedgerEntry.tenant_id.in_(family)).limit(1))
     return res.first() is not None
 
 
@@ -537,16 +805,17 @@ def import_trial_used() -> HTTPException:
     )
 
 
-async def _trial_slots_taken(db: AsyncSession, tenant_id) -> set[str]:
+async def _trial_slots_taken(db: AsyncSession, scope_id) -> set[str]:
     res = await db.execute(select(CreditLedgerEntry.idempotency_key).where(
-        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.idempotency_key.like(f"itr-trial:{tenant_id}:%")))
+        CreditLedgerEntry.idempotency_key.like(f"itr-trial:{scope_id}:%")))
     return set(res.scalars().all())
 
 
 async def _return_trial_import(db: AsyncSession, tenant_id, tender_id) -> None:
     """A failed import gives its free slot back, at most ITR_TRIAL_IMPORTS times ever: ITR billed it anyway."""
+    family = _allowance_family(await allowance_scope(db, tenant_id))
     rows = (await db.execute(select(CreditLedgerEntry).where(
-        CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.operation_type == ITR_TRIAL_OP
+        CreditLedgerEntry.tenant_id.in_(family), CreditLedgerEntry.operation_type == ITR_TRIAL_OP
     ).with_for_update())).scalars().all()
     if sum(r.idempotency_key.startswith("itr-trial-returned:") for r in rows) >= ITR_TRIAL_IMPORTS:
         return
@@ -560,7 +829,7 @@ async def _return_trial_import(db: AsyncSession, tenant_id, tender_id) -> None:
 async def _trial_slots_for(db: AsyncSession, tenant_id, irn: str) -> list[CreditLedgerEntry]:
     return (await db.execute(select(CreditLedgerEntry).where(
         CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.model_id == irn,
-        CreditLedgerEntry.idempotency_key.like(f"itr-trial:{tenant_id}:%")))).scalars().all()
+        CreditLedgerEntry.idempotency_key.like("itr-trial:%")))).scalars().all()
 
 
 async def require_import_allowance(db: AsyncSession, tenant_id, irn: str | None = None) -> None:
@@ -569,7 +838,7 @@ async def require_import_allowance(db: AsyncSession, tenant_id, irn: str | None 
         return
     if irn and (await documents_paid(db, tenant_id, irn) or await _trial_slots_for(db, tenant_id, irn)):
         return
-    if len(await _trial_slots_taken(db, tenant_id)) >= ITR_TRIAL_IMPORTS:
+    if len(await _trial_slots_taken(db, await allowance_scope(db, tenant_id))) >= ITR_TRIAL_IMPORTS:
         raise import_trial_used()
 
 
@@ -580,7 +849,8 @@ async def reserve_trial_import(db: AsyncSession, tenant_id, tender_id, irn: str 
     """
     if await has_purchased(db, tenant_id):
         return
-    await lock_tenant(db, tenant_id)
+    scope_id = await allowance_scope(db, tenant_id)
+    await lock_tenant(db, scope_id)
     for _ in range(ITR_TRIAL_IMPORTS + 1):
         for slot in (await _trial_slots_for(db, tenant_id, irn)) if irn else []:  # again after a lost race
             if tender_id is None:
@@ -588,9 +858,9 @@ async def reserve_trial_import(db: AsyncSession, tenant_id, tender_id, irn: str 
             if slot.tender_id is None:
                 slot.tender_id = tender_id
                 return
-        taken = await _trial_slots_taken(db, tenant_id)
+        taken = await _trial_slots_taken(db, scope_id)
         key = next((k for n in range(1, ITR_TRIAL_IMPORTS + 1)
-                    if (k := f"itr-trial:{tenant_id}:{n}") not in taken), None)
+                    if (k := f"itr-trial:{scope_id}:{n}") not in taken), None)
         if key is None:
             break
         try:
@@ -659,6 +929,7 @@ async def unlock_documents(db: AsyncSession, tenant_id, user_id, irn: str, title
     cost = STAGE_CREDIT_COSTS[stage]
     if await documents_paid(db, tenant_id, irn):
         return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
+    await require_spender(db, tenant_id, user_id)
     await reserve_trial_import(db, tenant_id, None, irn)
     try:
         async with db.begin_nested():
@@ -699,7 +970,15 @@ TOPUP_OPS = {"plan_purchase", "razorpay_purchase", "razorpay_webhook"}
 ADJUSTMENT_OPS = {"admin_topup", "admin_grant", "admin_deduct"}
 
 
+OTHER_KINDS = {
+    "payment_reversal": "reversal", "payment_reversal_returned": "reversal", "credit_expiry": "expiry",
+    "credit_transfer_out": "transfer", "credit_transfer_in": "transfer",
+}
+
+
 def _ledger_kind(op: str, delta: int) -> str:
+    if op in OTHER_KINDS:
+        return OTHER_KINDS[op]
     if op.startswith("refund"):
         return "refund"
     if op == "signup_bonus":

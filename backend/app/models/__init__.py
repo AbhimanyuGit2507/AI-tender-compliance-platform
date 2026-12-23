@@ -34,6 +34,13 @@ from app.models.models import (
     EmailCampaign,
     MarketIntelCache,
     TenderComment,
+    TenantMembership,
+    TenantInvite,
+    TenantEntitlement,
+    PaymentReversal,
+    WebhookReceipt,
+    InstrumentEvent,
+    VerdictFeedback,
 )
 
 __all__ = [
@@ -71,5 +78,12 @@ __all__ = [
     "EmailCampaign",
     "MarketIntelCache",
     "TenderComment",
+    "TenantMembership",
+    "TenantInvite",
+    "TenantEntitlement",
+    "PaymentReversal",
+    "WebhookReceipt",
+    "InstrumentEvent",
+    "VerdictFeedback",
 ]
 

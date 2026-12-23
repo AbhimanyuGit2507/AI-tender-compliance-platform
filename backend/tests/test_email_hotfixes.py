@@ -167,7 +167,7 @@ async def test_welcome_escapes_company_name(captured_brevo, svc):
 async def test_links_use_public_app_url(captured_brevo, svc):
     await svc.send_tender_ready_alert(to_email="a@b.in", company_name="S", tender_title="T", readiness_score=50,
                                       tender_id=TID)
-    assert f"{get_settings().public_app_url}/workspace/{TID}" in captured_brevo.last_json["htmlContent"]
+    assert f"{get_settings().public_app_url}/tenders/{TID}/overview" in captured_brevo.last_json["htmlContent"]
 
 
 @pytest.mark.asyncio

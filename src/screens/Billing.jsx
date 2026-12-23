@@ -11,6 +11,8 @@ import { formatCredits, formatDate, formatDateTime, formatINR } from '../lib/for
 import { useTitle } from '../lib/useTitle';
 import { SITE } from '../lib/site';
 import { ACTION_LABELS, parseResume } from '../lib/resume';
+import { canManage } from '../data/platform';
+import { MoveCredits } from './billing/MoveCredits';
 import './billing/billing.css';
 
 const SUPPORT = SITE.supportEmail;
@@ -43,6 +45,12 @@ const OPERATION_LABEL = {
   admin_topup: 'Credits added by BidBharo',
   admin_grant: 'Credits added by BidBharo',
   admin_deduct: 'Credits removed by BidBharo',
+  credit_expiry: 'Credits expired',
+  ledger_repair: 'Balance corrected by BidBharo',
+  payment_reversal: 'Payment refunded or disputed: credits taken back',
+  payment_reversal_returned: 'Dispute settled: credits returned',
+  credit_transfer_out: 'Moved to another of your companies',
+  credit_transfer_in: 'Moved from another of your companies',
 };
 
 function operationLabel(op) {
@@ -58,7 +66,7 @@ const per = (credits, cost) => (cost > 0 ? Math.floor(credits / cost) : 0);
 function Balance({ credits }) {
   if (credits.isLoading) return <SkeletonList rows={1} h={120} />;
   if (credits.isError) return <ErrorState title="Your balance didn’t load." error={credits.error} onRetry={credits.refetch} />;
-  const { balance, costs, dailyFreeAvailable, expiresAt } = credits.data;
+  const { balance, costs, dailyFreeAvailable, expiresAt, expiringCredits, annualPassUntil, creditsOwed } = credits.data;
   return (
     <div className="panel panel-pad bl-balance">
       <div className="stack-sm">
@@ -67,8 +75,10 @@ function Balance({ credits }) {
         <span className="small muted">≈ {per(balance, costs.read)} {per(balance, costs.read) === 1 ? 'tender' : 'tenders'} read at {costs.read} credits each</span>
       </div>
       <div className="stack-sm bl-balance-side">
+        {annualPassUntil && <Badge tone="navy">Annual pass until {formatDate(annualPassUntil)}</Badge>}
+        {creditsOwed > 0 && <span className="small text-warn">{formatCredits(creditsOwed)} owed: a payment was returned after they were used</span>}
         {dailyFreeAvailable && <Badge tone="pass">Today’s free read is available</Badge>}
-        {expiresAt && <span className="small muted">Oldest credits expire on {formatDate(expiresAt)}</span>}
+        {expiresAt && <span className="small muted">{expiringCredits ? formatCredits(expiringCredits) : 'Oldest credits'} expire on {formatDate(expiresAt)}</span>}
       </div>
     </div>
   );
@@ -107,7 +117,7 @@ function CreditUses({ costs }) {
 }
 
 /* ── Packs ───────────────────────────────────────────── */
-function Packs({ plans, costs, payingId, onPay }) {
+function Packs({ plans, costs, payingId, onPay, canBuy }) {
   if (plans.isLoading) return <SkeletonList rows={1} h={200} />;
   if (plans.isError) return <ErrorState title="Credit packs didn’t load." error={plans.error} onRetry={plans.refetch} />;
   const list = Array.isArray(plans.data) ? plans.data : [];
@@ -145,7 +155,7 @@ function Packs({ plans, costs, payingId, onPay }) {
               {fullRun > 0 && <li>or ≈ {per(credits, fullRun)} from read to bid file</li>}
               {p.validity_days ? <li>Valid for {p.validity_days} days</li> : null}
             </ul>
-            <Button
+            {canBuy && <Button
               variant={p.is_popular ? 'primary' : 'secondary'}
               block
               loading={payingId === id}
@@ -153,7 +163,7 @@ function Packs({ plans, costs, payingId, onPay }) {
               onClick={() => onPay(p, id, credits, price)}
             >
               Pay {formatINR(price)}
-            </Button>
+            </Button>}
           </article>
         );
       })}
@@ -170,6 +180,9 @@ const KIND = {
   topup: { label: 'Top-up', tone: 'pass' },
   bonus: { label: 'Bonus', tone: 'pass' },
   adjustment: { label: 'Adjustment', tone: 'warn' },
+  reversal: { label: 'Reversal', tone: 'warn' },
+  expiry: { label: 'Expired', tone: 'warn' },
+  transfer: { label: 'Transfer', tone: 'navy' },
 };
 const REFUND_REASON = {
   invalid_document: 'The file wasn’t a readable tender',
@@ -423,6 +436,7 @@ export default function Billing() {
 
       <div className="stack">
         <Balance credits={credits} />
+        {user?.workspace_role === 'owner' && <div className="row"><MoveCredits /></div>}
 
         {resume && result?.tone !== 'pass' && (
           <Notice>
@@ -460,7 +474,8 @@ export default function Billing() {
 
         <section className="stack" aria-labelledby="bl-buy">
           <div className="section-title"><h2 id="bl-buy">Buy credits</h2></div>
-          <Packs plans={plans} costs={costs} payingId={payingId} onPay={onPay} />
+          <Packs plans={plans} costs={costs} payingId={payingId} onPay={onPay} canBuy={canManage(user)} />
+          {!canManage(user) && <Notice>Only an owner or admin of your company can buy credits. Ask them to add some.</Notice>}
           <p className="xsmall faint">Pay with UPI, card or net banking through Razorpay. An invoice is made for every payment.</p>
         </section>
 

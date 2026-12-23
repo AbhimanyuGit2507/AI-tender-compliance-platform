@@ -4,13 +4,13 @@ Provides 360-degree observability and operational governance:
 - Real-time financial, pipeline, and AI unit economics metrics
 - Multi-tenant customer directory & CRM with instant credit grants / suspension
 - Dynamic database-backed plans & pricing editor
-- Live credit economics & progressive stage delta costs tuning
-- System governance, feature flags, and AI provider routing
+- How often our eligibility verdicts were right, by clause type
 - Global multi-tenant audit logs & Brevo transactional delivery logs
 Protected by: require_admin_user dependency (admin / superadmin RBAC).
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -20,6 +20,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import desc, func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -33,7 +34,6 @@ from app.models import (
     LedgerReconciliationRun,
     NewsletterSubscriber,
     SubscriptionPlan,
-    SystemSetting,
     Tenant,
     Tender,
     User,
@@ -88,11 +88,6 @@ class PlanUpsertRequest(BaseModel):
     sort_order: int = 0
 
 
-class SettingUpdateRequest(BaseModel):
-    value: dict[str, Any]
-    description: str | None = None
-
-
 # ── 1. Real-Time Executive Metrics & Unit Economics ──────────────────
 
 _REAL_TENANT = """NOT (EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.is_anonymous)
@@ -130,9 +125,11 @@ async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None 
         " AND tender_id IS NOT NULL" + scope("tenant_id") + ") x GROUP BY stage")).all()
     by_stage = {credits_svc.STAGE_TO_PRODUCT.get(stage): int(n) for stage, n in stage_rows}
     minted, refunds, debits = (await q(
-        "SELECT COALESCE(SUM(credits_delta) FILTER (WHERE credits_delta > 0 AND operation_type NOT LIKE 'refund%'), 0),"
+        "SELECT COALESCE(SUM(credits_delta) FILTER (WHERE credits_delta > 0 AND operation_type NOT LIKE 'refund%'"
+        "  AND operation_type NOT IN ('credit_transfer_in', 'payment_reversal_returned')), 0),"
         " COALESCE(SUM(credits_delta) FILTER (WHERE credits_delta > 0 AND operation_type LIKE 'refund%'), 0),"
-        " COALESCE(-SUM(credits_delta) FILTER (WHERE credits_delta < 0), 0)"
+        " COALESCE(-SUM(credits_delta) FILTER (WHERE credits_delta < 0"  # used on tenders; not moved, expired or refunded
+        "  AND operation_type NOT IN ('credit_transfer_out', 'credit_expiry', 'payment_reversal')), 0)"
         " FROM credit_ledger_and_ai_runs WHERE true" + scope("tenant_id"))).one()
     liability = (await q("SELECT COALESCE(SUM(credit_balance), 0) FROM tenants WHERE true" + scope("id"))).scalar_one()
     tenders_total = (await q("SELECT count(*) FROM tenders WHERE true" + scope("tenant_id"))).scalar_one()
@@ -344,6 +341,7 @@ async def get_admin_tenant_dossier(
             "credit_balance": tenant.credit_balance,
             "ledger_sum": ledger_sum,
             "ledger_diff": ledger_diff,
+            "credits_owed": await credits_svc.credits_owed(db, tenant.id),
             "is_active": getattr(tenant, "is_active", True),
             "suspension_reason": getattr(tenant, "suspension_reason", None),
             "account_notes": getattr(tenant, "account_notes", None),
@@ -691,76 +689,13 @@ async def create_admin_plan(
     return {"status": "success", "plan_id": plan.id}
 
 
-# ── 4. Dynamic Platform Economics & System Settings ──────────────────
+# ── 4. How often our eligibility verdicts were right ─────────────────
 
-@router.get("/settings")
-async def get_admin_settings(
-    user: CurrentUser = Depends(require_admin_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Retrieve all global dynamic parameters (stage costs, trial limits, LLM routing).
-    """
-    res = await db.execute(select(SystemSetting))
-    settings = res.scalars().all()
-
-    settings_dict = {}
-    for s in settings:
-        settings_dict[s.key] = {
-            "value": s.value_json,
-            "description": s.description,
-            "category": s.category,
-            "updated_at": s.updated_at.isoformat() if s.updated_at else None,
-        }
-
-    return settings_dict
-
-
-@router.put("/settings/{key}")
-async def update_admin_setting(
-    key: str,
-    body: SettingUpdateRequest,
-    user: CurrentUser = Depends(require_admin_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Update a dynamic system setting (e.g. stage delta costs, guest trial rules, or AI routing).
-    """
-    res = await db.execute(select(SystemSetting).where(SystemSetting.key == key))
-    setting = res.scalar_one_or_none()
-
-    if not setting:
-        setting = SystemSetting(
-            key=key,
-            value_json=body.value,
-            description=body.description,
-            updated_by=user.user_id,
-        )
-        db.add(setting)
-    else:
-        setting.value_json = body.value
-        if body.description:
-            setting.description = body.description
-        setting.updated_by = user.user_id
-        setting.updated_at = datetime.utcnow()
-
-    await log_audit_event(
-        action="admin.setting_updated",
-        user_id=user.user_id,
-        resource_type="system_setting",
-        resource_id=key,
-        details={"key": key, "new_value": body.value},
-        db=db,
-    )
-
-    await db.commit()
-
-    return {
-        "status": "success",
-        "key": key,
-        "value": setting.value_json,
-        "message": f"System setting '{key}' updated successfully.",
-    }
+@router.get("/verdict-accuracy")
+async def get_verdict_accuracy(user: CurrentUser = Depends(require_admin_user), db: AsyncSession = Depends(get_db)):
+    """Customers' answers after a result, by clause type (worst first)."""
+    from app.api.verdicts import accuracy
+    return await accuracy(db)
 
 
 # ── 5. Multi-Tenant Audit Logs & Email Logs ──────────────────────────
@@ -1169,6 +1104,8 @@ class AdminBroadcastRequest(BaseModel):
     segment: str = Field("newsletter")  # newsletter | all_users | free_unused | paying
     test_only: bool = False
     badge: str = Field("Announcement", max_length=40)
+    # One per draft, required for a real send: sending the same draft again continues it, never repeats it.
+    idempotency_key: str | None = Field(None, pattern=r"^[A-Za-z0-9-]{8,64}$")
 
 
 async def _segment_recipients(db: AsyncSession, segment: str) -> list[str]:
@@ -1222,6 +1159,7 @@ async def _segment_recipients(db: AsyncSession, segment: str) -> list[str]:
                 select(User.email).where(
                     User.email.is_not(None),
                     User.is_anonymous.is_(False),
+                    User.marketing_opt_in.is_(True),
                     User.tenant_id.in_(paid_ids),
                 )
             )
@@ -1299,33 +1237,49 @@ async def send_admin_broadcast(
         res = await email_svc.send_broadcast_email(target, f"[TEST] {body.subject}", body.body, badge=body.badge)
         return {"test_only": True, "recipient": target, "success": bool(res.get("success")), "status": res.get("status")}
 
+    if not body.idempotency_key:
+        raise HTTPException(status_code=422, detail={"code": "idempotency_key_required", "message": "Reload the page and send again."})
+    await db.execute(pg_insert(EmailCampaign).values(
+        id=uuid.uuid4(), subject=body.subject.strip()[:255], body_markdown=body.body, segment=body.segment,
+        total_recipients=0, sent_count=0, failed_count=0, status="sending",
+        idempotency_key=body.idempotency_key, created_by=admin.user_id,
+    ).on_conflict_do_nothing(index_elements=["idempotency_key"]))
+    await db.commit()
+    campaign = (await db.execute(select(EmailCampaign).where(EmailCampaign.idempotency_key == body.idempotency_key))).scalar_one()
+    if (campaign.subject, campaign.body_markdown, campaign.segment) != (body.subject.strip()[:255], body.body, body.segment):
+        raise HTTPException(status_code=409, detail={
+            "code": "idempotency_key_reused", "message": "This draft was already sent with other text. Start a new draft."})
+    # Held until the commit below, and released by Postgres if this process dies: one sender at a time.
+    lock = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))")
+    if not (await db.execute(lock, {"k": f"campaign:{campaign.id}"})).scalar_one():
+        raise HTTPException(status_code=409, detail={"code": "already_sending", "message": "This email is being sent right now."})
+
+    def log_id(addr: str) -> str:
+        return f"campaign:{campaign.id}:{hashlib.sha256(addr.encode()).hexdigest()[:24]}"
+
+    delivered = set((await db.execute(select(EmailLog.related_id).where(
+        EmailLog.template_type == "broadcast", EmailLog.related_id.like(f"campaign:{campaign.id}:%"),
+        EmailLog.status.in_(("sent", "dev_fallback"))))).scalars())
     recipients = await _segment_recipients(db, body.segment)
-    sent, failed = 0, 0
+    failed = 0
     for addr in recipients:
-        res = await email_svc.send_broadcast_email(addr, body.subject, body.body, badge=body.badge)
+        if log_id(addr) in delivered:
+            continue
+        res = await email_svc.send_broadcast_email(addr, body.subject, body.body, badge=body.badge, related_id=log_id(addr))
         if res.get("success"):
-            sent += 1
+            delivered.add(log_id(addr))
         else:
             failed += 1
 
-    campaign = EmailCampaign(
-        id=uuid.uuid4(),
-        subject=body.subject.strip()[:255],
-        body_markdown=body.body,
-        segment=body.segment,
-        total_recipients=len(recipients),
-        sent_count=sent,
-        failed_count=failed,
-        status="sent" if failed == 0 else ("partial" if sent > 0 else "failed"),
-        created_by=admin.user_id,
-    )
-    db.add(campaign)
+    campaign.sent_count, campaign.failed_count = len(delivered), failed
+    campaign.total_recipients = len(delivered) + failed
+    campaign.status = "sent" if failed == 0 else ("partial" if delivered else "failed")
     await db.commit()
     return {
         "id": str(campaign.id),
         "segment": body.segment,
-        "total_recipients": len(recipients),
-        "sent_count": sent,
+        "total_recipients": campaign.total_recipients,
+        "sent_count": campaign.sent_count,
         "failed_count": failed,
         "status": campaign.status,
     }

@@ -38,16 +38,6 @@ export class ApiError extends Error {
   }
 }
 
-/** A 503 that explains itself came from our own running API (e.g. the tender feed is off). It is awake; retrying is noise. */
-async function saysWhy(response) {
-  if (!response.headers?.get?.('content-type')?.includes('application/json')) return false;
-  try {
-    return Boolean((await response.clone().json())?.detail);
-  } catch {
-    return false;
-  }
-}
-
 class ApiService {
   constructor() {
     this.token = localStorage.getItem(TOKEN_KEY) || null;
@@ -119,6 +109,15 @@ class ApiService {
   // 30-60 s, and a restart answers 502/503 without CORS headers). Empty under test; POST/PUT/DELETE never retry.
   wakeRetryDelays = import.meta.env.MODE === 'test' ? [] : [2000, 5000, 10000, 20000];
 
+  /** A 503 with an error code comes from the running app (for example feed_not_connected): waiting won't change it. */
+  async _isOwnAnswer(response) {
+    try {
+      return Boolean((await response.clone().json())?.detail?.code);
+    } catch {
+      return false;
+    }
+  }
+
   async _fetchWithWakeRetry(url, init) {
     const method = (init.method || 'GET').toUpperCase();
     const delays = method === 'GET' || method === 'HEAD' ? this.wakeRetryDelays : [];
@@ -130,7 +129,7 @@ class ApiService {
       for (let attempt = 0; ; attempt += 1) {
         try {
           const response = await fetch(url, init);
-          if (![502, 503, 504].includes(response.status) || attempt >= delays.length || await saysWhy(response)) return response;
+          if (![502, 503, 504].includes(response.status) || attempt >= delays.length || await this._isOwnAnswer(response)) return response;
         } catch (err) {
           if (attempt >= delays.length) throw err;
         }
@@ -917,11 +916,14 @@ class ApiService {
     });
     if (!res.ok) {
       let msg = 'Analysis failed';
+      let code = null;
       try {
         const err = await res.json();
         msg = err.detail?.message || err.detail || msg;
+        code = err.detail?.code || null;
       } catch (_) {}
       const error = new Error(msg);
+      error.code = code; // file_unreadable, ai_unavailable, analysis_failed
       error.isTrialExhausted = res.status === 429;
       throw error;
     }
@@ -1020,24 +1022,6 @@ class ApiService {
       method: 'PUT',
       body: JSON.stringify(planData),
     });
-  }
-
-  async getAdminSettings() {
-    return await this.request('/api/admin/settings');
-  }
-
-  async updateAdminSetting(key, value, description = '') {
-    return await this.request(`/api/admin/settings/${encodeURIComponent(key)}`, {
-      method: 'PUT',
-      body: JSON.stringify({ value, description }),
-    });
-  }
-
-  async updateAdminSettings(settingsMap = {}) {
-    const entries = Object.entries(settingsMap);
-    return await Promise.all(
-      entries.map(([key, value]) => this.updateAdminSetting(key, value))
-    );
   }
 
   async getAdminAuditLogs({ page = 1, limit = 50, action = '', search = '' } = {}) {

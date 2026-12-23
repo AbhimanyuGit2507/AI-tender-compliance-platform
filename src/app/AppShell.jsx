@@ -28,6 +28,7 @@ import { formatCredits } from '../lib/format';
 import { costState } from '../lib/costState';
 import { ShellCtx } from './shellContext';
 import { NotificationsBell } from './Notifications';
+import { AddCompanyDialog, CompanyMenuItems, CurrentCompany } from './CompanySwitcher';
 import { SITE } from '../lib/site';
 
 const PAGE_TITLES = {
@@ -36,6 +37,9 @@ const PAGE_TITLES = {
   tenders: 'My tenders',
   company: 'Company',
   instruments: 'EMD and guarantees',
+  intel: 'Award data',
+  desk: 'All companies',
+  invite: 'Join a company',
   billing: 'Billing',
   settings: 'Settings',
   admin: 'Admin',
@@ -68,7 +72,7 @@ export function Logo({ to = '/' }) {
 const NAV = [
   { to: '/today', label: 'Today', icon: Home },
   { to: '/find', label: 'Find tenders', icon: Search },
-  { to: '/intel', label: 'Award intel', icon: Award },
+  { to: '/intel', label: 'Award data', icon: Award },
   { to: '/tenders', label: 'My tenders', icon: FolderKanban, count: true },
   { to: '/company', label: 'Company', icon: Building2 },
   { to: '/instruments', label: 'EMD and guarantees', icon: Landmark },
@@ -101,6 +105,7 @@ export function AppShell() {
   const [addOpen, setAddOpen] = useState(false);
   const [creditsNeeded, setCreditsNeeded] = useState(null);
   const [suspended, setSuspended] = useState(false);
+  const [companyOpen, setCompanyOpen] = useState(false);
 
   useEffect(() => {
     const onNeed = (e) => setCreditsNeeded(e.detail || {});
@@ -151,6 +156,7 @@ export function AppShell() {
           <header className="topbar">
             <div className="topbar-logo"><Logo to="/today" /></div>
             <TopbarTitle />
+            <CurrentCompany />
             <div className="grow" />
             <Button variant="primary" icon={Plus} onClick={openAddTender} aria-label="Add tender"><span className="hide-sm">Add tender</span></Button>
             <NotificationsBell />
@@ -171,6 +177,8 @@ export function AppShell() {
               <div className="menu-label">{user?.email}</div>
               <MenuItem as={Link} to="/settings" icon={SettingsIcon}>Settings</MenuItem>
               <MenuItem as={Link} to="/billing" icon={Wallet}>Billing</MenuItem>
+              <MenuItem as={Link} to="/instruments" icon={Landmark}>EMD and guarantees</MenuItem>
+              <CompanyMenuItems onAdd={() => setCompanyOpen(true)} />
               <div className="menu-sep" />
               <div className="menu-label">Appearance</div>
               <MenuItem icon={Sun} aria-checked={theme === 'light'} onClick={() => setTheme('light')}>Light</MenuItem>
@@ -197,6 +205,7 @@ export function AppShell() {
       </div>
 
       <AddTenderDialog open={addOpen} onClose={closeAddTender} />
+      {companyOpen && <AddCompanyDialog onClose={() => setCompanyOpen(false)} />}
       <NotEnoughCreditsDialog need={creditsNeeded} onClose={() => setCreditsNeeded(null)} />
       <Dialog
         open={suspended}

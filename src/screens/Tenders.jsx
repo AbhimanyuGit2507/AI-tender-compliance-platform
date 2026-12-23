@@ -10,7 +10,7 @@ import { NextActionButton, StageSelect, TenderStatus } from './shared/TenderBits
 import './screens.css';
 
 const BOARD_STAGES = ['new', 'reviewing', 'preparing', 'submitted'];
-const DONE_STAGES = ['won', 'lost', 'dropped'];
+const DONE_STAGES = ['won', 'lost', 'cancelled', 'dropped'];
 const STAGE_HINT = {
   new: 'Tenders you add start here.',
   reviewing: 'Move a tender here while you check if you qualify.',
@@ -18,6 +18,7 @@ const STAGE_HINT = {
   submitted: 'Move a tender here after you submit it on the portal.',
   won: 'Tenders you won.',
   lost: 'Tenders you lost.',
+  cancelled: 'Tenders the department cancelled.',
   dropped: 'Tenders you decided not to bid.',
 };
 
@@ -97,7 +98,7 @@ export default function Tenders() {
 
           {doneCount > 0 && (
             <button type="button" className="link-btn" onClick={() => setShowDone(!showDone)} aria-expanded={showDone}>
-              {showDone ? 'Hide won, lost and dropped' : `Show won, lost and dropped (${doneCount})`}
+              {showDone ? 'Hide finished tenders' : `Show finished tenders (${doneCount})`}
             </button>
           )}
         </div>

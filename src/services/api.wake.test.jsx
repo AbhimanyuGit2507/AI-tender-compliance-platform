@@ -21,7 +21,7 @@ describe('a sleeping or restarting API', () => {
   });
 
   it('does not retry or announce waking when the API itself explains the 503', async () => {
-    const fetchMock = vi.fn().mockImplementation(async () => json(503, { detail: 'Live tender feed is not configured.' }));
+    const fetchMock = vi.fn().mockImplementation(async () => json(503, { detail: { code: 'feed_not_connected', message: 'The tender feed is not connected.' } }));
     vi.stubGlobal('fetch', fetchMock);
     const seen = vi.fn();
     window.addEventListener('bidbharo:server-waking', seen);

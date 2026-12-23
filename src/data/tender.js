@@ -8,6 +8,7 @@ export const BID_STAGES = [
   { id: 'won', label: 'Won' },
   { id: 'lost', label: 'Lost' },
   { id: 'dropped', label: 'Dropped' },
+  { id: 'cancelled', label: 'Cancelled' },
 ];
 export const STAGE_LABEL = Object.fromEntries(BID_STAGES.map((s) => [s.id, s.label]));
 

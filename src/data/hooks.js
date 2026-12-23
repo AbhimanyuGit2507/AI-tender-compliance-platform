@@ -205,6 +205,9 @@ export function useCredits({ enabled = true } = {}) {
         docReadsUsed: c?.company_doc_reads_used ?? null,
         docReadsLimit: c?.company_doc_reads_limit ?? null,
         expiresAt: c?.expires_at || null,
+        expiringCredits: c?.expiring_credits || 0,
+        annualPassUntil: c?.annual_pass?.active ? c.annual_pass.expires_at : null,
+        creditsOwed: c?.credits_owed || 0,
       };
     },
     staleTime: 30_000,

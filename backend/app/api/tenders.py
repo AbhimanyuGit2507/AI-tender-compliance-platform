@@ -19,14 +19,15 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user, get_registered_user
-from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tender, TenderDocument, TenderRequirement
+from app.models import ComplianceResult, GeneratedDocument, KnowledgeChunk, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
+from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
 from app.services.storage import get_storage_backend, make_storage_key
 
@@ -35,7 +36,7 @@ router = APIRouter(prefix="/api/tenders", tags=["tenders"])
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls"}
 MAX_UPLOAD_SIZE_MB = 50
-BID_STAGES = ("new", "reviewing", "preparing", "submitted", "won", "lost", "dropped")
+BID_STAGES = ("new", "reviewing", "preparing", "submitted", "won", "lost", "dropped", "cancelled")
 STALE_PROCESSING_MINUTES = 15
 STALE_PROCESSING_MSG = "Processing was interrupted. Re-upload the document."
 
@@ -359,7 +360,7 @@ class TenderOutcome(BaseModel):
 
 
 class TenderPatchRequest(BaseModel):
-    bid_stage: Literal["new", "reviewing", "preparing", "submitted", "won", "lost", "dropped"] | None = None
+    bid_stage: Literal["new", "reviewing", "preparing", "submitted", "won", "lost", "dropped", "cancelled"] | None = None
     notes: str | None = Field(default=None, max_length=20000)
     title: str | None = Field(default=None, min_length=1, max_length=512)
     outcome: TenderOutcome | None = None
@@ -382,9 +383,9 @@ async def update_tender(
         tender.bid_stage_updated_at = now
         if body.bid_stage == "submitted" and tender.submitted_at is None:
             tender.submitted_at = now
-        if body.bid_stage in ("lost", "dropped"):
-            from app.api.instruments import mark_emds_refund_due
-            await mark_emds_refund_due(db, user.tenant_id, tender.id)
+        if body.bid_stage in OVER_FOR_US:
+            await db.flush()
+            await tender_over(db, user.tenant_id, tender.id, user.user_id)
     if "notes" in fields:
         tender.notes = body.notes
     if "title" in fields and body.title:
@@ -515,12 +516,14 @@ async def get_tender_page_image(
     page_number: int,
     highlight_clause: str | None = None,
     highlight_text: str | None = None,
+    doc_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
     """
     Requires the Authorization: Bearer header (no query-string tokens) and tenant ownership.
-    Renders page_number (1-indexed) of the tender PDF at 150 DPI to PNG bytes.
+    Renders page_number (1-indexed) of the tender PDF at 150 DPI to PNG bytes: of document doc_id when given
+    (a citation's source_doc_id), otherwise of the first NIT.
     Optionally highlights cited clause text/numbers using PyMuPDF annotations.
     Returns 404 if the document or page is not available.
     """
@@ -529,23 +532,13 @@ async def get_tender_page_image(
 
     await _owned_tender(db, tender_id, user)
 
-    # Find primary tender document (PDF pages only)
-    query = select(TenderDocument).where(
-        TenderDocument.tender_id == tender_id,
-        TenderDocument.tenant_id == user.tenant_id,
-        TenderDocument.doc_category.in_(["nit", "tender"]),
-    ).order_by(TenderDocument.created_at.asc())
-    res = await db.execute(query)
-    doc = res.scalars().first()
-    if not doc:
-        res2 = await db.execute(
-            select(TenderDocument)
-            .where(TenderDocument.tender_id == tender_id, TenderDocument.tenant_id == user.tenant_id)
-            .order_by(TenderDocument.created_at.asc())
-        )
-        doc = res2.scalars().first()
-        if not doc:
-            raise HTTPException(status_code=404, detail="No tender document found")
+    query = select(TenderDocument).where(TenderDocument.tender_id == tender_id, TenderDocument.tenant_id == user.tenant_id)
+    if doc_id is not None:
+        query = query.where(TenderDocument.id == doc_id)
+    docs = (await db.execute(query.order_by(TenderDocument.created_at.asc()))).scalars().all()
+    doc = next((d for d in docs if d.doc_category in ("nit", "tender")), docs[0] if docs else None)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="No tender document found")
 
     storage = get_storage_backend()
     try:
@@ -686,6 +679,24 @@ async def process_tender(
     }
 
 
+async def _delete_with_files(db: AsyncSession, tender: Tender) -> None:
+    """Delete a tender, its rows, then its files. Commits first: a file is removed only once nothing points to it."""
+    keys = [k for column in (TenderDocument.storage_key, GeneratedDocument.docx_storage_key)
+            for k in (await db.execute(select(column).where(column.class_.tender_id == tender.id))).scalars() if k]
+    for model in (KnowledgeChunk, ComplianceResult, GeneratedDocument, TenderRequirement, TenderDocument):
+        await db.execute(delete(model).where(model.tender_id == tender.id))  # children first: foreign keys
+    await db.delete(tender)
+    await db.commit()
+
+    still_used = set((await db.execute(select(TenderDocument.storage_key).where(TenderDocument.storage_key.in_(keys)))).scalars())
+    storage = get_storage_backend()
+    for key in set(keys) - still_used:
+        try:
+            await storage.delete(key)
+        except Exception as exc:  # the tender is gone either way; the key is logged so the file can be removed
+            logger.error("storage_delete_failed", key=key, error=str(exc)[:200])
+
+
 @router.delete("/{tender_id}", status_code=status.HTTP_200_OK)
 async def delete_tender(
     tender_id: uuid.UUID,
@@ -700,24 +711,13 @@ async def delete_tender(
     if not tender:
         raise HTTPException(status_code=404, detail="Tender not found")
 
-    from app.models import ComplianceResult, GeneratedDocument, KnowledgeChunk, TenderDocument, TenderRequirement
-    from sqlalchemy import delete
-
     irn = (tender.summary_jsonb or {}).get("itr_irn")
     if irn and "read" in (await credits_svc.unlocked_stages(db, user.tenant_id, [tender_id]))[tender_id]:
         from app.services.ingestion import analysis_succeeded
         if await analysis_succeeded(db, tender_id):  # the files were included in that paid read: they stay the tenant's
             await credits_svc.keep_documents(db, user.tenant_id, irn, tender.title)
 
-    # Delete related dependent child records first to satisfy foreign key constraints
-    await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.tender_id == tender_id))
-    await db.execute(delete(ComplianceResult).where(ComplianceResult.tender_id == tender_id))
-    await db.execute(delete(GeneratedDocument).where(GeneratedDocument.tender_id == tender_id))
-    await db.execute(delete(TenderRequirement).where(TenderRequirement.tender_id == tender_id))
-    await db.execute(delete(TenderDocument).where(TenderDocument.tender_id == tender_id))
-
-    await db.delete(tender)
-    await db.commit()
+    await _delete_with_files(db, tender)
     return {"ok": True, "message": "Tender deleted successfully"}
 
 
@@ -780,18 +780,7 @@ async def transfer_tender_to_vault(
         db.add(sig_fact)
 
     # Remove the tender from the active tender pipeline
-    from app.models import ComplianceResult, GeneratedDocument, KnowledgeChunk, TenderDocument, TenderRequirement
-    from sqlalchemy import delete
-
-    # Delete related dependent child records first to satisfy foreign key constraints
-    await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.tender_id == tender_id))
-    await db.execute(delete(ComplianceResult).where(ComplianceResult.tender_id == tender_id))
-    await db.execute(delete(GeneratedDocument).where(GeneratedDocument.tender_id == tender_id))
-    await db.execute(delete(TenderRequirement).where(TenderRequirement.tender_id == tender_id))
-    await db.execute(delete(TenderDocument).where(TenderDocument.tender_id == tender_id))
-
-    await db.delete(tender)
-    await db.commit()
+    await _delete_with_files(db, tender)
 
     return {
         "ok": True,
@@ -809,7 +798,8 @@ async def translate_tender_summary(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Translate tender summary scope & risks into Hindi or Hinglish; cached in summary_jsonb['localized']."""
-    from app.services.llm_router import LLMTier, get_llm_router
+    import json
+    from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMTier, LLMUnavailableError, get_llm_router
 
     lang = str((body or {}).get("language") or "en").strip().lower()
     if lang not in ("en", "hi", "hinglish"):
@@ -835,39 +825,33 @@ async def translate_tender_summary(
         for f in (summary.get("red_flags") or [])[:12]
     ]
     lang_desc = "simple Hindi (Devanagari script)" if lang == "hi" else "simple Hinglish (Roman script, clear mix of Hindi and English)"
-    import json
     prompt = (
         f"Translate the tender scope and red_flags below into {lang_desc}. "
         "Keep exact rupee figures, percentages, dates, and clause numbers untouched. "
         'Return strict JSON: {"scope": "...", "red_flags": ["...", ...]}.\n\n'
         + json.dumps({"scope": scope_src, "red_flags": flags_src}, ensure_ascii=False)
     )
-    router_svc = get_llm_router()
-    resp = await router_svc.complete(
-        tier=LLMTier.FAST_TEXT,
-        messages=[
-            {"role": "system", "content": "You are a precise Indian tender translator. Output valid JSON only."},
-            {"role": "user", "content": prompt},
-        ],
-        tenant_id=user.tenant_id,
-        tender_id=tender_id,
-        operation_type="summary_translate",
-        max_tokens=1500,
-        temperature=0.1,
-    )
-    text = (resp.content or "").strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.lower().startswith("json"):
-            text = text[4:].strip()
     try:
+        resp = await get_llm_router().complete(
+            tier=LLMTier.FAST_TEXT,
+            messages=[
+                {"role": "system", "content": "You are a precise Indian tender translator. Output valid JSON only."},
+                {"role": "user", "content": prompt},
+            ],
+            tenant_id=user.tenant_id,
+            tender_id=tender_id,
+            operation_type="summary_translate",
+            max_tokens=1500,
+            temperature=0.1,
+        )
+        text = re.sub(r"^```(?:json)?|```$", "", (resp.content or "").strip(), flags=re.I).strip()
         parsed = json.loads(text)
-        out = {
-            "scope": str(parsed.get("scope") or scope_src),
-            "red_flags": [str(x) for x in (parsed.get("red_flags") or flags_src)],
-        }
-    except Exception:
-        out = {"scope": text or scope_src, "red_flags": flags_src}
+        out = {"scope": str(parsed["scope"]), "red_flags": [str(x) for x in parsed["red_flags"]]}
+        if not out["scope"].strip() or len(out["red_flags"]) != len(flags_src):
+            raise ValueError("incomplete translation")
+    except (LLMUnavailableError, ValueError, KeyError, TypeError) as exc:  # never keep a broken answer as the translation
+        logger.warning("summary_translate_failed", error=str(exc)[:200])
+        raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
 
     localized[lang] = out
     summary["localized"] = localized

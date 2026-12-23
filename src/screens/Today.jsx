@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Check, AlertCircle, AlertTriangle, FileWarning, Plus, Search, Building2, MapPin } from 'lucide-react';
+import { Check, AlertCircle, AlertTriangle, FileWarning, Plus, Search, Building2, MapPin, Landmark } from 'lucide-react';
 import { Button, Countdown, EmptyState, ErrorState, Money, SkeletonList } from '../ui';
 import { useCredits, useDiscoveryFeed, useTenders, useVault } from '../data/hooks';
 import { closingInfo, formatDate, formatINRShort, pluralize, titleCaseSlug } from '../lib/format';
@@ -26,6 +26,7 @@ export default function Today() {
   const tenders = useTenders();
   const vault = useVault();
   const credits = useCredits();
+  const instruments = useInstrumentSummary();
   const { openAddTender } = useShell();
 
   if (tenders.isLoading || vault.isLoading) {
@@ -46,7 +47,19 @@ export default function Today() {
     .sort((a, b) => (a.closingAt ? new Date(a.closingAt) : Infinity) - (b.closingAt ? new Date(b.closingAt) : Infinity));
   const closingSoon = open.slice(0, 6);
 
+  const LETTER = { first_request: 'Ask for it back', reminder: 'Send a reminder', escalation: 'Escalate' };
   const attention = [
+    ...(instruments.data?.stuck?.items || [])
+      .filter((i) => LETTER[i.next_letter] && (i.overdue || i.days_waiting >= 30))
+      .map((i) => ({
+        key: `e-${i.id}`,
+        tone: 'warn',
+        icon: Landmark,
+        title: `${formatINRShort(i.amount_inr)} ${i.kind === 'emd' ? 'EMD' : 'guarantee'} not returned`,
+        body: `${i.tender_title || i.authority || 'Tender'}. Waiting ${pluralize(i.days_waiting, 'day')}${i.due_on ? `, due back ${formatDate(i.due_on)}` : ''}.`,
+        to: '/instruments',
+        cta: LETTER[i.next_letter],
+      })),
     ...list.filter((t) => t.failed).map((t) => ({
       key: `f-${t.id}`,
       tone: 'fail',

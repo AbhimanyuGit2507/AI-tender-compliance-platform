@@ -1503,6 +1503,7 @@ async def _notify_tender_ready_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID) 
     try:
         from app.core.database import db_session
         from app.models import Tenant, User
+        from app.services.memberships import works_in
         from app.services.email_service import get_email_service
         from app.services.whatsapp_service import notify_user_whatsapp
         from app.core.config import get_settings
@@ -1513,7 +1514,7 @@ async def _notify_tender_ready_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID) 
             users = (
                 await db.execute(
                     select(User).where(
-                        User.tenant_id == tenant_id,
+                        works_in(tenant_id),
                         User.email.is_not(None),
                         User.is_anonymous.is_(False),
                         User.tender_alerts_opt_in.is_(True),
@@ -1548,6 +1549,7 @@ async def _notify_corrigendum_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID, c
     try:
         from app.core.database import db_session
         from app.models import Tenant, User
+        from app.services.memberships import works_in
         from app.services.email_service import get_email_service
         from app.services.whatsapp_service import notify_user_whatsapp
         from app.core.config import get_settings
@@ -1558,7 +1560,7 @@ async def _notify_corrigendum_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID, c
             users = (
                 await db.execute(
                     select(User).where(
-                        User.tenant_id == tenant_id,
+                        works_in(tenant_id),
                         User.email.is_not(None),
                         User.is_anonymous.is_(False),
                         User.tender_alerts_opt_in.is_(True),

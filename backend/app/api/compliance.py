@@ -715,6 +715,7 @@ async def evaluate_compliance_for_tenant(
     # Notify once per tender when restrictive/non-compliant clauses warrant pre-bid clarification queries.
     try:
         from app.models import EmailLog, User
+        from app.services.memberships import works_in
         from app.services.email_service import get_email_service
 
         flagged_count = (
@@ -740,7 +741,7 @@ async def evaluate_compliance_for_tenant(
                 users = (
                     await db.execute(
                         select(User).where(
-                            User.tenant_id == tenant_id,
+                            works_in(tenant_id),
                             User.email.is_not(None),
                             User.is_anonymous.is_(False),
                             User.tender_alerts_opt_in.is_(True),

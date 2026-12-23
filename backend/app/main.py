@@ -27,6 +27,7 @@ from app.api import (
     generation,
     instruments,
     market_intel,
+    members,
     newsletter,
     notifications,
     plans,
@@ -34,7 +35,9 @@ from app.api import (
     team,
     tenders,
     trial,
+    verdicts,
     whatsapp,
+    workspaces,
 )
 
 logger = structlog.get_logger(__name__)
@@ -179,7 +182,7 @@ def create_app() -> FastAPI:
             )
 
         duration_ms = (time.perf_counter() - start_time) * 1000
-        if request.url.path != "/api/health":
+        if not request.url.path.startswith("/api/health"):
             route = getattr(request.scope.get("route"), "path", request.url.path)
             logger.info("http_request", method=request.method, route=route, status=response.status_code,
                         ms=round(duration_ms))
@@ -203,6 +206,7 @@ def create_app() -> FastAPI:
                 "/api/auth/otp/send",
                 "/api/auth/otp/verify",
                 "/api/auth/google",
+                "/api/auth/anonymous",
             ]
         )
         is_public_discovery_limit = request.method == "GET" and path.startswith("/api/discovery/public/")
@@ -264,11 +268,11 @@ def create_app() -> FastAPI:
 
     # ── 3. CORS ───────────────────────────────────────────────────────
     origins = settings.cors_origins_list
-    # Ensure production Vercel apps are always allowed
+    # Always allowed besides CORS_ORIGINS; previews go by cors_origin_regex.
     for default_origin in [
-        "https://bidkaro-jade.vercel.app",
-        "https://bidkaro-5jhwlhfxu-bidd3.vercel.app",
+        "https://bidbharo.vercel.app",
         "https://bidkaro.vercel.app",
+        "https://bidkaro-jade.vercel.app",
         "http://localhost:5173",
         "http://localhost:3000",
     ]:
@@ -278,7 +282,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
-        allow_origin_regex=r"https://.*\.vercel\.app",
+        allow_origin_regex=settings.cors_origin_regex or None,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -308,6 +312,9 @@ def create_app() -> FastAPI:
     app.include_router(whatsapp.router)
     app.include_router(market_intel.router)
     app.include_router(team.router)
+    app.include_router(members.router)
+    app.include_router(verdicts.router)
+    app.include_router(workspaces.router)
 
     # No public /storage mount: uploads and generated bids are tenant data. Generated DOCX files are
     # served by the authenticated GET /api/generation/{tender_id}/download/{doc_id}.
@@ -316,6 +323,13 @@ def create_app() -> FastAPI:
     @app.get("/api/health", tags=["health"])
     async def health():
         return {"status": "ok", "service": "BidKaro API", "version": "1.0.0"}
+
+    @app.get("/api/health/ready", tags=["health"])
+    async def ready():
+        """Database, file storage and job queue. 503 when any of them cannot do its work."""
+        from app.services.readiness import check_readiness
+        ok, checks = await check_readiness()
+        return JSONResponse(status_code=200 if ok else 503, content={"status": "ok" if ok else "unavailable", "checks": checks})
 
     return app
 

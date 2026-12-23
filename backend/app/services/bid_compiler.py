@@ -564,7 +564,7 @@ Include the following structured sections:
             # Sections
             for sec_title, sec_content in sections.items():
                 # Section heading
-                h = doc.add_heading(sec_title.replace("_", " ").title(), level=1)
+                h = doc.add_heading(sec_title if " " in sec_title else sec_title.replace("_", " ").title(), level=1)
                 h.paragraph_format.space_before = Pt(14)
                 h.paragraph_format.space_after = Pt(6)
 

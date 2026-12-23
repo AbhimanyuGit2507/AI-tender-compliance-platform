@@ -23,6 +23,7 @@ export function InstrumentDialog({ open, onClose, initial, tenderId, defaultAmou
     bank: initial?.bank || '',
     issued_on: initial?.issued_on || '',
     expires_on: initial?.expires_on || '',
+    refund_due_on: initial?.refund_due_on || '',
     status: initial?.status || 'active',
     notes: initial?.notes || '',
   }));
@@ -45,6 +46,7 @@ export function InstrumentDialog({ open, onClose, initial, tenderId, defaultAmou
       bank: NEEDS_BANK.includes(f.mode) ? f.bank.trim() || null : null,
       issued_on: f.issued_on || null,
       expires_on: HAS_EXPIRY.includes(f.mode) ? f.expires_on || null : null,
+      refund_due_on: f.refund_due_on || null,
       notes: f.notes.trim() || null,
       ...(editing ? { status: f.status } : {}),
     };
@@ -114,6 +116,9 @@ export function InstrumentDialog({ open, onClose, initial, tenderId, defaultAmou
               {(p) => <input className="input" type="date" value={f.expires_on} onChange={set('expires_on')} {...p} />}
             </Field>
           )}
+          <Field label="Should be back by" hint="Optional. If the tender states it, we fill it after a loss">
+            {(p) => <input className="input" type="date" value={f.refund_due_on} onChange={set('refund_due_on')} {...p} />}
+          </Field>
           {editing && (
             <Field label="Status">
               {(p) => (

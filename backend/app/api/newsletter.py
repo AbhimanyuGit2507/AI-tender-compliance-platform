@@ -49,10 +49,12 @@ class UpdatePreferencesRequest(BaseModel):
     marketing_opt_in: bool
     tender_alerts_opt_in: bool
     newsletter_opt_in: bool
+    weekly_summary_opt_in: bool | None = None  # left out: unchanged
 
 
 CONFIRM_PURPOSE = "newsletter_confirm"
 UNSUBSCRIBE_PURPOSE = "newsletter_unsubscribe"
+WEEKLY_SUMMARY_OFF_PURPOSE = "weekly_summary_off"
 
 
 def _no_salt(_subject: str) -> str:
@@ -196,6 +198,26 @@ async def unsubscribe_newsletter(
     return {"success": True, "message": "You have been unsubscribed from BidBharo newsletters and product updates."}
 
 
+@router.api_route("/weekly-summary/off", methods=["GET", "POST"], response_class=HTMLResponse)
+async def weekly_summary_off(token: str = "", db: AsyncSession = Depends(get_db)):
+    """The link in the weekly summary (GET), or the mail program's one-click button (POST, RFC 8058)."""
+    try:
+        email = read_token(token, WEEKLY_SUMMARY_OFF_PURPOSE, _no_salt)
+    except InvalidToken:
+        raise HTTPException(status_code=400, detail={"code": "invalid_token"}) from None
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if user:
+        user.weekly_summary_opt_in = False
+        await db.commit()
+    return HTMLResponse(
+        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Weekly summary off</title></head>"
+        "<body style='font-family:sans-serif;padding:40px;'><h1>Weekly summary is off</h1>"
+        "<p>You will not get this email again. Reminders about deadlines and papers continue. "
+        "You can switch it back on in Settings.</p>"
+        f"<p><a href='{escape(_api_url('/settings'))}'>Open Settings</a></p></body></html>"
+    )
+
+
 @router.get("/preferences")
 async def get_email_preferences(
     user: CurrentUser = Depends(get_current_user),
@@ -214,6 +236,7 @@ async def get_email_preferences(
         "marketing_opt_in": u.marketing_opt_in,
         "tender_alerts_opt_in": u.tender_alerts_opt_in,
         "newsletter_opt_in": u.newsletter_opt_in,
+        "weekly_summary_opt_in": u.weekly_summary_opt_in,
         "opt_in_updated_at": u.opt_in_updated_at.isoformat() if u.opt_in_updated_at else None,
     }
 
@@ -235,6 +258,8 @@ async def update_email_preferences(
     u.marketing_opt_in = body.marketing_opt_in
     u.tender_alerts_opt_in = body.tender_alerts_opt_in
     u.newsletter_opt_in = body.newsletter_opt_in
+    if body.weekly_summary_opt_in is not None:
+        u.weekly_summary_opt_in = body.weekly_summary_opt_in
     u.opt_in_updated_at = _utc_now()
 
     await db.flush()
@@ -262,6 +287,7 @@ async def update_email_preferences(
             "marketing_opt_in": u.marketing_opt_in,
             "tender_alerts_opt_in": u.tender_alerts_opt_in,
             "newsletter_opt_in": u.newsletter_opt_in,
+            "weekly_summary_opt_in": u.weekly_summary_opt_in,
             "opt_in_updated_at": u.opt_in_updated_at.isoformat() if u.opt_in_updated_at else None,
         },
         "message": "Email preferences successfully updated and synchronized.",

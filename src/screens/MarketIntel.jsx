@@ -1,105 +1,97 @@
 import { useState } from 'react';
-import { Award, Building2, Tags, AlertCircle, RefreshCw } from 'lucide-react';
-import { useQuery } from '@tanstack/react-query';
-import { Button, EmptyState, SkeletonList } from '../ui';
-import { formatINRShort } from '../lib/format';
+import { Award, Building2, Link2Off, Search, Tags } from 'lucide-react';
+import { Button, EmptyState, ErrorState, Notice, SkeletonList } from '../ui';
+import { useAwards } from '../data/platform';
+import { formatINRShort, pluralize } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
-import api from '../services/api';
+import './screens.css';
 
 const GROUPS = [
-  { id: 'winner', label: 'Top Winners', icon: Award },
-  { id: 'dept', label: 'By Department', icon: Building2 },
-  { id: 'cat', label: 'By Category', icon: Tags },
+  { id: 'winner', label: 'Winners', column: 'Company', icon: Award },
+  { id: 'dept', label: 'Departments', column: 'Department', icon: Building2 },
+  { id: 'cat', label: 'Categories', column: 'Category', icon: Tags },
 ];
+// Why there is nothing to show. Never filled with sample numbers.
+const UNAVAILABLE = {
+  not_connected: { icon: Link2Off, title: 'Award data isn’t connected yet', text: 'When it is switched on, you will see who wins tenders in your state, and at what total value.' },
+  daily_limit: { icon: Award, title: 'Today’s award lookups are used up', text: 'They start again tomorrow. Anything opened in the last 24 hours still works.' },
+  not_found: { icon: Award, title: 'No award records found', text: 'Clear the state or choose another grouping.' },
+};
+const count = (n) => (typeof n === 'number' ? n.toLocaleString('en-IN') : '—');
 
 export default function MarketIntel() {
-  useTitle('Award Intelligence');
+  useTitle('Award data');
   const [groupBy, setGroupBy] = useState('winner');
-  const [stateFilter, setStateFilter] = useState('');
-
-  const q = useQuery({
-    queryKey: ['market-intel', groupBy, stateFilter],
-    queryFn: () => api.getMarketIntelAwards(groupBy, stateFilter.trim()),
-    staleTime: 5 * 60 * 1000,
-  });
-
-  const payload = q.data;
-  const rows = Array.isArray(payload?.data?.results)
-    ? payload.data.results
-    : Array.isArray(payload?.data?.items)
-      ? payload.data.items
-      : Array.isArray(payload?.data)
-        ? payload.data
-        : [];
+  const [draft, setDraft] = useState('');
+  const [state, setState] = useState(''); // sent only on submit: each lookup counts against a daily limit
+  const q = useAwards(groupBy, state);
+  const group = GROUPS.find((g) => g.id === groupBy);
 
   return (
     <div className="page">
-      <div className="page-head" style={{ flexWrap: 'wrap', gap: 12 }}>
-        <div className="stack-sm grow">
-          <h1>L1 / AOC Market Intelligence</h1>
-          <p className="muted">Historical tender award statistics cached for 24 hours from India Tenders Register.</p>
-        </div>
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <input
-            className="input"
-            placeholder="Filter by state (e.g. Maharashtra)"
-            value={stateFilter}
-            onChange={(e) => setStateFilter(e.target.value)}
-            style={{ width: 220 }}
-          />
-          <Button size="sm" icon={RefreshCw} onClick={() => q.refetch()}>Refresh</Button>
-        </div>
+      <div className="page-head">
+        <div><p>Contracts already awarded: who won, how many and for how much. From India Tenders Register, refreshed daily.</p></div>
       </div>
-
-      <div className="row" role="tablist" aria-label="Award grouping" style={{ gap: 8, marginBottom: 16 }}>
-        {GROUPS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={groupBy === id}
-            className={`chip-toggle${groupBy === id ? ' is-on' : ''}`}
-            onClick={() => setGroupBy(id)}
-          >
-            <Icon size={14} aria-hidden="true" /> {label}
-          </button>
-        ))}
-      </div>
-
-      {q.isLoading && <SkeletonList rows={6} h={46} />}
-      {!q.isLoading && payload && !payload.available && (
-        <EmptyState icon={AlertCircle} title="Award data unavailable">
-          {payload.reason || 'Historical L1 / AOC award stats are not available right now. Check back once upstream awards data is configured.'}
-        </EmptyState>
-      )}
-      {!q.isLoading && payload?.available && rows.length === 0 && (
-        <EmptyState icon={Award} title="No awards matched this filter">
-          Try clearing the state filter or switching to another grouping.
-        </EmptyState>
-      )}
-      {!q.isLoading && payload?.available && rows.length > 0 && (
-        <div className="panel table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col" className="num">Awards Won</th>
-                <th scope="col" className="num">Total Value</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={r.slug || r.name || i}>
-                  <td>{r.name || r.winner || r.department || r.category || '—'}</td>
-                  <td className="num">{r.count ?? r.awards_count ?? '—'}</td>
-                  <td className="num">{r.total_value_inr ? formatINRShort(r.total_value_inr) : '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="stack">
+        <div className="filters">
+          {GROUPS.map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" className="chip-toggle" aria-pressed={groupBy === id} onClick={() => setGroupBy(id)}>
+              <Icon size={14} aria-hidden="true" /> {label}
+            </button>
+          ))}
+          <form className="row" onSubmit={(e) => { e.preventDefault(); setState(draft.trim()); }}>
+            <input className="input" style={{ width: 200 }} aria-label="State" placeholder="State, e.g. Maharashtra" maxLength={60}
+              value={draft} onChange={(e) => setDraft(e.target.value)} />
+            <Button type="submit" icon={Search}>Show</Button>
+          </form>
+          {state && <button type="button" className="link-btn" onClick={() => { setDraft(''); setState(''); }}>All states</button>}
         </div>
-      )}
+        {q.isLoading ? <SkeletonList rows={6} h={46} />
+          : q.isError ? <ErrorState error={q.error} onRetry={q.refetch} />
+            : <Awards payload={q.data} column={group.column} onRetry={q.refetch} />}
+      </div>
     </div>
   );
 }
 
+function Awards({ payload, column, onRetry }) {
+  if (!payload?.available) {
+    const why = UNAVAILABLE[payload?.code];
+    if (!why) return <ErrorState title="Award data didn’t load." error={{ message: payload?.reason || 'The register did not answer.' }} onRetry={onRetry} />;
+    return <EmptyState icon={why.icon} title={why.title}>{why.text}</EmptyState>;
+  }
+  const { items = [], total, note } = payload.data || {};
+  if (!items.length) return <EmptyState icon={Award} title="No award records found">Clear the state or choose another grouping.</EmptyState>;
+  return (
+    <>
+      {note && <Notice>{note}</Notice>}
+      {typeof total?.contracts === 'number' && (
+        <p className="small muted">
+          {pluralize(total.contracts, 'contract')}{total.value_inr ? ` worth ${formatINRShort(total.value_inr)}` : ''} on record
+        </p>
+      )}
+      <div className="panel table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">{column}</th>
+              <th scope="col" className="num">Contracts</th>
+              <th scope="col" className="num">Total value</th>
+              <th scope="col" className="num">Share</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((r) => (
+              <tr key={r.name}>
+                <td>{r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.name}</a> : r.name}</td>
+                <td className="num">{count(r.contracts)}</td>
+                <td className="num">{typeof r.total_value_inr === 'number' ? formatINRShort(r.total_value_inr) : '—'}</td>
+                <td className="num">{typeof r.share_pct === 'number' ? `${r.share_pct}%` : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}

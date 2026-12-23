@@ -6,6 +6,7 @@ import { Badge, Button, Countdown, EmptyState, ErrorState, Money, Notice, Skelet
 import { useDiscoveryFeed, useUnlockedTenders } from '../data/hooks';
 import { formatINRShort, titleCaseSlug } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
+import { useShell } from '../app/shellContext';
 import './screens.css';
 
 const STATES = [
@@ -73,6 +74,7 @@ function useFilters() {
 
 export default function Find() {
   useTitle('Find tenders');
+  const { openAddTender } = useShell();
   const { filters, setFilter, reset, apply } = useFilters();
   const [saveOpen, setSaveOpen] = useState(false);
   const [q, setQ] = useState(filters.q);
@@ -154,7 +156,11 @@ export default function Find() {
         {feed.isLoading ? (
           <SkeletonList rows={6} h={96} />
         ) : feed.isError ? (
-          feed.error?.status === 503 ? (
+          feed.error?.code === 'feed_not_connected' ? (
+            <EmptyState icon={FileSearch} title="Live tenders aren’t connected yet" actions={<Button variant="primary" onClick={openAddTender}>Upload a tender</Button>}>
+              No search will show results until the tender feed is switched on. Download the NIT from the portal and upload it here.
+            </EmptyState>
+          ) : feed.error?.status === 503 ? (
             <ErrorState title="Open tenders aren’t available right now." error={{ message: 'The tender feed is not responding. You can still upload a tender PDF.' }} onRetry={feed.refetch} />
           ) : (
             <ErrorState error={feed.error} onRetry={feed.refetch} />

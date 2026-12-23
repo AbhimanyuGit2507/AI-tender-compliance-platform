@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import EmailLog, PaymentOrder, Tenant, User
+from app.services.memberships import works_in
 
 logger = structlog.get_logger(__name__)
 
@@ -24,7 +25,7 @@ async def _recipient(db: AsyncSession, order: PaymentOrder) -> str | None:
         if email:
             return email
     return (await db.execute(
-        select(User.email).where(User.tenant_id == order.tenant_id, User.email.is_not(None),
+        select(User.email).where(works_in(order.tenant_id), User.email.is_not(None),
                                  User.is_anonymous.is_(False)).order_by(User.created_at).limit(1)
     )).scalar_one_or_none()
 

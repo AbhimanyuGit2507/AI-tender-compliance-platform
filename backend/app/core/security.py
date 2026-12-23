@@ -1,14 +1,15 @@
 """
 BidKaro — Security: JWT authentication, password hashing, and dependencies.
 """
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Response, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import bcrypt
-from jose import ExpiredSignatureError, JWTError, jwt
+import jwt
 import structlog
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,10 +82,10 @@ def decode_token(token: str) -> TokenPayload:
     try:
         data = jwt.decode(token, settings.app_secret_key, algorithms=[ALGORITHM])
         return TokenPayload(**data)
-    except ExpiredSignatureError as exc:
+    except jwt.ExpiredSignatureError as exc:
         logger.info("auth_401", reason="token_expired")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=TOKEN_EXPIRED_DETAIL) from exc
-    except (JWTError, ValueError) as exc:
+    except (jwt.InvalidTokenError, ValueError) as exc:
         logger.info("auth_401", reason="token_invalid")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=TOKEN_INVALID_DETAIL) from exc
 
@@ -94,8 +95,9 @@ def decode_token(token: str) -> TokenPayload:
 class CurrentUser(BaseModel):
     user_id: UUID
     tenant_id: UUID
-    role: str
+    role: str  # in this company (services/memberships.py), not the platform role
     is_anonymous: bool
+    auth_at: int | None = None  # when this session signed in: a token for another company keeps the same 30 days
 
 
 SESSION_EXPIRED_DETAIL = {"code": "session_expired", "message": "Your session has ended. Please sign in again."}
@@ -103,26 +105,50 @@ ACCOUNT_SUSPENDED_DETAIL = {"code": "account_suspended", "message": "This accoun
 
 
 async def _check_session(db: AsyncSession, payload: TokenPayload) -> str:
-    """The token must match the user's current token_version and tenant; the tenant must be active.
-    Returns the user's current role (from the database, not the token)."""
+    """The token must match the user's current token_version, and the user must work in the token's company, which
+    must be active. Returns the user's current role there (from the database, not the token)."""
     from sqlalchemy import select
-    from app.models import Tenant, User
+    from app.models import Tenant, TenantMembership, User
+    from app.services.memberships import resolve_role
 
     try:
         user_id, tenant_id = UUID(payload.sub), UUID(payload.tenant_id)
     except ValueError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
     row = (await db.execute(
-        select(User.token_version, User.tenant_id, Tenant.is_active, User.role)
-        .join(Tenant, Tenant.id == User.tenant_id)
+        select(User.token_version, User.tenant_id, Tenant.is_active, User.role, TenantMembership.role.label("membership"))
+        .select_from(User).join(Tenant, Tenant.id == tenant_id)
+        .outerjoin(TenantMembership, (TenantMembership.user_id == User.id) & (TenantMembership.tenant_id == tenant_id))
         .where(User.id == user_id)
     )).first()
-    if row is None or row.tenant_id != tenant_id or int(row.token_version or 0) != payload.tv:
+    role = resolve_role(row.membership, row.tenant_id == tenant_id, row.role) if row is not None else None
+    if role is None or int(row.token_version or 0) != payload.tv:
         logger.info("auth_401", reason="session_revoked" if row is not None else "user_gone")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
     if not row.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ACCOUNT_SUSPENDED_DETAIL)
-    return row.role or payload.role
+    return role
+
+
+def role_forbidden(message: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "role_forbidden", "message": message})
+
+
+# What a viewer may still change: their own account, their own companies, and what they have read.
+_VIEWER_MAY = ("/api/auth/", "/api/workspaces", "/api/team/invites/accept", "/api/team/invites/preview", "/api/team/leave",
+               "/api/notifications/", "/api/newsletter/", "/api/whatsapp/preferences", "/api/admin/", "/api/trial/")
+# What a member may delete (their own notes and searches; each endpoint checks whose they are).
+_MEMBER_MAY_DELETE = re.compile(r"^/api/(tenders/[^/]+/comments/|alerts/searches/|admin/)")
+
+
+def _enforce_role(role: str, method: str, path: str) -> None:
+    """Applies to every endpoint, so a new one is closed to viewers without having to remember it."""
+    if method in ("GET", "HEAD", "OPTIONS") or role in ("owner", "admin"):
+        return
+    if role == "viewer" and not path.startswith(_VIEWER_MAY):
+        raise role_forbidden("You can view this company but not change anything. Ask its owner for more access.")
+    if role == "member" and method == "DELETE" and not _MEMBER_MAY_DELETE.match(path):
+        raise role_forbidden("Only the owner or an admin of this company can delete.")
 
 
 def _renew_if_due(payload: TokenPayload, response: Response | None, role: str) -> None:
@@ -148,11 +174,12 @@ async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     db: AsyncSession = Depends(get_db),
     response: Response = None,
+    request: Request = None,
 ) -> CurrentUser:
     """
     Dependency that returns the authenticated user.
     401 without a valid token, 401 {code: session_expired} after logout / password reset / user deletion,
-    403 {code: account_suspended} when the tenant is suspended.
+    403 {code: account_suspended} when the tenant is suspended, {code: role_forbidden} when the role is too low.
     """
     if credentials is None:
         raise HTTPException(
@@ -164,12 +191,15 @@ async def get_current_user(
         logger.info("auth_401", reason="session_too_old")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
     role = await _check_session(db, payload)
+    if request is not None:
+        _enforce_role(role, request.method, request.url.path)
     _renew_if_due(payload, response, role)
     return CurrentUser(
         user_id=UUID(payload.sub),
         tenant_id=UUID(payload.tenant_id),
         role=role,
         is_anonymous=payload.is_anonymous,
+        auth_at=payload.auth_at,
     )
 
 
@@ -190,18 +220,6 @@ async def get_optional_user(
         return None
 
 
-def require_role(*roles: str):
-    """Dependency factory: enforces that the current user has one of the given roles."""
-    async def _check(user: Annotated[CurrentUser, Depends(get_current_user)]) -> CurrentUser:
-        if user.role not in roles:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Requires role: {', '.join(roles)}",
-            )
-        return user
-    return _check
-
-
 async def get_registered_user(
     user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> CurrentUser:
@@ -211,6 +229,13 @@ async def get_registered_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Please sign in or create an account to continue.",
         )
+    return user
+
+
+async def get_manager(user: Annotated[CurrentUser, Depends(get_registered_user)]) -> CurrentUser:
+    """Owner or admin of the company: may buy, invite and remove."""
+    if user.role not in ("owner", "admin"):
+        raise role_forbidden("Only the owner or an admin of this company can do this.")
     return user
 
 
@@ -269,9 +294,10 @@ def _google_info(data: dict, sub_key: str = "sub") -> GoogleUserInfo:
 
 
 def _check_audience(data: dict) -> None:
-    client_id = (get_settings().google_client_id or "").strip()
-    if not client_id:
-        return  # not configured (local dev); production must set GOOGLE_CLIENT_ID
+    settings = get_settings()
+    client_id = (settings.google_client_id or "").strip()
+    if not client_id:  # only possible with allow_unverified_google_audience, see verify_google_token
+        return
     if client_id not in (data.get("aud"), data.get("azp"), data.get("issued_to")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -282,9 +308,19 @@ def _check_audience(data: dict) -> None:
 async def verify_google_token(credential: str) -> GoogleUserInfo:
     """
     Verify a Google ID token (JWT) or OAuth2 access token via Google's tokeninfo endpoint.
-    Requires aud/azp == GOOGLE_CLIENT_ID (when configured) and a verified email.
+    Requires aud/azp == GOOGLE_CLIENT_ID and a verified email. Without GOOGLE_CLIENT_ID a token issued to any
+    other website would pass, so sign-in is refused (503) unless a development server opts out of the check.
     """
     import httpx
+
+    settings = get_settings()
+    if not (settings.google_client_id or "").strip() and not (
+            settings.app_env == "development" and settings.allow_unverified_google_audience):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "google_not_configured",
+                    "message": "Google sign-in is not available right now. Use an email code instead."},
+        )
 
     cred = credential.strip() if credential else ""
     if not cred:

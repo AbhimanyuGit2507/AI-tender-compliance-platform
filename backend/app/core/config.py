@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     digest_hour_ist: str = "07:30"
     reminder_hour_ist: str = "08:00"
     lifecycle_hour_ist: str = "09:00"
+    weekly_summary_hour_ist: str = "08:15"  # Mondays
     low_credit_threshold: int = 25
     # Base URL used in email links (saved-search digest, reminders).
     public_app_url: str = "https://bidbharo.com"
@@ -178,6 +179,8 @@ class Settings(BaseSettings):
     # ── Google OAuth2 SSO ─────────────────────────────────────────────
     google_client_id: str = ""
     google_client_secret: str = ""
+    # Development only: accept Google tokens without checking which site they were issued to.
+    allow_unverified_google_audience: bool = False
 
     # ── Rate Limiting & Usage Shield ──────────────────────────────────
     rate_limit_per_minute: int = 120
@@ -201,6 +204,8 @@ class Settings(BaseSettings):
     whatsapp_access_token: str = ""
     whatsapp_phone_number_id: str = ""
     whatsapp_webhook_verify_token: str = ""
+    whatsapp_app_secret: str = ""      # Meta app secret: signs every webhook call (X-Hub-Signature-256)
+    whatsapp_webhook_secret: str = ""  # Interakt / Wati: our secret in the webhook URL (?token=) or X-Webhook-Secret
     whatsapp_template_namespace: str = ""
     whatsapp_base_url: str = ""
 
@@ -216,6 +221,8 @@ class Settings(BaseSettings):
 
     # ── CORS ──────────────────────────────────────────────────────────
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
+    # Preview deployments allowed besides the list above. Default: this project's own Vercel previews only.
+    cors_origin_regex: str = r"https://(bidbharo|bidkaro)(-[a-z0-9-]+-bidd3)?\.vercel\.app"
 
     @field_validator("cors_origins", mode="before")
     @classmethod

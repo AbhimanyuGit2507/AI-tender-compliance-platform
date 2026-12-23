@@ -100,7 +100,8 @@ class DiscoveryFeedResponse(BaseModel):
 def _require_feed() -> ITRClient:
     feed = get_tender_feed()
     if feed is None:
-        raise HTTPException(status_code=503, detail="Live tender feed is not configured (ITR_API_KEY missing).")
+        raise HTTPException(status_code=503, detail={
+            "code": "feed_not_connected", "message": "The live tender feed is not connected yet. You can still upload a tender PDF."})
     return feed
 
 
@@ -242,6 +243,7 @@ class PublicFeedResponse(BaseModel):
     has_more: bool
     max_guest_page: int = PUBLIC_MAX_PAGE
     cached_fallback: bool = False
+    feed_connected: bool = True  # False: no live feed; an empty list does not mean there are no matches
     feed: list[PublicTenderItem]
 
 
@@ -336,7 +338,9 @@ async def get_public_discovery_feed(
     settings = get_settings()
     feed = get_tender_feed()
     if feed is None:
-        return await _public_fallback_feed(db, q=q, state=state, category=category, page=page)
+        res = await _public_fallback_feed(db, q=q, state=state, category=category, page=page)
+        res.feed_connected = False
+        return res
 
     try:
         data = await feed.search(
@@ -397,7 +401,8 @@ async def get_public_discovery_tender(irn: str = IRN):
         async with get_session_factory()() as db:
             row = await db.get(FeedTender, irn)
         if not row:
-            raise HTTPException(status_code=503, detail="Live tender feed is not configured.")
+            raise HTTPException(status_code=503, detail={
+                "code": "feed_not_connected", "message": "The live tender feed is not connected yet."})
         t = row.payload or {}
     else:
         try:

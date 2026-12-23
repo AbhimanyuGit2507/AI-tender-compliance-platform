@@ -405,7 +405,7 @@ svg {
 .countdown-closed { color: var(--fail); }
 
 /* ── Tables ───────────────────────────────────────────── */
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; position: relative; } /* relative: a visually-hidden heading inside must scroll with the table */
 
 .table {
   width: 100%;

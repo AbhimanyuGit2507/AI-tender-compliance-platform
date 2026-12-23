@@ -17,6 +17,9 @@ export function AdminCommsTab({ showToast, refreshToken = 0 }) {
   const [body, setBody] = useState('');
   const [segment, setSegment] = useState('newsletter');
   const [sending, setSending] = useState(false);
+  // One key per draft: pressing Send again after a failure resumes the same campaign instead of mailing people twice.
+  const [draftKey, setDraftKey] = useState(() => crypto.randomUUID());
+  const edit = (set) => (e) => { set(e.target.value); setDraftKey(crypto.randomUUID()); };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,6 +54,7 @@ export function AdminCommsTab({ showToast, refreshToken = 0 }) {
         body: body.trim(),
         segment,
         test_only: testOnly,
+        ...(testOnly ? {} : { idempotency_key: draftKey }),
       });
       if (testOnly) {
         showToast?.(`Test email sent to ${res.recipient} (${res.status}).`);
@@ -58,6 +62,7 @@ export function AdminCommsTab({ showToast, refreshToken = 0 }) {
         showToast?.(`Broadcast sent: ${res.sent_count}/${res.total_recipients} delivered.`);
         setSubject('');
         setBody('');
+        setDraftKey(crypto.randomUUID());
         await load();
       }
     } catch (err) {
@@ -141,7 +146,7 @@ export function AdminCommsTab({ showToast, refreshToken = 0 }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
             <label style={{ display: 'grid', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
               Target Segment
-              <select className="input" value={segment} onChange={(e) => setSegment(e.target.value)}>
+              <select className="input" value={segment} onChange={edit(setSegment)}>
                 {SEGMENTS.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.label} ({data?.segments?.[s.id] ?? 0})
@@ -154,7 +159,7 @@ export function AdminCommsTab({ showToast, refreshToken = 0 }) {
               <input
                 className="input"
                 value={subject}
-                onChange={(e) => setSubject(e.target.value)}
+                onChange={edit(setSubject)}
                 placeholder="e.g. New CPWD Tender Alerts & Hindi Summary Mode"
                 maxLength={255}
               />
@@ -166,7 +171,7 @@ export function AdminCommsTab({ showToast, refreshToken = 0 }) {
               className="input"
               rows={5}
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={edit(setBody)}
               placeholder="Write your update or newsletter announcement…"
             />
           </label>

@@ -67,6 +67,14 @@ def _fresh_llm_router():
     llm_router._router = None
 
 
+@pytest.fixture(autouse=True)
+def _google_client_id(monkeypatch):
+    """Google sign-in is refused without a client id; tests must not depend on a developer's .env for it."""
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "google_client_id",
+                        "726323238381-3l99pmukh4034pr50b5d17pnfj56157q.apps.googleusercontent.com")
+
+
 @pytest.fixture
 def fake_llm(monkeypatch):
     """Stub the LLM boundary: every LLMRouter call answers with `.content` and records its prompt."""

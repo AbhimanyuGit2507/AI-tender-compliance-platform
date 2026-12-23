@@ -2,6 +2,9 @@
 RFC 8058 unsubscribe, lifecycle drips, and Admin comms overview/broadcast."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import uuid
 from datetime import datetime, timedelta
 
@@ -9,6 +12,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 
+from app.core.config import get_settings
 from app.core.database import get_session_factory
 from app.core.security import create_access_token
 from app.main import app
@@ -40,7 +44,7 @@ def test_email_shell_branding_and_rfc8058_headers():
 
 
 @pytest.mark.asyncio
-async def test_whatsapp_dry_run_logs_and_stop_webhook():
+async def test_whatsapp_dry_run_logs_and_stop_webhook(monkeypatch):
     sf = get_session_factory()
     tenant_id = uuid.uuid4()
     user_id = uuid.uuid4()
@@ -76,9 +80,12 @@ async def test_whatsapp_dry_run_logs_and_stop_webhook():
         assert await notify_user_whatsapp(FakeUser(), "tender_ready_alert", ["a", "b", "c", "d"]) is None
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            r = await client.post("/api/whatsapp/webhook", json={
+            body = json.dumps({
                 "entry": [{"changes": [{"value": {"messages": [{"from": phone.lstrip("+"), "text": {"body": "STOP"}}]}}]}]
-            })
+            }).encode()
+            monkeypatch.setattr(get_settings(), "whatsapp_app_secret", "s")
+            r = await client.post("/api/whatsapp/webhook", content=body, headers={
+                "X-Hub-Signature-256": "sha256=" + hmac.new(b"s", body, hashlib.sha256).hexdigest()})
         assert r.status_code == 200
         assert r.json()["updated"] >= 1
 

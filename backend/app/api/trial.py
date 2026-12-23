@@ -6,10 +6,9 @@ GET  /api/trial/status   — Check if current IP has trial available
 from __future__ import annotations
 
 import hashlib
-import io
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import redis.asyncio as aioredis
 import structlog
@@ -75,6 +74,24 @@ async def _check_and_consume_trial(fingerprint: str, settings) -> tuple[bool, in
 
     _MEMORY_TRIAL_STORE[fingerprint] = now + TRIAL_WINDOW_SECONDS
     return True, 0
+
+
+async def _return_trial(fingerprint: str, settings) -> None:
+    """The free read gave nothing: hand the slot back."""
+    _MEMORY_TRIAL_STORE.pop(fingerprint, None)
+    if settings.redis_url:
+        try:
+            r = aioredis.from_url(settings.redis_url, decode_responses=True)
+            await r.delete(f"trial:v2:{fingerprint}")
+            await r.aclose()
+        except Exception as exc:
+            logger.warning("trial_slot_not_returned", error=str(exc))
+
+
+FILE_UNREADABLE_DETAIL = {
+    "code": "file_unreadable",
+    "message": "We could not read any text in this PDF. It may be a scan or damaged. Your free read is still available.",
+}
 
 
 class TrialStatusResponse(BaseModel):
@@ -155,10 +172,21 @@ async def guest_analyze(
     """
     settings = get_settings()
 
-    # ── 1. Fingerprint + Rate limit ───────────────────────────────────
+    # ── 1. Validate the file (a refused file does not use up the free read) ──
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No file provided.")
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=415, detail="Only PDF files are accepted for trial analysis.")
+    contents = await file.read(MAX_FILE_BYTES + 1)
+    if len(contents) > MAX_FILE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large. Maximum allowed size is {MAX_FILE_BYTES // (1024*1024)}MB.",
+        )
+
+    # ── 2. One free read per device per day ───────────────────────────
     fingerprint = _get_client_fingerprint(request)
     allowed, reset_secs = await _check_and_consume_trial(fingerprint, settings)
-
     if not allowed:
         hours = round(reset_secs / 3600, 1)
         raise HTTPException(
@@ -171,41 +199,22 @@ async def guest_analyze(
             },
         )
 
-    # ── 2. Validate file ──────────────────────────────────────────────
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="No file provided.")
-
-    ext = (file.filename or "").rsplit(".", 1)[-1].lower()
-    if ext not in ("pdf",):
-        raise HTTPException(
-            status_code=415,
-            detail="Only PDF files are accepted for trial analysis.",
-        )
-
-    contents = await file.read()
-    if len(contents) > MAX_FILE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File too large. Maximum allowed size is {MAX_FILE_BYTES // (1024*1024)}MB.",
-        )
-
-    # ── 3. Quick extraction + AI analysis ────────────────────────────
+    # ── 3. Quick extraction + AI analysis; the slot goes back if it fails ──
     from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
     try:
-        result = await _run_quick_analysis(contents, file.filename or "tender.pdf", settings)
-    except LLMUnavailableError:
-        raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL)
-    except HTTPException:
-        raise
-    except Exception as exc:
+        result = await _run_quick_analysis(contents, file.filename, settings)
+        tender_id, anon_session_id = await _save_guest_tender(db, contents, file.filename, result)
+    except BaseException as exc:
+        await _return_trial(fingerprint, settings)
+        if isinstance(exc, LLMUnavailableError):
+            raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
+        if isinstance(exc, HTTPException) or not isinstance(exc, Exception):
+            raise
         logger.error("trial_analysis_failed", error=str(exc))
-        raise HTTPException(
-            status_code=500,
-            detail="Analysis failed. Please try again or upload a clearer PDF.",
-        )
+        raise HTTPException(status_code=500, detail={
+            "code": "analysis_failed", "message": "Something went wrong on our side. Your free read is still available."}) from exc
 
     trial_id = uuid.uuid4().hex[:12]
-    tender_id, anon_session_id = await _save_guest_tender(db, contents, file.filename or "tender.pdf", result)
     logger.info(
         "trial_analysis_complete",
         trial_id=trial_id,
@@ -281,7 +290,7 @@ async def _save_guest_tender(db: AsyncSession, pdf: bytes, filename: str, result
 async def _run_quick_analysis(pdf_bytes: bytes, filename: str, settings) -> dict:
     """
     Lightweight analysis pipeline for guest trial:
-    1. Extract text via pdfplumber (first 30 pages max)
+    1. Extract text (first 30 pages max)
     2. Send to LLM with a tightly-scoped prompt
     3. Parse structured JSON response
     """
@@ -290,8 +299,10 @@ async def _run_quick_analysis(pdf_bytes: bytes, filename: str, settings) -> dict
 
     # Extract text
     text_snippet = _extract_pdf_text(pdf_bytes, max_pages=30)
+    if not re.search(r"\w", re.sub(r"\[p\.\d+\]", "", text_snippet)):
+        raise HTTPException(status_code=422, detail=FILE_UNREADABLE_DETAIL)
     word_count = len(text_snippet.split())
-    page_count = _estimate_page_count(pdf_bytes)
+    page_count = _page_count(pdf_bytes)
 
     # Build prompt
     prompt = f"""You are an expert Indian government procurement analyst. Analyze this tender document excerpt and return ONLY valid JSON (no markdown, no explanation).
@@ -369,7 +380,7 @@ Return this exact JSON structure:
 
 
 def _extract_pdf_text(pdf_bytes: bytes, max_pages: int = 30) -> str:
-    """Extract clean text from PDF using PyMuPDF (fitz) or pdfplumber."""
+    """Extract clean text from PDF with its page numbers."""
     try:
         import fitz
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -383,22 +394,10 @@ def _extract_pdf_text(pdf_bytes: bytes, max_pages: int = 30) -> str:
     except Exception as exc:
         logger.warning("fitz_text_extract_failed", error=str(exc))
 
-    try:
-        import pdfplumber
-        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-            pages = pdf.pages[:max_pages]
-            texts = [f"[p.{n}] {t}" for n, p in enumerate(pages, 1) if (t := p.extract_text())]
-            return "\n\n".join(texts)
-    except Exception:
-        return ""
+    return ""
 
 
-def _estimate_page_count(pdf_bytes: bytes) -> int:
-    """Estimate page count from PDF."""
-    try:
-        import pdfplumber
-        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-            return len(pdf.pages)
-    except Exception:
-        # Rough estimate: ~3KB per page
-        return max(1, len(pdf_bytes) // 3000)
+def _page_count(pdf_bytes: bytes) -> int:
+    import fitz
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf:
+        return len(pdf)

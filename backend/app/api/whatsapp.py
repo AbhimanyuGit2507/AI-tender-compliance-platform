@@ -8,7 +8,9 @@ BidBharo — WhatsApp Webhook & Channel Preference Endpoints.
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
 from datetime import datetime
 from typing import Any, Literal
 
@@ -17,13 +19,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
-from app.models import User
-from app.services.whatsapp_service import normalize_indian_phone
+from app.models import User, WebhookReceipt
+from app.services.whatsapp_service import get_whatsapp_service, normalize_indian_phone
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
@@ -51,6 +54,8 @@ async def get_channel_preferences(
         "whatsapp_opt_in": bool(u.whatsapp_opt_in),
         "preferred_language": u.preferred_language or "en",
         "whatsapp_provider": get_settings().whatsapp_provider,
+        # False: the choice is saved, but no message is sent until a provider is connected.
+        "whatsapp_available": get_whatsapp_service().readiness()["mode"] == "live",
     }
 
 
@@ -98,55 +103,73 @@ async def verify_whatsapp_webhook(
     raise HTTPException(status_code=403, detail="Webhook verification failed")
 
 
-def _extract_inbound_messages(payload: dict[str, Any]) -> list[tuple[str, str]]:
-    """Extract (phone, text) pairs from Meta Cloud, Interakt, or Wati webhook payloads."""
-    out: list[tuple[str, str]] = []
-    # Meta Cloud API format
-    for entry in payload.get("entry") or []:
-        for change in entry.get("changes") or []:
-            val = change.get("value") or {}
-            for msg in val.get("messages") or []:
-                frm = msg.get("from")
-                txt = (msg.get("text") or {}).get("body") or ""
-                if frm and txt:
-                    out.append((str(frm), str(txt)))
-    # Interakt / generic format
-    if not out and payload.get("waId") and payload.get("text"):
-        out.append((str(payload["waId"]), str(payload["text"])))
-    if not out and payload.get("from") and payload.get("text"):
-        out.append((str(payload["from"]), str(payload["text"])))
+def _from_provider(raw: bytes, request: Request) -> bool:
+    """
+    Did our WhatsApp provider send this? Meta signs the raw body with the app secret (X-Hub-Signature-256).
+    Interakt and Wati publish no signature scheme, so for them the webhook URL must carry our own secret
+    (?token=..., or an X-Webhook-Secret header). Nothing configured: nothing is accepted.
+    """
+    s = get_settings()
+    app_secret = s.whatsapp_app_secret.strip()
+    signature = request.headers.get("x-hub-signature-256") or ""
+    if app_secret and signature:
+        expected = "sha256=" + hmac.new(app_secret.encode(), raw, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(signature.encode(), expected.encode())
+    secret = s.whatsapp_webhook_secret.strip()
+    given = request.headers.get("x-webhook-secret") or request.query_params.get("token") or ""
+    return s.whatsapp_provider in ("interakt", "wati") and bool(secret) and hmac.compare_digest(given.encode(), secret.encode())
+
+
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
+
+
+def _extract_inbound_messages(payload: dict[str, Any]) -> list[tuple[str, str, str | None]]:
+    """(phone, text, message id) of each message in a Meta Cloud, Interakt or Wati payload."""
+    out: list[tuple[str, str, str | None]] = []
+    for entry in _dicts(payload.get("entry")):
+        for change in _dicts(entry.get("changes")):
+            for msg in _dicts((change.get("value") or {}).get("messages")):
+                text = (msg.get("text") or {}).get("body")
+                if msg.get("from") and text:
+                    out.append((str(msg["from"]), str(text), msg.get("id")))
+    sender = payload.get("waId") or payload.get("from")
+    if not out and sender and payload.get("text"):
+        out.append((str(sender), str(payload["text"]), payload.get("id") or payload.get("whatsappMessageId")))
     return out
+
+
+async def _first_time(db: AsyncSession, message_id: str | None) -> bool:
+    """Providers deliver a message more than once; an old START must not undo a later STOP."""
+    if not message_id:
+        return True
+    stmt = pg_insert(WebhookReceipt).values(provider="whatsapp", event_id=str(message_id)[:190])
+    return (await db.execute(stmt.on_conflict_do_nothing().returning(WebhookReceipt.event_id))).first() is not None
 
 
 @router.post("/webhook")
 async def receive_whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    raw = await request.body()
+    if not _from_provider(raw, request):
+        raise HTTPException(status_code=401, detail={"code": "bad_signature", "message": "Unsigned webhook call refused."})
     try:
-        payload = await request.json()
-    except Exception:
+        payload = json.loads(raw)
+    except ValueError:
         return {"ok": True, "processed": 0}
 
     messages = _extract_inbound_messages(payload if isinstance(payload, dict) else {})
     updated = 0
-    for raw_from, raw_text in messages:
-        norm = normalize_indian_phone(raw_from if raw_from.startswith("+") else f"+{raw_from}")
-        cmd = raw_text.strip().lower()
-        if not norm:
+    for raw_from, raw_text, message_id in messages:
+        phone = normalize_indian_phone(raw_from if raw_from.startswith("+") else f"+{raw_from}")
+        command = raw_text.strip().lower()
+        if not phone or command not in STOP_KEYWORDS | START_KEYWORDS or not await _first_time(db, message_id):
             continue
-        if cmd in STOP_KEYWORDS:
-            users = (await db.execute(select(User).where(User.whatsapp_phone == norm))).scalars().all()
-            for u in users:
-                u.whatsapp_opt_in = False
-                u.opt_in_updated_at = datetime.utcnow()
-                updated += 1
-            logger.info("whatsapp_opt_out", phone_suffix=norm[-4:], count=len(users))
-        elif cmd in START_KEYWORDS:
-            users = (await db.execute(select(User).where(User.whatsapp_phone == norm))).scalars().all()
-            for u in users:
-                u.whatsapp_opt_in = True
-                u.opt_in_updated_at = datetime.utcnow()
-                updated += 1
-            logger.info("whatsapp_opt_in_webhook", phone_suffix=norm[-4:], count=len(users))
-    if updated:
-        await db.commit()
+        wants = command in START_KEYWORDS
+        users = (await db.execute(select(User).where(User.whatsapp_phone == phone))).scalars().all()
+        for u in users:
+            u.whatsapp_opt_in = wants
+            u.opt_in_updated_at = datetime.utcnow()
+        updated += len(users)
+        logger.info("whatsapp_opt_change", opt_in=wants, phone_suffix=phone[-4:], count=len(users))
+    await db.commit()
     return {"ok": True, "processed": len(messages), "updated": updated}
-
