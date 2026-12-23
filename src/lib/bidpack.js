@@ -16,6 +16,18 @@ export function itemStatus(it) {
 /** States that do not count in the bid file. */
 export const NOT_IN_FILE = ['after_award', 'left_out', 'check_need'];
 
+/** Lines in reading order as [key, "Page 4", lines]; the file is named when they come from more than one. */
+export function byPage(lines) {
+  const many = new Set(lines.map((x) => x.source?.filename)).size > 1;
+  const out = new Map();
+  for (const x of lines) {
+    const key = `${x.source?.filename}-${x.source?.page}`;
+    if (!out.has(key)) out.set(key, [key, `${many && x.source?.filename ? `${x.source.filename}, page` : 'Page'} ${x.source?.page}`, []]);
+    out.get(key)[2].push(x);
+  }
+  return [...out.values()];
+}
+
 const NEEDS = { stamp_paper: 'stamp paper', notary: 'a notary', ca: 'your CA' };
 export const needsText = (needs = []) => {
   const names = needs.map((n) => NEEDS[n]).filter(Boolean);

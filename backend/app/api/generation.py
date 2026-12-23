@@ -181,6 +181,7 @@ class PackUpdate(BaseModel):
     signed_off: dict[str, bool] = Field(default_factory=dict)                        # paper id -> signed and done
     left_out: dict[str, str | None] = Field(default_factory=dict)                    # paper id -> reason; null brings it back
     needed: dict[str, bool] = Field(default_factory=dict)                            # paper id -> the user says the tender needs it
+    lines: dict[str, Literal["paper", "not_needed", "read"] | None] = Field(default_factory=dict)  # line without a paper, or the unclear pages -> what the user says
     jv: bool | None = None
     mse_claim: bool | None = None
 
@@ -226,7 +227,18 @@ async def update_bid_pack(tender_id: uuid.UUID, body: PackUpdate, db: AsyncSessi
         needed.pop(item_id, None)
         if wanted:
             needed[item_id] = True
-    options |= {"signed_off": signed, "left_out": left, "needed": needed}
+    settled = dict(options.get("lines") or {})
+    asked = {x["id"]: x for x in view.sources.get("lines") or []}
+    pages = bidpack.unread_id(view.sources) if view.sources.get("unread") else None
+    for line_id, choice in body.lines.items():
+        if line_id not in asked and line_id != pages and line_id not in settled:
+            raise HTTPException(status_code=404, detail="Line not found")
+        if choice and (choice == "read") != (line_id == pages):
+            raise HTTPException(status_code=422, detail="That choice does not fit this line.")
+        old = settled.pop(line_id, None) or {}
+        if choice:
+            settled[line_id] = {k: v for k, v in {**old, **asked.get(line_id, {})}.items() if k in ("title", "text", "doc_id", "page")} | {"as": choice}
+    options |= {"signed_off": signed, "left_out": left, "needed": needed, "lines": settled}
     options |= {k: v for k in ("jv", "mse_claim") if (v := getattr(body, k)) is not None}
     row.answers_jsonb, row.options_jsonb = answers, options
     if body.answers:
@@ -371,6 +383,7 @@ async def run_pre_submission_audit(tender_id: uuid.UUID, db: AsyncSession = Depe
     latest = (await db.execute(select(GeneratedDocument).where(GeneratedDocument.tender_id == tender_id, GeneratedDocument.tenant_id == user.tenant_id)
                                .order_by(GeneratedDocument.created_at.desc()).limit(1))).scalar_one_or_none()
     row = await service.get_pack(db, user.tenant_id, tender_id)
+    view = None
     if row is not None and row.sources_jsonb:
         view = service.View(await service.load_inputs(db, user.tenant_id, tender), row)
         checks = view.checks + await _suggestions(view, user, db)
@@ -390,7 +403,7 @@ async def run_pre_submission_audit(tender_id: uuid.UUID, db: AsyncSession = Depe
         await db.commit()
     critical = sum(f["severity"] == "critical" for f in findings)
     return {"tender_id": str(tender_id), "total_findings": len(findings), "critical_blockers": critical, "warnings": sum(f["severity"] == "warning" for f in findings),
-            "is_submission_ready": critical == 0, "findings": findings, "checks": shown}
+            "is_submission_ready": critical == 0 and (view is None or bidpack.reviewed(view.sources, view.options)), "findings": findings, "checks": shown}
 
 
 # ── Earlier versions ─────────────────────────────────────────────────

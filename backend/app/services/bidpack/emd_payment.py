@@ -26,7 +26,7 @@ _NO = re.compile(r"\bnot\s+(?:be\s+)?(?:\w+\s+)?(?:accept\w*|allow\w*|permit\w*|
 _OTHER_THAN = re.compile(r"\b(?:other\s+than|except(?:\s+for)?|apart\s+from)\b|\bany\s+other\s+(?:form|mode|manner|means)|के\s+अलावा", re.I)
 _ONLY = re.compile(r"\b(?:only|exclusively|solely|mandatorily|compulsorily)\b|केवल|मात्र|\bही\b", re.I)
 _NO_OTHER = re.compile(r"\b(?:no|any)\s+other\s+(?:\w+\s+)?(?:form|mode|manner|means|method|instrument)|अन्य\s+(?:किसी\s+)?(?:माध्यम|रूप|प्रकार)", re.I)
-_PART = re.compile(r"\b(?:balance|remaining|remainder|rest|part\s+of|excess|beyond|over\s+and\s+above|minimum\s+of|at\s+least)\b|\d+\s*%|शेष", re.I)
+_PART = re.compile(r"\b(?:balance|remaining|remainder|rest|part\s+of|excess|(?<!days\s)(?<!months\s)beyond(?!\s+(?:\w+\s+){0,4}?(?:validity|expiry))|over\s+and\s+above|(?:minimum\s+of|at\s+least)(?!\s+\(?\w+\)?\s*(?:\(\w+\s*\)\s*)?(?:days|months)))\b|\d+\s*%|शेष", re.I)
 _CLAUSE = re.compile(r"[;।]|\.\s+(?=[A-Z])|\b(?:but|however|whereas|while)\b|,?\s+and\s+(?=(?:the\s+)?(?:EMD|earnest|bid\s+security|tender\s+fee|such|no\b))", re.I)
 
 
@@ -106,6 +106,25 @@ def amounts(items: list[Any]) -> list[dict]:
                 continue
             out.setdefault(m.value, {"value": m.value, **s.cite()})
     return sorted(out.values(), key=lambda x: -x["value"])
+
+
+# "minimum 50% of earnest money or Rs. 20 lakh, whichever is less, in the shape prescribed above, and balance in the shape of a bank guarantee"
+_SHARE = re.compile(r"(?:at\s+least|minimum(?:\s+of)?|not\s+less\s+than|atleast)\s+(?P<n>\d{1,2})\s*(?:%|per\s*cent)\s+(?:of\s+)?(?:the\s+)?(?:amount\s+of\s+)?(?:the\s+)?(?:E\.?M\.?D\b\.?|earnest\s+money(?:\s+deposit)?|bid\s+security)(?P<rest>.{0,320})", re.I | re.S)
+
+
+def share(items: list[Any]) -> dict | None:
+    """{"percent": 50, "cap": 2000000 or None, ...cite}: the least part of the EMD that must be given in a form other than a bank guarantee."""
+    for s in items:
+        if not (m := _SHARE.search(s.text)):
+            continue
+        balance = re.search(r"\b(?:balance|remaining|rest)\b", m["rest"], re.I)
+        if not balance or any(w.lastgroup == "bg" for w in _WAY.finditer(m["rest"][:balance.start()])) or not any(w.lastgroup == "bg" for w in _WAY.finditer(m["rest"][balance.start():])):
+            continue
+        cap = next(iter(find_money(m["rest"][:balance.start()])), None)
+        if cap and not re.search(r"whichever\s+is\s+(?:less|lower|minimum)", m["rest"][:balance.start()], re.I):
+            continue
+        return {"percent": int(m["n"]), "cap": int(cap.value) if cap else None, **s.cite()}
+    return None
 
 
 def parts(items: list[Any]) -> dict | None:

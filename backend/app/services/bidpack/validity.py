@@ -60,6 +60,7 @@ class Period:
     start: int
     end: int
     text: str
+    months: bool = False
 
 
 def periods(text: str) -> list[Period]:
@@ -72,7 +73,7 @@ def periods(text: str) -> list[Period]:
             continue
         u = m["u"].lower()
         low, high = (7, 7) if u.startswith("week") else (30, 31) if u.startswith("month") or u in ("माह", "महीने") else (365, 366) if u.startswith("year") or u == "वर्ष" else (1, 1)
-        out.append(Period(n * low, n * high, m.start(), m.end(), m.group()))
+        out.append(Period(n * low, n * high, m.start(), m.end(), m.group(), high == 31))
     # "6 months (180 days)": the days in brackets say it exactly.
     exact = [p for i, p in enumerate(out) if i and re.fullmatch(r"[\s(\[,]*(?:i\.e\.?|or|say)?[\s(,]*", text[out[i - 1].end:p.start]) and out[i - 1].days_max > out[i - 1].days]
     return [p for i, p in enumerate(out) if not (i + 1 < len(out) and out[i + 1] in exact)]
@@ -159,7 +160,7 @@ def _read(items: list[Any]) -> list[tuple[str, dict]]:
             else:
                 start = "opening" if kind == "bid" or p.days >= 90 else "unclear"
             if start:
-                out.append((kind, {"days": p.days, "days_max": p.days_max, "from": start, "since": _since(text, a, p) if kind == "bid" else None, "weak": kind == "bid" and bool(ahead) and bool(re.search(r"rate|price|दर", text[ahead[-1][1]:ahead[-1][2]], re.I)), **s.cite()}))
+                out.append((kind, {"days": p.days, "days_max": p.days_max, "months": re.sub(r"\s+", " ", p.text).strip() if p.months else None, "from": start, "since": _since(text, a, p) if kind == "bid" else None, "weak": kind == "bid" and bool(ahead) and bool(re.search(r"rate|price|दर", text[ahead[-1][1]:ahead[-1][2]], re.I)), **s.cite()}))
         for m in re.finditer(r"valid[^.;]{0,30}?\b(?:up\s*to|till|until|through)\b", text, re.I):
             ahead = [x for x in subjects if x[1] <= m.start()]
             on = find_dates(text[m.end():m.end() + 30])
@@ -178,11 +179,41 @@ def bid_validity(items: list[Any]) -> dict | None:
     if not found:
         return None
     best = max(found, key=lambda x: x["days"])
-    out = {k: v for k, v in best.items() if k not in ("from", "since", "weak")}
+    out = {k: v for k, v in best.items() if k not in ("from", "since", "weak") and v is not None}
     # The starting point is repeated in our letters only when every place in the tender agrees on it.
     since = {x["since"] for x in found if x.get("since") and x["days"] == best["days"]}
     if len(since) == 1:
         out["since"] = since.pop()
+    if len({x["days"] for x in found}) > 1:
+        out["conflict"] = sorted({x["days"] for x in found})
+    return out
+
+
+_READ_AS = re.compile(r"(?:\bfor\b.{0,160}?[\"”“'’]\s*,?\s*(?:please\s+)?read\s*(?:as)?|\b(?:may|shall|should|to)\s+be\s+read\s+as|\b(?:amended|revised|changed|modified|extended|increased|reduced)\s+(?:from\b.{0,80}?\bto|to|as))\b(?P<new>.{0,120})", re.I | re.S)
+_BID_VALIDITY_WORDS = re.compile(rf"{_BID}(?:'?s'?)?\s+(?:offer\s+)?validity|validity(?:\s+period)?\s+(?:of|for)\s+(?:the\s+)?(?:\w+\s+)?{_BID}", re.I)
+
+
+def amended(per_document: list[list[Any]]) -> dict | None:
+    """The period of bid validity the corrigenda give, one list of sentences for each. `conflict` when they differ: we do not know which came last."""
+    found: list[dict] = []
+    for items in per_document:
+        said = None
+        for s in items:
+            text = fold_digits(s.text)
+            if not _BID_VALIDITY_WORDS.search(text) or re.search(_EMD, text, re.I):
+                continue
+            m = _READ_AS.search(text)
+            # "120 days instead of 90 days"
+            new = m["new"] if m else re.split(r"\b(?:instead|in\s+place|in\s+lieu)\s+of\b", text)[0]
+            if (ps := periods(new)) and 7 <= ps[0].days <= 1100:
+                p = ps[0]
+                said = {"days": p.days, "days_max": p.days_max, **s.cite()} | ({"months": re.sub(r"\s+", " ", p.text).strip()} if p.months else {})
+        said = said or bid_validity(items)
+        if said:
+            found.append(said)
+    if not found:
+        return None
+    out = {**found[-1], "changed": True}
     if len({x["days"] for x in found}) > 1:
         out["conflict"] = sorted({x["days"] for x in found})
     return out

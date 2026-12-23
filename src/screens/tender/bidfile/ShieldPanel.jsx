@@ -24,7 +24,7 @@ function Check({ c }) {
 
 const FIRST = 4;
 
-/** Every reason we know a bid gets rejected. "Ready" shows only when no "must fix" is open. */
+/** Every reason we know a bid gets rejected. "Ready" shows only when no "must fix" is open and every line without a paper is settled. */
 export function ShieldPanel({ tenderId, pack }) {
   const [all, setAll] = useState(false);
   const deep = useFinalCheck(tenderId);
@@ -33,15 +33,17 @@ export function ShieldPanel({ tenderId, pack }) {
   const open = [...pack.checks.filter((c) => c.severity === 'blocker'), ...pack.checks.filter((c) => c.severity === 'warning'), ...extra];
   const fine = pack.checks.filter((c) => c.severity === 'ok');
   const blockers = open.filter((c) => c.severity === 'blocker').length;
+  const ready = pack.ready && pack.reviewed !== false;
+  const unread = pack.ready && !ready;
   const drafted = pack.items.some((x) => x.ai && x.has_document && x.state !== 'left_out');
 
   return (
     <section className="panel" aria-label="Rejection check">
       <div className="panel-head">
         <h2>Before you submit</h2>
-        <Badge tone={pack.ready ? 'pass' : 'fail'} icon={pack.ready ? ShieldCheck : AlertCircle}>{pack.ready ? 'Ready to submit' : `${blockers} to fix`}</Badge>
+        <Badge tone={ready ? 'pass' : unread ? 'warn' : 'fail'} icon={ready ? ShieldCheck : unread ? AlertTriangle : AlertCircle}>{ready ? 'Ready to submit' : unread ? 'Read the lines below' : `${blockers} to fix`}</Badge>
       </div>
-      {pack.ready && (
+      {ready && (
         <div className="panel-body"><Notice tone="pass">Nothing we can check blocks this bid. Read every page once more, then sign and upload it on the portal.</Notice></div>
       )}
       {open.length > 0 && <ul className="shield-list">{(all ? open : open.slice(0, FIRST)).map((c) => <Check key={c.id} c={c} />)}</ul>}

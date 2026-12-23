@@ -25,10 +25,11 @@ _CONTRACT = re.compile(r"\b(?:the\s+)?(?:main\s+)?contractor\s*(?:\(s\)\s*)?(?:s
                        r"\b(?:at|to)\s+(?:the\s+)?site\b|\bsite\s+lab|deployed\s+(?:personnel|staff|workers)|by\s+the\s+contractor|before\s+(?:the\s+)?(?:start|commencement|commencing|signing)|start\s+of\s+(?:the\s+)?work|letter\s+of\s+acceptance|\bLOA\b|performance\s+(?:guarantee|security)|programme\s+chart|"
                        r"specialized\s+agenc|associated?\s+(?:contractor|agency)|electrical\s+contractor|completion\s+(?:of\s+(?:the\s+)?work|plan)|taking[\s-]*over|defects?\s+liability|payment\s+(?:shall|will|of|is|done)|claim\s+payment|neighbouring\s+countr|\bthe\s+lab(?:oratory)?\s+(?:shall|will|must)|gate\s+pass|genuineness|reimburs|inspected|recovery\s+of", re.I)
 # Not an ask at all: refusals, contents pages, a form's own first-person text, the department's own acts, what happens on a breach.
-_NOT_ASK = re.compile(r"\bno\s+need\s+to\b|\b[Nn]o\b[^.;]{0,60}\bneed\s+be\b|need\s+not\b|not\s+(?:be\s+)?(?:required|necessary)|\b[Ii]\s*/\s*[Ww]e\b|\bWe\s+(?:hereby|have|give|confirm|enclose)|(?i:\bprovision\s+of\s+uploading|\bif\s+awarded|if\s+work\s+is\s+awarded|right\s+to\s+verify|(?:employer|(?<!signing )authority|department|procuring\s+entity|bureau|buyer)\s+(?:shall|will|may|has|to)\s|"
+_NOT_ASK = re.compile(r"^\W*(?:[a-z]\.\s+)?(?:Have|Has|Do|Does|Did|Were|Was)\s+(?:not|never|no)\b|\bno\s+need\s+to\b|\b[Nn]o\b[^.;]{0,60}\bneed\s+be\b|need\s+not\b|not\s+(?:be\s+)?(?:required|necessary)|\b[Ii]\s*/\s*[Ww]e\b|\bWe\s+(?:hereby|have|give|confirm|enclose)|(?i:\bprovision\s+of\s+uploading|\bif\s+awarded|if\s+work\s+is\s+awarded|right\s+to\s+verify|(?:employer|(?<!signing )authority(?!\s+to\s+(?:seek|sign|obtain))|department|procuring\s+entity|bureau|buyer)\s+(?:shall|will|may|has|to)\s|"
                       r"deemed\s+to|(?<!financial )\bmeans\b(?!\s+(?:of|to)\b)|\bis\s+a\s+new\s+method)|(?i:\bseeking\s+(?:the\s+)?exemption)")
 _DOTS = re.compile(r"\.{6,}|…{3,}|_{5,}")
 _CONDITION = re.compile(r"\b(?:shall|should|must|is\s+required\s+to|are\s+required\s+to|has\s+to|having)\s+(?:also\s+|not\s+)?(?:have|be|possess|hold|meet|completed|successfully|satisfactorily)|\bminimum\b|\brequired\b|\bvalid\b|successfully\s+completed|न्यूनतम|होना\s+चाहिए|अनिवार्य", re.I)
+_ONE_CASE = re.compile(r"^\W*(?:in\s+case\s+(?:the\s+)?(?:work|financial|firm|bidder\s+is|tenderer\s+is|of\s+(?:a\s+)?(?:JV|joint|partner|propriet|private|company|firm))|if\s+the\s+(?:work|bidder\s+is|tenderer\s+is|firm\s+is))\b", re.I)
 # A line that only names a paper: an item of a list whose opening line could not be read.
 _NAMES_ONE = re.compile(r"^\W*(?:(?:self[\s-]*|duly\s+)?(?:certified|attested|notari[sz]ed|scan(?:ned)?|registered|valid|latest|audited)\s+){0,3}(?:true\s+)?(?:photo\s*)?(?:cop(?:y|ies)\b|certificate\s+(?:of|for|from)|(?:\w+\s+){0,3}certificate\b|affidavit|undertaking|declaration)|"
                         r"\bcertificates?\s+issued\s+by\b", re.I)
@@ -69,6 +70,8 @@ def strength(s: Sentence, at: tuple[int, int]) -> str | None:
         return None  # a contents page, or a line to fill in a form
     if _NOT_NOW.search(s.lead) or _NOT_NOW.search(near) or _NOT_ASK.search(near):
         return None
+    if re.search(r"\bfail(?:s|ure)?\s+(?:to|of|in)\s+(?:\w+\s+)?(?:submit|submission|furnish|upload|produc|comply)|will\s+also\s+be\s+considered", s.text[max(0, at[0] - _NEAR):at[1] + 120], re.I) and not re.search(r"\b(?:shall|must|should)\s+(?:also\s+)?(?:submit|furnish|upload|enclose|attach)", s.text[:at[0]], re.I):
+        return None  # what follows when a paper is missing
     with_bid = bool(_WITH_BID.search(near))
     if s.lead and not of_conditions(s.lead):
         if _CONTRACT.search(near) and not with_bid and not (len(s.text) < 60 and _WITH_BID.search(s.lead)):
@@ -108,6 +111,8 @@ def find(corpus: Corpus, pattern: str, strict: bool = False, unless: re.Pattern 
     for s in corpus.items:
         for m in rx.finditer(s.text):
             how = strength(s, m.span())
+            if how == ASKED and not s.lead and _ONE_CASE.match(s.text) and m.start() > 30:
+                how = MAYBE
             if how and unless is not None and s.lead and unless.search(s.text):
                 continue
             if strict and how == ASKED and not s.lead and not _WITH_BID.search(s.text) and not (_BIDDER.search(s.text) and _GIVE.search(s.text)):
