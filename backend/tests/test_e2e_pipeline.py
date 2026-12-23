@@ -62,7 +62,8 @@ def generate_sample_tender_pdf() -> bytes:
         "SECTION 3: FINANCIAL ELIGIBILITY CRITERIA\n\n"
         "Clause 3.1: Minimum Average Annual Financial Turnover\n"
         "The average annual turnover of the bidder during the last 3 financial years "
-        "(FY 2023-24, FY 2024-25, FY 2025-26) shall not be less than Rs. 15.00 Crore.\n"
+        "(FY 2023-24, FY 2024-25, FY 2025-26)\n"
+        "shall not be less than Rs. 15.00 Crore.\n"
         "The bidder must submit a turnover certificate duly certified by a Chartered Accountant.",
         fontsize=11,
     )
@@ -279,6 +280,7 @@ async def test_complete_e2e_bidding_pipeline(fake_llm):
         assert "page_number" in first_cite
         assert "bbox" in first_cite
         assert len(first_cite["bbox"]) == 4
+        assert first_cite["page_number"] == 2 and "15.00 Crore" in first_cite["snippet"]
 
         # 6. Compliance check
         comp_res = await client.post(

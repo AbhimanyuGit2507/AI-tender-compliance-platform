@@ -118,6 +118,25 @@ def find_clause_headings(text: str) -> list[str]:
     return out
 
 
+def clause_at(text: str, quote: str, start: str | None) -> str | None:
+    """The clause in force where `quote` begins inside a chunk that opens in clause `start`."""
+    def squeeze(t: str) -> str:
+        return re.sub(r"[\W_]+", "", t.lower())
+
+    at = squeeze(text).find(squeeze(quote)[:60])
+    if at < 0 or not squeeze(quote):
+        return start
+    tracker, seen = ClauseTracker(), 0
+    if start:
+        tracker._open(start)
+    for line in text.splitlines():
+        tracker.feed(line)
+        seen += len(squeeze(line))
+        if seen > at:
+            break
+    return tracker.current
+
+
 def _pieces(line: str) -> list[str]:
     """A very long line (one paragraph per line) cut at sentence ends into pieces a chunk can hold."""
     if len(line.split()) <= MIN_WORDS:
