@@ -233,7 +233,7 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
                 ids.append(k)
         mine = [k for k in ids if k in SPEC or claimed.setdefault((x.lead, k), x.title) == x.title]
         on_form = any(f["source"]["doc_id"] == x.cite["doc_id"] and f["source"]["page"] <= x.cite["page"] <= (f["source"]["page_end"] or 0) for f in forms)
-        if x.own_line and not (on_form and not re.search(r"check\s*-?\s*list|documents", x.lead, re.I)) and (not ids or not mine and "doc-epf" not in ids):
+        if x.own_line and not (on_form and not re.search(r"check\s*-?\s*list|documents|whether\s+(?:attached|enclosed|submitted|uploaded)", x.lead, re.I)) and (not ids or not mine and "doc-epf" not in ids):
             # Not known, or the list already has another line for the only paper it could be.
             twin = next((p for p in own if lists.alike(p["title"], x.title)), None)
             if twin is None and not any(lists.alike(claimed.get((x.lead, k), ""), x.title) for k in ids):
@@ -258,7 +258,7 @@ def _from_lists(corpus: tr.Corpus, forms: list[dict], asked: dict, papers: list[
     return places
 
 
-_CA_TURNOVER = r"(?:chartered\s+accountant|\b(?-i:CA)\b)[^.;]{0,160}turn\s*-?over|turn\s*-?over[^.;]{0,160}(?:chartered\s+accountant|\b(?-i:CA)\b)"
+_CA_TURNOVER = r"(?:chartered\s+accountant|\b(?-i:CA)\b)[^;]{0,220}turn\s*-?over|turn\s*-?over[^;]{0,220}(?:chartered\s+accountant|\b(?-i:CA)\b)"
 _RELIEF_LINE = re.compile(r"exempt|waive|relax|छूट", re.I)
 _SMALL_FIRM = re.compile(r"\bMS(?:E|ME)s?\b|micro\b|\bNSIC\b|udyam|\bSSI\b", re.I)
 _DEPOSIT = re.compile(r"\bE\.?M\.?D\b|earnest|bid\s+security|tender\s+(?:\w+\s+)?(?:fee|cost)|cost\s+of\s+(?:the\s+)?(?:tender|bid)", re.I)
@@ -285,9 +285,10 @@ def _to_complete_by_hand(corpus: tr.Corpus, hand: list[dict], asked: dict, paper
     for f in hand:
         about = set(f["topics"] if f["titled"] else ()) | {k for k, rx in by_spec.items() if rx.search(f["title"])}
         mine = [asked[k] for k in about if asked.get(k)] + [p for p in papers if p["id"] in about or p["id"] == "doc-key_personnel" and re.search(r"personnel|\bstaff\b|bio-?\s?data", f["title"], re.I)]
+        mine = [x for x in mine if "own_form" not in x]     # a second form is a paper of its own
         if mine:
             for x in mine:
-                x.setdefault("own_forms", []).append({"title": f["title"], "page": f["source"]["page"]})
+                x["own_form"] = {"title": f["title"], "label": f["label"], "page": f["source"]["page"]}
             continue
         num = re.search(r"\bT\s*-?\s*\d\b", f["label"])
         name = re.compile((re.escape(num.group()) if num else r"\W*".join(re.findall(r"[A-Za-z]+|\d+", f["label"]))) + r"(?![A-Za-z0-9])", re.I) if f["label"] else None
@@ -300,7 +301,7 @@ def _to_complete_by_hand(corpus: tr.Corpus, hand: list[dict], asked: dict, paper
 
 # Other words for a paper of the pack: read only to tell that a line is already covered.
 _ALSO_CALLED = [({k for k in names.split()}, re.compile(rx, re.I)) for names, rx in (
-    ("balance_sheets turnover", r"\bprofit\s+loss|\baudit|annual\s+(?:reports?|accounts)|\bIT\s+returns?|income\s*-?\s*tax|financial\s+(?:statement|information|standing|capa)"),
+    ("turnover", r"chartered\s+accountant|\b(?-i:CA)\s+certificate"), ("balance_sheets turnover", r"\bprofit\s+loss|\baudit|annual\s+(?:reports?|accounts)|\bIT\s+returns?|income\s*-?\s*tax|financial\s+(?:statement|information|standing|capa)"),
     ("constitution", r"memorandum|articles\s+of|partnership|legal\s+status|incorporat|registrar\s+of\s+compan|bye-?laws"),
     ("similar_works completion work_orders", r"\bexperience|work\s+orders?|completion|similar|performance\s+(?:certificate|report)|works?\s+(?:done|executed|carried)|\bTDS\b"),
     ("licence", r"\bregistration\b|\benlist|electrical\s+licen"), ("epf", r"\bP\.?F\.?\b|state\s+insurance|\bchallan"),
@@ -626,6 +627,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         note = _own_form(cite, note)
         blocks = spec.build(Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None, due=i.tender.closing_at, work_years=sources.get("work_years")), ctx)
         title = "Power of attorney to sign the bid" if spec.id == "authorisation" and "stamp_paper" in formal and "notary" in formal else spec.title
+        if label := ((cite or {}).get("own_form") or {}).get("label"):
+            title = f"{title} ({label})"
         finish(Item(spec.id, "standard", title, place(spec.id, spec.kind), state, note, needs=formal, source=cite, blocks=blocks, ai=spec.ai,
                     on_letterhead=spec.letterhead and not formal and ("all" if spec.id != "cover_letter" else True)), spec.third)
 
@@ -663,7 +666,7 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         spec = specs.get(p.get("spec") or "")
         docs = sorted((d for t in (spec.doc_types if spec else ()) for d in by_type.get(t, [])), key=lambda d: d.created_at, reverse=True)
         docs = docs if spec and spec.many else docs[:1]
-        it = Item(p["id"], "paper", p["title"], place(p["id"], p["kind"]), source=p["source"], attachments=[
+        it = Item(p["id"], "paper", (p.get("own_form") or p)["title"], place(p["id"], p["kind"]), source=p["source"], attachments=[
             {"id": str(d.id), "filename": d.filename, "has_file": bool(d.storage_key), "expires_on": d.expiry_date.date().isoformat() if d.expiry_date else None} for d in docs])
         if not docs:
             it.state = NEEDS_YOU
@@ -697,8 +700,8 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
 
 def _own_form(x: dict | None, note: str) -> str:
     """The tender prints a form of its own for this paper, which we could not copy."""
-    own = (x or {}).get("own_forms") or []
-    return f"The tender has its own form: {'; '.join(f'{o['title']}, page {o['page']}' for o in own[:3])}. Copy the figures into it. {note}".strip() if own else note
+    own = (x or {}).get("own_form")
+    return f"The tender has its own form: {own['title']}, page {own['page']}. Copy the figures into it. {note}".strip() if own else note
 
 
 def _cite(x: dict | None) -> dict | None:

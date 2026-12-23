@@ -43,7 +43,7 @@ _MARK = re.compile(r"\s*(?P<m>[ivx]{1,8}(?=\s+[A-Z])|\(?(?:\d{1,2}(?:\.\d{1,2}){
 # "during the last" + "7 years" broken over two lines stays one sentence.
 _LINE_MARK = re.compile(r"\n(?=[ \t]*(?:\(?\d{1,2}(?:\.\d{1,2}){0,3}[.)]\s|\(?[०-९]{1,2}[.)]\s|\(?(?:[ivx]{1,8}|[IVX]{1,8}|[a-zA-Z]|[क-ह])\)\s|(?:[ivx]{1,8}|[a-z]|[A-Z]|[क-ह])\.\s|[ivx]{1,8}\s+[A-Z]|[•●▪◦➢➤✓*–-]\s|"
                         r"\d{1,2}(?:\.\d{1,2}){0,3}\s+(?!(?:Days?|Months?|Years?|Weeks?|Lakhs?|Lacs?|Crores?|Cr|Nos\b|No\.|Hours?|Hrs|MB|KM|Km|MT|DAYS|MONTHS|YEARS)\b)[A-Z\"“\u0900-\u097f]))")
-_LIST_INTRO = re.compile(r":\s*[-–]*\s*$|\bfollowings?\b|:\s*\(\s*please\s+(?:attach|enclose|upload|submit)|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|\blist\s+of\s+(?:\w+\s+){0,2}(?:documents?|papers|enclosures)|निम्न\S*|नीचे|अधोलिखित", re.I)
+_LIST_INTRO = re.compile(r"\bwhether\s+(?:attached|enclosed|submitted|uploaded)|:\s*[-–]*\s*$|\bfollowings?\b|:\s*\(\s*please\s+(?:attach|enclose|upload|submit)|\bas\s+(?:under|below)\b|\b(?:given|listed|mentioned|stated|detailed)\s+(?:here\s*)?(?:below|under)\b|check\s*-?\s*list|\blist\s+of\s+(?:\w+\s+){0,2}(?:documents?|papers|enclosures)|निम्न\S*|नीचे|अधोलिखित", re.I)
 # What makes the list one of papers for the bid: a verb of giving, a checklist, or "Cover 1 shall contain".
 _LIST_OF_PAPERS = re.compile(r"qualification\s+information\s*:|\b(?:submit\w*|submission|upload\w*|furnish\w*|enclos\w*|attach\w*|produce|scan\w*|accompan\w*)\b|check\s*-?\s*list|प्रस्तुत|संलग्न|अपलोड|दस्तावे\S*|अभिलेख|प्रमाण\s*-?\s*पत्र|जमा|"
                              r"\b(?:cover|envelope|packet|folder|bid|tender|proposal|offer)\b[^.;]{0,60}\b(?:contain|compris|includ|consist|provid)\w*|"
@@ -123,17 +123,17 @@ class ListReader:
             lead = self._carry_on(_place(mark), said)
         elif self.levels and not opens:
             self.levels[-1].plain += 1
-            if self.levels[-1].plain > (30 if self._roman() else self.PLAIN):
+            if self.levels[-1].plain > (30 if self._settled() else self.PLAIN):
                 self.levels = []
         if opens and (not lead or re.search(r":\s*[-–]*\s*$|:\s*\(\s*please\b", said, re.I)):
             level = _Level(f"{lead} {said}".strip()[-300:])
             self.levels = [*self.levels, level] if lead else [level]
         return lead
 
-    def _roman(self) -> bool:
-        """The list has run to iii at least. "xviii" after "xvii" is no accident, whatever notes and clause numbers stand between."""
+    def _settled(self) -> bool:
+        """The list has run to iii, or a checklist to d. "xviii" after "xvii" is no accident, whatever notes and clause numbers stand between."""
         at = self.levels[0].at if self.levels else None
-        return bool(at and at[0].startswith("roman") and at[1] >= 3)
+        return bool(at and (at[0].startswith("roman") and at[1] >= 3 or at[0].startswith("letter") and at[1] >= 4 and re.search(r"check\s*-?\s*list", self.levels[0].lead, re.I)))
 
     def _carry_on(self, places: list[tuple[str, int]], said: str) -> str:
         for follows in (self._next, self._nearly_next):
@@ -148,7 +148,7 @@ class ListReader:
         top = self.levels[-1]
         inside = next((p for p in places if p[1] <= 1 and top.at and p[0] != top.at[0]), None)
         if inside is None or len(self.levels) > 3:
-            if self._roman():
+            if self._settled():
                 self.levels[-1].plain += 1
             else:
                 self.levels = []

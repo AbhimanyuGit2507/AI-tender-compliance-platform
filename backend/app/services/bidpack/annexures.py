@@ -70,7 +70,7 @@ _AFTER_AWARD = re.compile(
     r"performance\s+(?:bank\s+)?(?:guarantee|security)|(?:additional|contract)\s+performance|(?:advance|mobili[sz]ation)\s+(?:payment|advance)|"
     r"\bagreement\b|contract\s+form|letter\s+of\s+(?:acceptance|award|intent)|notice\s+to\s+proceed|work\s+order\s+form|completion\s+certificate\s+(?:form|format)|"
     r"indemnity\s+bond|running\s+(?:account\s+)?bill|secured\s+advance|retention\s+money|measurement|extension\s+of\s+time|handing\s+over|"
-    r"withholding|security\s+deposit\s+(?:release|refund)|guarantee\s+(?:for|towards|against)\s+(?:the\s+)?security\s+deposit|\bregister\W*$", re.I)
+    r"withholding|no\s+demand\s+certificate|warranty\W{0,3}(?:guarantee\s+)?cert|letter\s+of\s+indemnity|security\s+deposit\s+(?:release|refund)|guarantee\s+(?:for|towards|against)\s+(?:the\s+)?security\s+deposit|\bregister\W*$", re.I)
 _NOT_AFTER_AWARD = re.compile(r"form\s+of\s+(?:tender|bid)|integrity|joint\s+venture|\bJV\b|consorti|non[\s-]*disclosure|earnest|bid\s+security|\bEMD\b|undertak|declar|willing", re.I)
 _FINANCIAL = re.compile(r"(?:price|financial|commercial)\s+(?:bid|offer|proposal|schedule|part)|schedule\s+of\s+(?:rates|prices)|\bBOQ\b|bill\s+of\s+quantit|"
                         r"(?:rate|price)\s+(?:quoted|quotation)|quoted\s+(?:rate|price|percentage)|\b(?:rate|price|cost)\s+(?:analysis|break\s*-?\s*(?:up|down))|analysis\s+of\s+rates?|वित्तीय\s+(?:बोली|निविदा)", re.I)
@@ -303,6 +303,8 @@ def _marks(texts: list[str], furniture: set[str]) -> tuple[list[_Mark], list[tup
                         break
                     title = f"{title} {nxt}".strip()
                     j += 1
+                if not title:
+                    title = next((x for k in real[pos + 1:pos + 6] if (x := lines[k].strip()) and _SCHEDULE_FORM.search(x) and _title_like(x) and _caps(x) and not _LABELLED.match(x)), "")
                 # "TECHNICAL BID" above "Annexure-I" is the name of the form.
                 if re.fullmatch(r"\W*(?:technical|financial|price|commercial)\s+bid\W*", prev, re.I) and _caps(prev):
                     title = f"{prev.strip(' :-–')} {title}".strip()

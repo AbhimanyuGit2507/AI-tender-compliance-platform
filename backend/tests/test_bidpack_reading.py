@@ -50,7 +50,7 @@ def test_a_format_for_pre_bid_queries_is_not_a_must():
 def test_the_names_of_the_portal_folders_are_not_papers():
     s = read(HEAD + "The bidder shall upload the following documents in the Technical e-Bid:\ni. Fee details - Details of Bid processing fee and prescribed EMD\n"
              "ii. Eligibility details - Includes copies of required documents in PDF format\niii. Technical evaluation - Details of all documents needed for Technical evaluation as mentioned in this RFP\niv. Copy of drug licence")
-    assert [p["id"] for p in s["papers"] if p["spec"] is None] == ["list-copy-of-drug-licence"]
+    assert [p["id"] for p in s["papers"] if p["id"].startswith("list-")] == ["list-copy-of-drug-licence"] and s["lines"] == []
 
 
 def test_papers_only_some_bidders_need_say_so():
@@ -218,3 +218,65 @@ def test_a_plain_exemption_for_the_item_is_taken():
     s = read("EMD of Rs. 12,40,000/- is to be deposited online. Micro and Small Enterprises holding valid Udyam registration for the tendered item are exempted from payment of EMD on uploading the Udyam certificate.", i=i)
     c, items = run(i, s, options={"mse_claim": True})
     assert c["emd"].severity == "ok" and "this item" in c["emd"].detail and any(x.id == "doc-udyam" for x in items)
+
+
+# ── the lines left over ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("text,word", [
+    ("The quoting party should give a certificate to the effect that the quoted prices are the minimum.", "minimum"),
+    ("Bidders must submit duly stamped envelope with complete postal address for refund of EMD documents.", "envelope"),
+    ("The printed literature and brochure giving full technical details should be included with the technical bid.", "brochure"),
+])
+def test_an_ask_in_other_words_is_listed(text, word):
+    assert any(word in x["text"] for x in read(HEAD, text)["lines"])
+
+
+@pytest.mark.parametrize("text", [
+    "Note- In case of JV, each partner shall submit the above certificate separately.",
+    "Failure to produce the required certificates shall make the bid non-responsive.",
+    "Original documents must match the scanned copies submitted along with the bids online.",
+    "The bidder must ensure the submission of all required documents for qualification.",
+])
+def test_a_rule_about_the_papers_is_not_a_paper(text):
+    s = read(HEAD, "The bidder shall upload the following documents:\n1. Copy of PAN card\n2. " + text, text)
+    assert s["lines"] == [] and not [p for p in s["papers"] if p["id"].startswith("list-")]
+
+
+def test_what_happens_to_a_bidder_who_fails_is_no_ask():
+    s = read(HEAD + "If the bidder fails to submit the certified copy of all uploaded documents within the time specified, he shall be blacklisted or debarred for one year.")
+    assert "non_blacklisting" not in s["asked"]
+
+
+def test_a_paper_for_one_case_only_is_not_a_must():
+    _, items = items_of(HEAD + "In case work is executed for a private client the bidder shall upload TDS certificates for the payments received.")
+    assert items["doc-form_26as"].state == "check_need"
+
+
+def test_a_form_is_named_after_the_title_in_its_body():
+    _, items = items_of(HEAD, "Annexure-V\nName of the Contractor/Firm/Agency.\n\nLIST OF VEHICLES\nS.No\nMake of vehicle ____________\nWe accept all terms and conditions." + FILL)
+    assert "vehicles" in items["annexure-v"].title.lower()
+
+
+def test_a_checklist_table_names_papers():
+    s = read(HEAD, "S. No. Details Whether attached Page No.\n1. An undertaking on the letter head that the drivers have no criminal record\n2. Copy of PAN card\n")
+    assert any(p["id"].startswith("list-") and "drivers" in p["title"].lower() for p in s["papers"])
+
+
+def test_a_list_that_helps_the_bidder_submit_his_offer_is_read():
+    s = read(HEAD, "The following list is intended to help the tenderers in submitting offer which are complete.\n1. Copy of PAN card\n2. Proof of functional branch office located in Delhi NCR\n3. Self-attested copy of the RFP\n")
+    assert any("branch office" in x["text"].lower() for x in [*s["lines"], *({"text": p["title"]} for p in s["papers"])])
+
+
+@pytest.mark.parametrize("text", [
+    "Bidders shall submit offers that fully comply with the requirements of the bidding documents, including the drawings.",
+    "Sl. No. Section Particulars Volume No. 1 2 3 4 1",
+    "Drawings Volume IV",
+])
+def test_the_contents_of_the_bidding_documents_are_no_papers(text):
+    s = read(HEAD, "CHECK LIST OF DOCUMENTS\nThe set of papers is as follows.\n\n" + text + "\n")
+    assert s["lines"] == []
+
+
+def test_forms_for_after_the_work_are_not_for_the_bid():
+    _, items = items_of(HEAD, "Annexure-V\nFORMAT OF NO DEMAND CERTIFICATE\nWe have received all payments due to us under the contract. Name ________ Signature ________" + FILL)
+    assert all(x.state == "after_award" for x in items.values() if "no demand" in x.title.lower())

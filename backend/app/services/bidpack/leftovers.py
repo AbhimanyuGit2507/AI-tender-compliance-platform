@@ -16,29 +16,31 @@ from app.services.bidpack.annexures import DocPages, _caps, _title_like
 from app.services.bidpack.rules import Corpus, Sentence
 
 _PROVIDE = r"(?:bidders?|tenderers?|applicants?|firms?)\s*(?:\(s\)\s*)?(?:shall|should|must|has\s+to|have\s+to|will|are\s+required\s+to|is\s+required\s+to)\s+(?:also\s+)?provide\b"
-_GIVE = re.compile(_PROVIDE + r"|\b(?:submit(?:ted|ting|s)?|submission\s+of|upload(?:ed|ing|s)?|furnish(?:ed|ing)?|enclos(?:e|ed|ing)|attach(?:ed|ing)?|append(?:ed)?|produc(?:e|ed|ing)|accompanied|"
+_GIVE = re.compile(_PROVIDE + r"|\b(?:shall|should|must|will)\s+(?:also\s+)?give\s+(?:an?|the)\s+(?:\w+\s+)?(?:certificate|undertaking|declaration|affidavit)|\bincluded\s+(?:with|in)\s+(?:the\s+|their\s+)?(?:technical\s+)?(?:bid|offer|tender)\b|\b(?:submit(?:ted|ting|s)?|submission\s+of|upload(?:ed|ing|s)?|furnish(?:ed|ing)?|enclos(?:e|ed|ing)|attach(?:ed|ing)?|append(?:ed)?|produc(?:e|ed|ing)|accompanied|"
                    r"(?:scan(?:ned)?|photo|self[\s-]*attested|attested|certified|notari[sz]ed)\s*cop(?:y|ies)|supported\s+(?:by|with))\b|प्रस्तुत|संलग्न|अपलोड|जमा\s+(?:कर|कि)", re.I)
 _TOLD = re.compile(r"^\W*(?:upload|submit|enclose|attach|furnish|provide|scan(?:ned)?\s+cop|(?:self[\s-]*)?attested\s+cop|cop(?:y|ies)\s+of)|\((?:please\s+)?(?:self[\s-]*)?attach|\b(?:shall|must|should|will|has\s+to|have\s+to|needs?\s+to|required|requested|mandatory|compulsor\w+|to\s+be|may|please|kindly|along\s*with|together\s+with)\b|करना|करें|करनी|अनिवार्य|आवश्यक|होगा|होगी|होंगे|जाये|जाए", re.I)
 # What a hand can put in a cover. "Documents" and "bid" alone name nothing.
 _THING = re.compile(r"\bcertificates?\b|\bcards?\b|\battorney\b|\bcop(?:y|ies)\b|\bproofs?\b|\bevidences?\b|\bletters?\b|\bunder\s?takings?\b|\baffidavits?\b|\bdeclarations?\b|\blicen[cs]es?\b|\bregistrations?\b|\blists?\b|\bdetails\b|\bstatements?\b|\bcatalog\w*|\bbrochures?\b|\bleaflets?\b|\bliterature\b|\bdata\s*-?\s*sheets?\b|"
                     r"\breports?\b|\bplans?\b|\bprogrammes?\b|\bcharts?\b|\bdrawings?\b|\bdeeds?\b|\bpacts?\b|\bbonds?\b|\breturns?\b|\backnowledge?ments?\b|\breceipts?\b|\bprofiles?\b|\bCVs?\b|\bbio-?\s?data\b|\bresumes?\b|\bphotographs?\b|\bminutes\b|\bapprovals?\b|\bauthori[sz]ations?\b|\bsamples?\b|\bpresentations?\b|\bresolutions?\b|\baccounts?\b|"
-                    r"\bprofit\s+loss\b|\bannexures?\b|\bpro-?\s?formas?\b|\bforms?\b(?!\s+of\s+(?:DD|demand|bank|FDR|cheque))|\bschedules?\b|\bchecklists?\b|\bmethodology\b|\bcertifications?\b|\bwork\s+orders?\b|\bparticulars\b|\bmanuals?\b|\bspecifications?\b|\bagreements?\b|\bspecimens?\b|\bquotations?\b|प्रमाण\s*-?\s*पत्र|शपथ\s*-?\s*पत्र|घोषणा|प्रति\b|प्रतियां|प्रतियाँ|सूची|विवरण|लाइसेंस|पंजीयन|पंजीकरण|अनुबंध\s*पत्र|रसीद|प्रपत्र", re.I)
+                    r"\bprofit\s+loss\b|\benvelopes?\b(?=[^.;]{0,60}\b(?:address|refund|return))|\bannexures?\b|\bpro-?\s?formas?\b|\bforms?\b(?!\s+of\s+(?:DD|demand|bank|FDR|cheque))|\bschedules?\b|\bchecklists?\b|\bmethodology\b|\bcertifications?\b|\bwork\s+orders?\b|\bparticulars\b|\bmanuals?\b|\bspecifications?\b|\bagreements?\b|\bspecimens?\b|\bquotations?\b|प्रमाण\s*-?\s*पत्र|शपथ\s*-?\s*पत्र|घोषणा|प्रति\b|प्रतियां|प्रतियाँ|सूची|विवरण|लाइसेंस|पंजीयन|पंजीकरण|अनुबंध\s*पत्र|रसीद|प्रपत्र", re.I)
 # Enough by themselves to be a paper; the rest ("copy", "form", "details") need the clause to speak of the bid.
-_STRONG = re.compile(r"certificat|\bcards?\b|\battorney\b|\bletters?\b|\bunder\s?takings?\b|\baffidavits?\b|\bdeclarations?\b|\blicen[cs]es?\b|\blists?\b|\bstatements?\b|\bcatalog|\bbrochure|\bleaflet|\bliterature\b|\bdata\s*-?\s*sheet|\breports?\b|\bdeeds?\b|\bpacts?\b|\bbonds?\b|\bprofiles?\b|\bCVs?\b|\bbio-?\s?data\b|\bphotograph|"
+_STRONG = re.compile(r"certificat|\bstamped\s+envelope|\bcards?\b|\battorney\b|\bletters?\b|\bunder\s?takings?\b|\baffidavits?\b|\bdeclarations?\b|\blicen[cs]es?\b|\blists?\b|\bstatements?\b|\bcatalog|\bbrochure|\bleaflet|\bliterature\b|\bdata\s*-?\s*sheet|\breports?\b|\bdeeds?\b|\bpacts?\b|\bbonds?\b|\bprofiles?\b|\bCVs?\b|\bbio-?\s?data\b|\bphotograph|"
                      r"\bminutes\b|\bpresentation|\bresolution|\bsamples?\b|\bmethodology\b|\bwork\s+orders?\b|\bparticulars\b|\bdrawings?\b|\bprogrammes?\b|\bplans?\b|\bcharts?\b|\bprofit\b|\bproofs?\b|\bevidences?\b|प्रमाण\s*-?\s*पत्र|शपथ|घोषणा|सूची|लाइसेंस|विवरण|प्रति", re.I)
 _MONEY = re.compile(r"\bE\.?M\.?D\b|earnest|bid[\s-]*secur|बयाना|धरोहर|अमानत|(?:tender|bid|document|processing)\s+(?:\w+\s+)?(?:fee|cost)|cost\s+of\s+(?:the\s+)?(?:tender|bid)|\bdemand\s+draft|\bUTR\b|\bchallan|\bBOQ\b|bill\s+of\s+quantit|(?:price|financial)\s+(?:bid|part|proposal|schedule)|"
                     r"performance\s+(?:bank\s+)?(?:guarantee|security)|security\s+deposit|\bbank\s+guarantee|\bPBG\b|\brates?\s+(?:quoted|in\s+figures)", re.I)
 # "Earnest money in the form of a demand draft..." is the fee, and the fee has its own item.
 _INSTRUMENT = re.compile(r"in\s+the\s+(?:form|shape|amount)\s+(?:of|specified)|demand\s+draft|pay\s+order|\bFDR\b|fixed\s+deposit|surety\s+bond", re.I)
+_CHECKLIST = re.compile(r"check\s*-?\s*list|whether\s+(?:attached|enclosed)", re.I)
+_MUST_HAVE = re.compile(r"\b(?:must|should|shall)\s+have\b", re.I)
 _LATER = re.compile(r"running\s+(?:account\s+)?bill|\bbills?\b|\binvoice|\bweekly\b|\bper\s+month|\bmonthly\b|\b(?:every|each)\s+(?:month|day|week|fortnight)|fortnight|\bdaily\b|engineer[\s-]*in[\s-]*charge|\bsite\s+(?:engineer|office|register)|before\s+(?:the\s+)?(?:start|commenc|payment|releas|signing)|(?:start|commencement)\s+of\s+(?:the\s+)?work|"
                     r"\bpayments?\b|\brelease\b|\breimburs|\bLOA\b|letter\s+of\s+(?:acceptance|award|intent)|work\s+order\s+is|\bL-?1\b|lowest\s+(?:bidder|tenderer|evaluated)|successful|selected\s+(?:bidder|agency|firm|contractor)|awarded|after\s+(?:the\s+)?(?:award|completion)|on\s+completion|handing\s+over|as[\s-]*built|"
                     r"defects?\s+liability|warranty\s+(?:period|card|certificate)|\bextension\s+of\s+time|\bEOT\b|\barbitrat|\bdispute|\bworkmen|\blabou?rers?\b|\baccident|\binsurance\s+polic|\bsub-?\s?contract|test\s+(?:certificates?|results?|reports?)\s+(?:of|for|from)\s+(?:the\s+)?(?:material|cement|steel)|\bdispatch|\bconsign|\bdeliver(?:y|ed)\b|सफल|मासिक|देयक|भुगतान", re.I)
-_OTHERS = re.compile(r"\b(?:employer|(?<!signing\s)(?<!sanctioning\s)(?<!issuing\s)(?<!competent\s)authority|department|client|institute|university|corporation|owner|purchaser|buyer|bureau|company|committee|GeM|NIC|bank)\s+(?:shall|will|may|reserves|has\s+the\s+right)\b(?!\s+not\s+(?:accept|consider))|\bprovided\s+by\s+the\s+(?:department|employer|client|owner)|\bdigital\s+signature|\bDSC\b|"
+_OTHERS = re.compile(r"\bVolume\s+(?:No\b|[IVX]+\b)|^\W*drawings?\W*[IVX]*\W*$|\bfully\s+comply\s+with\s+the\s+requirements|\b(?:employer|(?<!signing\s)(?<!sanctioning\s)(?<!issuing\s)(?<!competent\s)authority|department|client|institute|university|corporation|owner|purchaser|buyer|bureau|company|committee|GeM|NIC|bank)\s+(?:shall|will|may|reserves|has\s+the\s+right)\b(?!\s+not\s+(?:accept|consider))|\bprovided\s+by\s+the\s+(?:department|employer|client|owner)|\bdigital\s+signature|\bDSC\b|"
                      r"false|forged|fabricat|misrepresent|\bforfeit|\bblacklisted\s+(?:for|if)|\bpenal|\bwithdraw|\brevised\s+bid|help\s*desk|\bmy\s+space\b|\bpassword\b|\bcorrigend|\bwill\s+be\s+(?:rejected|evaluated|opened|examined|scrutin)|\bclarification|\bcanvass|\bimplies\s+that|\bdeemed\b|\bany\s+deviation|\bscrutiny\b|\bbid\s+summary\b|\backnowledge?ment\s+(?:number|of\s+the\s+submission)|\btender\s+folder|\binstructions?\s+(?:provided|for\s+online)|\b(?:other|another|any\s+other)\s+language|\bqueries\b|\bthe\s+documents\s+as\s+(?:asked|per)|"
                      r"\ball\s+information\s+called|\bcomplete\s+details\s+called|\bread\s+(?:all|the|this)\b|\b(?:must|should|shall)\s+(?:go\s+through|ensure\s+to|not\b)|\bget\s+ready\b|\bin\s+advance\b|\bforming\s+part\b|\blowest\s+(?:two|three|bidder)|\bon\s+demand\b|\bmeans?\b|\bshall\s+mean\b|\bsecurity\s+staff|\bsign\s+the\s+agreement|seal\s*(?:&|and)\s*signature|\bdiscrepanc|\bfill\s+in\s+all|\bshould\s+tally|\bcan\s+be\s+(?:seen|downloaded|obtained)|\bquote\s+(?:his|their|the)\b|\bclaims?\s+submitted|\bactual\s+progress|\brevised\s+programme|\bfollow\s+the\s+check|\bhelp\s+page\b|\bBidders\s+Address\s+Format|\bdoes\s+not\s+upload|\bonly\s+be\s+submitted\s+after|^\W*(?:Mandating|Seeking)\b|\bbuyer\s+added\b|\bbid\s+due\s+date\s+falls|\bshould\s+be\s+valid\s+at\s+the\s+time|\bdetails\s+have\s+been\s+completed|\bNon\s*-?submission\b|\b(?:totally|fully)\s+enclosed|\bshall\s+be\s+considered\s+as\s+incomplete|\bminimum\s+50\s?%", re.I)
 _FORM_TALK = re.compile(r"\bI\s*/\s*we\b|\bwe\s+(?:hereby|have|are|understand|agree|undertake|confirm|declare)\b|\bI\s+(?:hereby|have|am|undertake|declare)\b|\b(?:my|our)\s+(?:firm|company|knowledge|bid)\b|hereinafter|_{5,}|\.{6,}|…{3,}", re.I)
 _BID_ONLY = re.compile(r"\b(?:the\s+)?(?:e-?\s?)?(?:bids?|tenders?|offers?|proposals?)\s+(?:documents?\s+)?(?:shall|should|must|are|is|has|have|will|may|can)\s+(?:only\s+)?(?:to\s+)?(?:be\s+)?(?:submitted|uploaded)\b", re.I)
-_BIDDER = re.compile(asking._BIDDER.pattern + r"|\bcontractors?\b|\bvendors?\b|\bagenc(?:y|ies)\b|\bsuppliers?\b|ठेकेदार|संविदाकार", re.I)
+_BIDDER = re.compile(asking._BIDDER.pattern + r"|\bquoting\s+part(?:y|ies)\b|\bcontractors?\b|\bvendors?\b|\bagenc(?:y|ies)\b|\bsuppliers?\b|ठेकेदार|संविदाकार", re.I)
 _GENERIC = {"requir", "releva", "suppor", "necess", "essent", "mentio", "follow", "above", "below", "other", "such", "said", "any", "all", "docume", "separa", "sheet", "enclos", "furnis", "upload", "submit", "attach", "produc", "provid", "bidder", "tender", "bids", "bid", "contra", "agency", "along", "technic", "techni", "origin", "scanne", "shall",
             "should", "must", "will", "may", "not", "are", "has", "have", "been", "same", "also", "the", "and", "for", "with", "online", "portal", "cover", "envelo", "packet", "each", "every", "page", "pages", "signed", "seal", "sealed", "stampe", "self", "attest", "prescr", "given", "per", "clause", "sectio", "annexu", "form", "forms",
             "format", "profor", "append", "schedu", "copy", "copies", "proof", "eviden", "detail", "list", "statem", "certif", "certi", "duly", "filled", "fill", "date", "time", "last", "before", "eligib", "criter", "qualif", "condit", "terms", "inform", "indica", "specif", "state", "case", "only", "their", "his", "its", "which", "that", "from", "being", "well", "note", "please", "bidders", "biddin", "hard", "soft", "physic", "mandat", "compul", "receip", "file", "pdf", "wise", "these", "this", "there", "etc", "name", "number", "valid", "issued", "issue", "submis", "comple", "import", "combin", "whose", "than", "more", "both", "part", "parts", "data"}
@@ -76,6 +78,8 @@ def key(text: str) -> str:
 def _uncovered(text: str, covered: Callable[[str], bool], of_bid: bool) -> bool:
     """A thing named in the line has no paper. "PAN card, GST certificate and an indemnity bond": the bond."""
     for part in _CUT.split(re.sub(r"\b(profit)\s*(?:&|and)\s*(loss)", r"\1 \2", text, flags=re.I)):
+        if part and re.search(r"\bstamped\s+envelope", part, re.I):
+            return True
         if not part or not (_THING if of_bid else _STRONG).search(part) or covered(part) or _MONEY.search(part) and not lists.RATE_ANALYSIS.search(part):
             continue
         if {w for w in lists.words(part)} - _GENERIC:
@@ -94,9 +98,9 @@ def _asks(s: Sentence, text: str, near: bool, listed: bool) -> bool:
     # "Submit an affidavit: I/We undertake that..." asks; the words of a form alone do not.
     if (words := _FORM_TALK.search(text)) and _GIVE.search(text[:words.start()]) and _STRONG.search(text[:words.start()]):
         text = text[:words.start()]
-    if len(text) < 6 or _BROKEN_HINDI.search(text) or _MONEY.search(text[:110]) and _INSTRUMENT.search(text) or _FORM_TALK.search(text) or _OTHERS.search(text) or lists.FOLDER.search(text) or asking.not_now(text):
+    if len(text) < 6 or _BROKEN_HINDI.search(text) or _MONEY.search(text[:110]) and _INSTRUMENT.search(text) or _FORM_TALK.search(text) or _OTHERS.search(text) or lists.FOLDER.search(text) or lists.RULE.search(text) or asking.not_now(text):
         return False
-    if s.lead and lists.for_the_bid(s.lead) and not asking.of_conditions(s.lead):
+    if s.lead and lists.for_the_bid(s.lead) and not asking.of_conditions(s.lead) and (_is_row(text) or _GIVE.search(text) or _CHECKLIST.search(s.lead) and _MUST_HAVE.search(text) or not _SENTENCE.search(text[:80])):
         return not _LATER.search(text[:160])
     if s.lead and (asking.not_now(s.lead) or asking.under_contract(s.lead) or _LATER.search(s.lead)):
         return False
@@ -107,7 +111,7 @@ def _asks(s: Sentence, text: str, near: bool, listed: bool) -> bool:
         return False
     if _LATER.search(text) or asking.under_contract(text):
         return False
-    if with_bid or asking._BIDDER.search(text):
+    if with_bid or asking._BIDDER.search(text) or re.search(r"\bquoting\s+part", text, re.I):
         return True
     # No word on who gives it, or the contractor does. Where the tender lists its papers that is the bidder; in the specifications it is the supplier.
     return near and (len(text) < 160 or bool(_BIDDER.search(text)))
@@ -204,7 +208,11 @@ def find(corpus: Corpus, docs: list[DocPages], forms: list[dict], titles: list[s
         if on_form and not s.lead and not asks_on_form and at not in listing or at in bad_pages or _plain(s.text)[-60:] in opening:
             continue
         for text in _rows(s.text):
-            if _asks(s, text, at in asked_on, at in listing) and _uncovered(text, covered, bool(at in listing or s.lead and lists.for_the_bid(s.lead) or asking._WITH_BID.search(text))):
+            wanted = _asks(s, text, at in asked_on, at in listing)
+            # A row of a checklist that names no paper still wants a proof: "Bidder must have its own office in Mumbai".
+            if wanted and s.lead and _CHECKLIST.search(s.lead) and not s.detail and _MUST_HAVE.search(text) and not covered(text) and not _MONEY.search(text):
+                keep(s.doc_id, s.page, text)
+            elif wanted and _uncovered(text, covered, bool(at in listing or s.lead and lists.for_the_bid(s.lead) or asking._WITH_BID.search(text))):
                 keep(s.doc_id, s.page, text)
     for (doc_id, page), text in pages.items():
         if (doc_id, page) not in bad_pages and _TO_SIGN.search(text):

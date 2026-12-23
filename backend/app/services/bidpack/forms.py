@@ -419,7 +419,7 @@ PAPERS: list[PaperSpec] = [
     PaperSpec("oem_letter", "Manufacturer's authorisation letter", r"(?:manufacturer|OEM|principal)s?[’']?s?\s+authori[sz]ation|authori[sz]ation[^.;]{0,30}\b(?:from|of|by)\s+(?:the\s+)?(?:\w+\s+){0,2}(?:manufacturer|OEM)|\bMAF\b"),
     PaperSpec("key_personnel", "Key staff: names, qualifications and experience", r"key\s+(?:personnel|staff|persons)|bio-?\s?data|curriculum\s+vitae|\bCVs?\s+of", strict=True),
     PaperSpec("litigation", "Litigation history or no-litigation declaration", r"litigation\s+(?:history|details|certificate|undertaking|declaration)|(?:no|details\s+of|pending|history\s+of)\s+(?:any\s+)?litigation", strict=True),
-    PaperSpec("epf", "EPF and ESIC registration", r"ईपीएफ|भविष्य\s+निधि|\bEPF\b|\bESIC?\b|state\s+insurance|provident\s+fund", ("epf_esic",)),
+    PaperSpec("epf", "EPF and ESIC registration", r"ईपीएफ|भविष्य\s+निधि|\bEPF\b|\bESIC?\b|\bP\.\s?F\.?\s|state\s+insurance|provident\s+fund", ("epf_esic",)),
     PaperSpec("iso", "ISO certificate", r"\bISO\s*[-:]?\s*(?:9001|14001|45001|18001|27001)", ("iso_cert",)),
     PaperSpec("integrity_pact", "Integrity Pact, in the department's own form", r"integrity\s+(?:pact|agreement)"),
     PaperSpec("mii", "Local content (Make in India) declaration", r"local\s+content|make\s+in\s+india"),
