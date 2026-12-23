@@ -25,7 +25,7 @@ _DOC_RE = re.compile(rf"\b{_DOC}\b", re.I)
 
 # Words that bring in a condition of another kind, or narrow what counts. A piece with one of these is not mere proof.
 _CONDITION_RE = re.compile(
-    r"\b(?:only|alone|solely|exclusively|purely|entirely|except|excluding|unless|other\s+than|not\s+older|not\s+below|own(?:s|ed|ership)?|lease\w*|machin\w+|plants?|equipment|engineers?(?!\s*-?\s*in\s*-?\s*charge)|staff|personnel|employees|office|"
+    r"\b(?:(?:no|without|any|nil)\s+(?:\w+\s+)?loss(?:es)?|positive|only|alone|solely|exclusively|purely|entirely|except|excluding|unless|other\s+than|not\s+older|not\s+below|own(?:s|ed|ership)?|lease\w*|machin\w+|plants?|equipment|engineers?(?!\s*-?\s*in\s*-?\s*charge)|staff|personnel|employees|office|"
     r"itrs?|income\s*-?\s*tax\s+returns?|tax\s+audit|litigation|arbitration|black\s*-?\s*list\w*|debar\w*|undertaking|affidavit|declaration|authori[sz]ation|licen[cs]es?|solvency|iso|"
     r"insurance|third\s+party|collector|treasury|district|branch|quantit\w+|capacity|sample|demo\w*|presentation|agreement\s+with|mou|manufactur\w+|oem|make\s+in\s+india|holding|subsidiar\w*|parent|"
     r"lender|credit|satisfactory\s+performance|months?|weeks?|days|years?\s+old|at\s*least|minimum|maximum|less\s+than|more\s+than|exceed\w*|each|every|all\s+the)\b|\d\s*%", re.I)

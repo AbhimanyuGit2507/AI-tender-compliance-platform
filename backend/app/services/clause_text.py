@@ -21,7 +21,7 @@ WORD_NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "sev
 _NUM_WORDS = "|".join(sorted(WORD_NUM, key=len, reverse=True))
 
 _ABBREV = re.compile(r"(?:\b(?:rs|no|nos|cl|sr|sl|viz|ltd|pvt|dr|mr|st|govt|dept|approx|min|max|i\.e|e\.g|m/s|para|"
-                     r"art|sec|cr|lac|dt|dtd)|\b[a-z]|(?<!\w)(?:रु|रू|सं|क्र|नं))$", re.I)
+                     r"art|sec|cr|lac|dt|dtd)|(?<!&)(?<!& )\b[a-z]|(?<!\w)(?:रु|रू|सं|क्र|नं))$", re.I)
 
 
 def fmt_inr(v: float | int | None) -> str:
@@ -173,9 +173,9 @@ _WINDOW_RE = re.compile(
     rf"(?:last|previous|preceding|past|immediate(?:ly)?|पिछले|विगत|गत)\s+(?:[a-zऀ-ॿ]+\s+){{0,2}}?"
     rf"(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?(?:\s+|-)(?:[a-zऀ-ॿ]+\s+){{0,3}}?(?:years?|yrs?|वर्ष|वर्षों|साल)", re.I)
 # "during 5 (five) years prior to the date of issue of the notice"
-YEARS_PRIOR_RE = re.compile(rf"\b(?:during|within|in)\s+(?:the\s+)?(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:years?|yrs?)\s+(?:immediately\s+)?(?:prior\s+to|preceding|before)\b", re.I)
+YEARS_PRIOR_RE = re.compile(rf"\b(?:during|within|in)\s+(?:the\s+)?(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:years?|yrs?)\s+(?:immediately\s+)?(?:prior\s+to|preceding|before|ending|ended)\b", re.I)
 _FY_RE = re.compile(r"(?<!\d)(20\d\d)\s*[-–/]\s*(20\d\d|\d\d)(?!\d)")
-_YEAR_END_RE = re.compile(r"(?:31(?:st)?\s*(?:of\s+)?mar(?:ch)?,?\s*|31[./-]0?3[./-])(20\d\d)", re.I)
+_YEAR_END_RE = re.compile(r"(?:31(?:st)?\s*(?:of\s+)?mar(?:ch)?,?\s*|31\s*मार्च,?\s*|31\s*[./-]\s*0?3\s*[./-]\s*)(20\d\d)", re.I)
 
 
 def window_years(text: str) -> int | None:
@@ -248,6 +248,9 @@ def turnover_years(text: str, bid_date: date | None, default_n: int = 3) -> Year
 
 _MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
                                        "dec"), start=1)}
+_HI_MONTHS = {"जनवरी": "jan", "फरवरी": "feb", "मार्च": "mar", "अप्रैल": "apr", "मई": "may", "जून": "jun", "जुलाई": "jul", "अगस्त": "aug", "सितंबर": "sep", "सितम्बर": "sep",
+              "अक्टूबर": "oct", "अक्तूबर": "oct", "नवंबर": "nov", "नवम्बर": "nov", "दिसंबर": "dec", "दिसम्बर": "dec"}
+_HI_MONTH_RE = re.compile("|".join(_HI_MONTHS))
 _DATE_RES = (
     re.compile(r"(?<!\d)(?P<y>20\d\d)-(?P<m>\d{1,2})-(?P<d>\d{1,2})(?!\d)"),
     re.compile(r"(?<!\d)(?P<d>\d{1,2})\s*[./-]\s*(?P<m>\d{1,2})\s*[./-]\s*(?P<y>20\d\d)(?!\d)"),
@@ -262,7 +265,7 @@ _TIME_RE = re.compile(r"^[\s,()]*(?:(?:at|upto|up\s+to|till|by|before|time)\b[\s
 
 def find_dates(text: str | None) -> list[datetime]:
     """Indian-format dates (day first) in the order they appear, with the time when one follows the date."""
-    t = squash(text)
+    t = _HI_MONTH_RE.sub(lambda m: _HI_MONTHS[m.group(0)], squash(text))
     hits: dict[int, tuple[int, datetime]] = {}
     for rx in _DATE_RES:
         for m in rx.finditer(t):

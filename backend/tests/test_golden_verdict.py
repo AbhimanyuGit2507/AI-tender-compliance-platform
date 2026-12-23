@@ -11,10 +11,12 @@ from app.services.verdict import assess, make_context
 from tests.golden_verdict.cases import CASES, CR, PAN, Case, cert, req, tender, work
 from tests.golden_verdict.clause_kit import Q, X
 from tests.golden_verdict.fresh_clauses import FRESH_1, FRESH_2, FRESH_3, FRESH_4, FRESH_5, FRESH_6
+from tests.golden_verdict.fresh_seven import FRESH_7
 from tests.golden_verdict.ordinary import ORDINARY
 from tests.golden_verdict.real_clauses import REAL
 from tests.golden_verdict.reviewed import REVIEWED
 from tests.golden_verdict.second_blind import ORDINARY_2, TRAPS_2
+from tests.golden_verdict.third_blind import THIRD
 from tests.golden_verdict.traps import ALTERNATIVES, RELIEF, TRAPS
 
 LETTER = {"ELIGIBLE": "E", "NOT_ELIGIBLE": "N", "CONDITIONALLY_ELIGIBLE": "O", "PROFILE_INCOMPLETE": "O"}
@@ -122,6 +124,15 @@ def test_the_second_blind_set_has_no_wrong_answer():
         assert sum(1 for _, e, v in got if e == v) / len(got) >= floor, [g for g in got if g[1] != g[2]]
 
 
+@pytest.mark.parametrize("book, floors", [(THIRD, (0.91, 0.91)), (FRESH_7, (0.93, 1.0))], ids=["third blind", "fresh 7"])
+def test_books_of_quoted_notices_have_no_wrong_answer(book, floors):
+    """Raise the floors, never lower them."""
+    for cases, floor in zip((book.ordinary, book.traps), floors):
+        got = [(c.name, c.expect, LETTER[run(c).verdict]) for c in cases]
+        assert [g for g in got if g[2] not in (g[1], "O")] == []
+        assert sum(1 for _, e, v in got if e == v) / len(got) >= floor, [g for g in got if g[1] != g[2]]
+
+
 def test_demo_tender_clauses_decide():
     iso = Q("ISO 9001", "The contractor must possess valid ISO 9001:2015 certificate from an accredited body as on bid closing date.")
     ladder = X("Bidders must have completed 1 similar pipeline project of ≥ ₹38.88 Cr (80%), or 2 projects each ≥ ₹24.30 Cr (50%), or 3 projects each ≥ ₹19.44 Cr (40%).")
@@ -148,8 +159,8 @@ INSIDE = ("from works in this district", "in coastal areas", "from foreign clien
 
 def test_a_condition_added_to_a_clause_that_passes_is_noticed():
     missed_sentence, missed_words, tried = [], [], 0
-    for book in BOOKS.values():
-        for c in book.ordinary:
+    for book in (*BOOKS.values(), THIRD, FRESH_7):
+        for c in (*book.ordinary, *(book.traps if book is THIRD else ())):
             if len(c.reqs) != 1 or run(c).verdict != "ELIGIBLE":
                 continue
             base = c.reqs[0].exact_snippet.rstrip(" .")

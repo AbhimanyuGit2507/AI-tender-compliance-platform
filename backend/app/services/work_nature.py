@@ -27,7 +27,8 @@ _T: dict[str, tuple[str, ...]] = {
     "irrigation": (r"irrigation", r"canals?", r"dams?", r"barrages?", r"weirs?", r"embankments?", r"distributar\w+",
                    r"nahar", r"bandh", r"सिंचाई", r"नहर", r"बांध", r"बाँध", r"anicuts?"),
     "electrical": (r"electri\w*", r"sub\s*-?\s*stations?", r"transformers?", r"transmission\s+lines?", r"street\s*lights?",
-                   r"\b(?:lt|ht|ehv)\s+lines?", r"wiring", r"feeders?", r"switch\s*gears?", r"d\.?\s*g\.?\s+sets?", r"diesel\s+generat\w+", r"generating\s+sets?", r"\brmu\b", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
+                   r"\b(?:lt|ht|ehv)(?:\s*/\s*(?:lt|ht))?\s+(?:overhead\s+|over\s+head\s+)?lines?", r"\b(?:lt|ht)\s+(?:under\s*-?\s*ground\s+)?cables?", r"\bdtcs?\b", r"wiring", r"feeders?", r"switch\s*gears?", r"d\.?\s*g\.?\s+sets?", r"diesel\s+generat\w+", r"generating\s+sets?", r"\brmu\b", r"vidyut\w*", r"विद्युत\w*", r"बिजली"),
+    "steel": (r"steel\s+(?:structures?|girders?|truss\w*|sheds?|bridges?)", r"structural\s+steel", r"\bpeb\b", r"girders?"),
     "solar": (r"solar", r"photo\s*voltaic", r"सोलर", r"सौर"),
     "railway": (r"permanent\s+way", r"track\s+(?:linking|laying|renewal)", r"gauge\s+conversion", r"\bohe\b",
                 r"railway\s+(?:track|siding|line)s?"),
@@ -45,7 +46,7 @@ _RX = {k: re.compile("|".join(p if p[0] in "\\[(" or ord(p[0]) > 127 else rf"\b{
        for k, v in _T.items()}
 
 LABEL = {"road": "road", "bridge": "bridge", "building": "building", "water_supply": "water supply",
-         "sewerage": "sewer and drainage", "irrigation": "irrigation", "electrical": "electrical", "solar": "solar",
+         "sewerage": "sewer and drainage", "irrigation": "irrigation", "electrical": "electrical", "steel": "steel structure", "solar": "solar",
          "railway": "railway track", "hvac_mechanical": "lift, AC or fire-fighting", "it": "IT",
          "facility_services": "manpower or housekeeping", "horticulture": "horticulture", "supply": "supply",
          "consultancy": "consultancy", "transport": "transport", "civil": "civil"}
@@ -56,8 +57,8 @@ _REPAIR_RE = re.compile(r"\brepairs?\b|\brenovation\b|\bmaintenance\b|\brehabili
 # "Construction of school building at Ring Road, Pune": what follows the place word names the place, not the work.
 _PLACE_RE = re.compile(r"\s(?:at|near|opposite|opp\.?|behind|adjacent\s+to|adjoining|along|situated|located|"
                        r"within|under)\s", re.I)
-_DEF_RE = re.compile(r"similar\s+(?:nature\s+(?:of\s+)?)?(?:completed\s+)?works?\b[^.;]{0,40}?\b(?:means?|shall\s+mean|"
-                     r"is\s+defined\s+as|are\s+defined\s+as|refers?\s+to|includes?|:)\s*(?P<d>.{5,400})", re.I | re.S)
+_DEF_RE = re.compile(r"similar\s*\*?\s+(?:nature\s+(?:of\s+)?)?(?:completed\s+)?(?:works?|orders?|contracts?|services?|jobs?)\b[^.;]{0,40}?\b(?:means?|(?<=similar\sworks\s)are\s+(?=construction|supply|providing|laying|execution|erection|repair|maintenance|design|installation)|shall\s+mean|"
+                     r"(?:shall|will)\s+be\s+(?:considered|treated|taken|deemed)\s+as|is\s+defined\s+as|are\s+defined\s+as|refers?\s+to|includes?|:(?!\s*(?:the\s+|a\s+)?(?:bidders?|tenderers?|contractors?|agency|firm|applicants?)\b))\s*(?P<d>.{5,400})", re.I | re.S)
 _PREP_RE = re.compile(r"\s(?:of|in|for|to|on)\s", re.I)
 _EXTRA_RE = re.compile(r"\b(?:including|along\s+with|together\s+with|with)\b", re.I)
 
@@ -131,7 +132,7 @@ def outside(name: str, category: str | None, definitions: list[str]) -> bool:
         return False
     for d in definitions:
         core = _EXTRA_RE.split(re.split(r"(?<=[a-z)])[.;](?:\s|$)", _ROAD_BRIDGE_RE.sub("bridge", d))[0], maxsplit=1)[0]
-        items = [i for i in re.split(r",|/|\bor\b|\band\b|&", core, flags=re.I) if re.search(r"[a-z\u0900-\u0963]{3}", i, re.I)]
+        items = [i for i in re.split(r",|/|\bor\b|\band\b|&", core, flags=re.I) if re.search(r"[a-z\u0900-\u0963]{3}", i, re.I) and (_kinds(i) or _things(i))]      # "launching / de-launching of": an act, no kind
         kinds = [_kinds(i) for i in items]
         if not items or _OPEN_LIST_RE.search(core) or not all(kinds) or any("civil" in k or k & have for k in kinds):
             return False
@@ -171,7 +172,52 @@ def same_words(name: str, wanted: str | None) -> bool:
     return any(p in pairs for p in zip(a, a[1:]))
 
 
-def compare(name: str, category: str | None, need: Nature) -> tuple[bool, str]:
+# What was done to the thing. "Supply of steel structure" is not "erection of steel structure".
+_ACTS = {"build": r"construct\w*|erect\w*|fabricat\w*|lay(?:ing)?\b|install\w*|launch\w*|execut\w*|commission\w*|provid\w*|fix\w*|sitc|\bsetc\b|work\b|works\b|निर्माण",
+         "supply": r"suppl\w*|procure\w*|purchase\w*|sitc|आपूर्ति", "mend": r"repair\w*|renovat\w*|maint\w*|refurbish\w*|rehabilit\w*|paint\w*|upgrad\w*|up\s*-?\s*gradation|रखरखाव|मरम्मत|अनुरक्षण",
+         "advise": r"consult\w*|design\w*|survey\w*|\bdpr\b|audit\w*|inspect\w*|supervis\w*", "hire": r"hir(?:e|ing)|rent\w*|lease\w*"}
+_ACT_RX = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _ACTS.items()}
+_PLAIN_WORDS = _WEAK_WORDS | frozenset("""civil general other others etc building's fabrication fabricating erecting erect launching de execution executing executed successful successfully mean means composite consisting comprising
+running over under open field fields job jobs contract contracts order orders carried out done completed including any all or and associated allied related miscellaneous misc misc. minor major small big main area areas premises campus
+mentioned technical qualification above below said this that it its government govt department state central public sector undertaking nature""".split())
+
+
+def _acts(text: str) -> set[str]:
+    return {k for k, rx in _ACT_RX.items() if rx.search(text)}
+
+
+def _things(text: str) -> list[str]:
+    return [w for w in _named(text) if w not in _PLAIN_WORDS and len(w) > 1]
+
+
+def same_thing(name: str, wanted: str | None, tender_title: str | None = None) -> bool:
+    """
+    The work names the very thing the tender's words name: one item of an "or" list is enough, every word of an item is
+    needed. "Erection of steel structure for farm house" is "fabrication and erection of steel structure".
+    """
+    text = re.sub(r"[“”\"‘’'*]", " ", re.split(r"(?<=[a-z)])[.;](?:\s|$)", wanted or "", maxsplit=1)[0])
+    text = re.split(r"\b(?:including|along\s+with|together\s+with|with|having|mentioned|as\s+per|carried\s+out|executed|done|(?:of|having)\s+(?:a\s+)?(?:value|cost)|costing|valu(?:ed|ing))\b", text, maxsplit=1, flags=re.I)[0]
+    if not text.strip():
+        return False
+    # "HT/LT overhead lines" is "HT overhead lines / LT overhead lines".
+    text = re.sub(r"\b([A-Z]{2,4})/([A-Z]{2,4})\s+((?:[a-z]+\s+)?[a-z]+)", r"\1 \3 / \2 \3", text)
+    have, seen = set(_named(name)), set(_things(name))
+    acts, asked = _acts(name), _acts(text) or _acts(tender_title or "")
+    if asked and acts and not acts & asked and not (asked == {"mend"} and "build" in acts):
+        return False
+    if "mend" in acts and "build" not in acts and "mend" not in asked | _acts(tender_title or ""):
+        return False
+    # In a supply the goods are the last word: "supply of hostel furniture" is a supply of furniture.
+    goods = _things(name)[-1:] if "supply" in acts & asked and not re.search(r"\b(?:for|to|with|of)\b", re.split(r"\bof\b", name, maxsplit=1, flags=re.I)[-1], re.I) else None
+    for item in re.split(r",|/|;|\bor\b", text, flags=re.I):
+        words = _things(item)
+        # One word alone is enough only when it is what the work's own name starts from.
+        if words and all(w in have for w in words) and (len(words) > 1 or _things(name)[:1] == words or goods == words) and seen:
+            return True
+    return False
+
+
+def compare(name: str, category: str | None, need: Nature, work_is_repair: bool = False) -> tuple[bool, str]:
     """(is_similar, reason). False means "cannot count this work without a person looking", with the reason."""
     have = nature_of(name)
     kinds, from_list = set(have.kinds), False
@@ -192,6 +238,6 @@ def compare(name: str, category: str | None, need: Nature) -> tuple[bool, str]:
         if kinds & need.kinds:
             return False, f"it is listed as {Nature(frozenset(kinds)).label} work and the tender needs {need.label} work"
         return False, f"it is {Nature(frozenset(kinds)).label} work and the tender needs {need.label} work"
-    if have.repair and not need.repair:
+    if have.repair and not need.repair and not work_is_repair:
         return False, "it is a repair or maintenance work and the tender is for new work"
     return True, ""

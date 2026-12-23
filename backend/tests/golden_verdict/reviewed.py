@@ -87,7 +87,7 @@ c("hindi similar","E",S("विगत 5 वर्षों में एक स�
 c("hindi similar short","N",S("विगत 5 वर्षों में एक समान कार्य जिसकी लागत रु. 6 करोड़ से कम न हो, पूर्ण किया हो।","समान कार्य का अनुभव"),facts=[W(3*CR,date="2026-06-30")])
 c("aggregate value of works","E",S("Similar works of aggregate value not less than Rs. 10 Crore completed in last 3 years."),facts=[W(6*CR,date="2025-06-30"),W(6*CR,date="2025-07-30",name="CC road Satara")])
 c("private work; govt only","O",S("The bidder should have executed one similar work of Rs. 8 crore in Central/State Government or PSU during last 7 years."),facts=[W(9*CR,client="Lodha Developers Ltd")])
-c("pvt tds clause ","O",S("One similar work of Rs. 8 crore in last 7 years. Experience of private works shall not be considered."),facts=[W(9*CR,client="Lodha Developers Ltd")])
+c("pvt tds clause ","N",S("One similar work of Rs. 8 crore in last 7 years. Experience of private works shall not be considered."),facts=[W(9*CR,client="Lodha Developers Ltd")])
 c("electrical composite","O",S("One similar work of Rs. 8 crore completed in last 7 years including electrical and fire fighting works under a composite contract."),facts=[bld(9*CR)],t=tender(title="Construction of hostel building including electrical works"))
 c("location state restricted","O",S("One similar work of Rs. 8 crore completed in last 7 years within the State of Uttarakhand."),facts=[W(9*CR)])
 c("work must be 1 yr defect-free","O",S("One similar work of Rs. 8 crore completed in last 7 years and in satisfactory operation for minimum one year after completion."),facts=[W(9*CR,date="2026-11-15")])
