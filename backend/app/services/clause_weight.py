@@ -19,7 +19,7 @@ a an the this that these those such said same it its they them their he his who 
 of in on at to for by with from into onto upon within during since until till upto up about around towards toward per between among over under after before
 and or but also too further furthermore moreover additionally besides plus hereby herewith therein thereon
 is are was were be been being am has have having had do does did done shall should will would must may might can could need needs needed
-good sound strong healthy robust fair satisfactory satisfactorily successful successfully suitable proper appropriate adequate sufficient reasonable genuine clear clearly valid correct true actual complete full overall general generally
+duly please kindly good sound strong healthy robust fair satisfactory satisfactorily successful successfully suitable proper appropriate adequate sufficient reasonable genuine clear clearly valid correct true actual complete full overall general generally
 overall specific particular various different concerned relevant respective related corresponding necessary requisite essential mandatory compulsory required requirement requirements desired applicable available existing prevailing usual normal
 minimum least following above below mentioned stated given specified prescribed described listed detailed indicated noted referred enumerated aforesaid foregoing hereinafter herein respectively
 standing position status strength health soundness stability background footing record records history profile capability capacity capable ability competence competent competency
@@ -32,6 +32,7 @@ bidder bidders bidder's tenderer tenderers tenderer's contractor contractors con
 bid bids tender tenders nit rfp rft eoi offer offers proposal proposals quotation notice document documents documentary submission submit submits submitted submitting furnish furnished furnishing upload uploaded uploading enclose enclosed attach attached provide provided produce produced
 statement statements report reports audit audited audits balance sheet sheets account accounts certificate certificates certification proof evidence copy copies letter letters form forms format annexure appendix schedule number numbers no nos sr sl serial reference ref id udin udid unique code page pages file along
 accountant chartered auditor auditors statutory seal signature signed
+application applications applying enclosure enclosures attested self notarised notarized scanned legible photocopy photocopies xerox stamped stamp fill filled filling enter entered mention mentioning write written
 total sum amount amounts value values figure figures rs inr rupees lakh lakhs crore crores
 को का की के ने से में पर तक तथा और एवं व जो जिस जिन वह यह इस इन उन उक्त इसे उसे उन्हें हेतु लिए द्वारा रूप नाम प्रति प्रतियां प्रतियाँ उपलब्ध कराना करानी कराने कराए चाहिए चाहिये है हैं हो होना होनी होने हों था थे थी रहा रहे रही रहना जाना जाए जाएं जाती जाता
 निम्न निम्नलिखित नीचे ऊपर उपर्युक्त उपरोक्त उल्लिखित उल्लेखित वर्णित दर्शाए दर्शाई दर्शित तिथि तारीख दिनांक अंतिम जमा प्रस्तुत निविदा निविदाएं निविदाओं बोली अंत समाप्त दौरान अवधि संबंधित सम्बन्धित संबंध कंपनी कम्पनी फर्म संस्था बोलीदाता आवेदक निविदाकार निविदादाता

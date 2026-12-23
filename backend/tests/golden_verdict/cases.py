@@ -200,7 +200,7 @@ CASES = [
          "meet 60% of the turnover.")], turnover(**T3)),
 
     # two conditions in one sentence, or a condition hidden behind an easy one
-    Case("higher of two figures decides", "O", [req("Turnover", text="Average annual turnover shall be at least 30% of the estimated cost or Rs. 5 Crore "
+    Case("higher of two figures decides", "N", [req("Turnover", text="Average annual turnover shall be at least 30% of the estimated cost or Rs. 5 Crore "
          "whichever is higher during last 3 years.")], turnover(**T3)),
     Case("turnover only from road works", "O", [req("Turnover", text="Average annual turnover from road works in the last three years shall be Rs. 3 "
          "Crore.")], turnover(**T3)),

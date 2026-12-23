@@ -36,3 +36,27 @@ def is_institute(client: str | None) -> bool:
 def is_public(client: str | None) -> bool:
     """"Metro Builders Pvt Ltd" is not a public body, whatever else its name holds."""
     return bool(_PUBLIC_RE.search(client or "")) and not _PRIVATE_RE.search(client or "")
+
+
+# Kinds of client a clause may ask for by name: how the clause says it, and how the name of such a client looks.
+_KINDS = (
+    ("a teaching or research institution", r"institut(?:e|ion)s?|universit(?:y|ies)|colleges?|schools?", _INSTITUTE_RE),
+    ("a hospital", r"hospitals?|medical\s+colleges?|health\s*care\s+(?:units?|centres?)", re.compile(r"\b(?:hospitals?|aiims|jipmer|esic|medical|health|clinic|nursing)\b", re.I)),
+    ("a bank", r"banks?", re.compile(r"\b(?:bank|sbi|rbi|nabard)\b", re.I)),
+    ("the railways", r"(?:indian\s+)?railways?", re.compile(r"\b(?:rail\w*|rites|ircon|rvnl|dfccil|konkan|metro)\b", re.I)),
+)
+_BEFORE_KIND = r"(?:(?:large|reputed|any|the|autonomous|academic|educational|research|technical|medical|central|state|national|government|govt\.?|nationali[sz]ed|scheduled|public\s+sector|private|of|other|residential)\s+)*"
+
+
+# What may follow the client in such a clause. Anything else ("... or any PSU", "college building") may widen or change it.
+_AFTER_KIND_RE = re.compile(r"\s*(?:$|[.;:]|,?\s*(?:as\s+(?:follows|under|below|detailed)|during|within|in\s+the\s+(?:last|past)|over\s+the|costing|of\s+value|worth|valu\w+|completed|executed|each|having|with|not\s+less)\b)", re.I)
+
+
+def kind_asked(text: str) -> tuple[str, re.Pattern] | None:
+    """"similar works in any of the universities or colleges": the one kind of client the works must be for. None when others will do as well."""
+    for name, said, looks in _KINDS:
+        one = rf"{_BEFORE_KIND}(?:{said})"
+        m = re.search(rf"\b(?:works?|services?|contracts?|experience)\s+(?:in|for|with|at|to)\s+{one}(?:\s*(?:/|,|&|\bor\b|\band\b)\s*{one})*(?:\s+of\s+repute)?", text, re.I)
+        if m and _AFTER_KIND_RE.match(text[m.end():]):
+            return name, looks
+    return None
