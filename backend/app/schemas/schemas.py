@@ -374,6 +374,10 @@ class CreditBalanceResponse(BaseModel):
     daily_free_available: bool = False
     company_doc_reads_used: int = 0
     company_doc_reads_limit: int = 0
+    expires_at: str | None = None  # when the first credits run out, and how many of them are unused
+    expiring_credits: int = 0
+    annual_pass: dict = {}  # {"active": bool, "expires_at": str | None}
+    credits_owed: int = 0  # spent credits of payments that were refunded or disputed
 
 
 class LedgerItem(BaseModel):
@@ -383,7 +387,7 @@ class LedgerItem(BaseModel):
     tender_title: str | None
     operation_type: str
     stage: str | None  # read | eligibility | bid_file | question
-    kind: str  # charge | free | refund | topup | bonus | adjustment
+    kind: str  # charge | free | refund | topup | bonus | adjustment | reversal | expiry | transfer
     delta: int
     reason: str | None
     balance_after: int

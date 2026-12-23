@@ -122,6 +122,8 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
     from app.services.jobs import _session
 
     today = date.fromisoformat(payload["date"]) if payload and payload.get("date") else today_ist()
+    from app.services.credit_expiry import run_credit_expiry
+    await run_credit_expiry()  # first, so its warnings go out in this run's email
     created = 0
     async with _session() as db:
         for r in await collect(db, today):
@@ -174,63 +176,5 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
             await db.execute(update(Notification).where(Notification.id.in_(sent_ids))
                              .values(emailed_at=datetime.now(timezone.utc)))
             await db.commit()
-
-        # Credit pack expiry warnings (30d & 7d before PaymentOrder validity ends)
-        await _send_credit_expiry_reminders(db, today, email_svc)
     logger.info("reminders_done", created=created, emails=emails)
     return {"created": created, "emails": emails}
-
-
-async def _send_credit_expiry_reminders(db, today: date, email_svc) -> int:
-    from app.models import EmailLog, PaymentOrder
-    sent = 0
-    try:
-        rows = (
-            await db.execute(
-                select(PaymentOrder, Tenant)
-                .join(Tenant, Tenant.id == PaymentOrder.tenant_id)
-                .where(
-                    PaymentOrder.status == "paid",
-                    PaymentOrder.paid_at.is_not(None),
-                    Tenant.credit_balance > 0,
-                )
-            )
-        ).all()
-        for order, tenant in rows:
-            expiry_date = (order.paid_at + timedelta(days=int(order.validity_days or 365))).date()
-            left = (expiry_date - today).days
-            if left not in (30, 7):
-                continue
-            rel = f"credit_expiry:{order.order_id}:{left}d"
-            seen = (
-                await db.execute(
-                    select(EmailLog.id).where(
-                        EmailLog.template_type == "credit_expiry",
-                        EmailLog.related_id == rel,
-                    ).limit(1)
-                )
-            ).first()
-            if seen is not None:
-                continue
-            users = (
-                await db.execute(
-                    select(User).where(
-                        User.tenant_id == tenant.id,
-                        User.email.is_not(None),
-                        User.is_anonymous.is_(False),
-                    )
-                )
-            ).scalars().all()
-            for u in users:
-                res = await email_svc.send_credit_expiry_email(
-                    u.email,
-                    tenant.name or "your company",
-                    int(min(tenant.credit_balance, order.credits_to_grant)),
-                    expiry_date.strftime("%d %b %Y"),
-                    tenant_id=tenant.id,
-                )
-                if res.get("success"):
-                    sent += 1
-    except Exception as exc:
-        logger.warning("credit_expiry_reminder_failed", error=str(exc)[:200])
-    return sent

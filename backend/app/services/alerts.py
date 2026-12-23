@@ -152,7 +152,7 @@ async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> d
             .join(User, User.id == SavedSearch.user_id)
             .where(SavedSearch.email_digest.is_(True), User.email.is_not(None), User.is_anonymous.is_(False),
                    User.tender_alerts_opt_in.is_(True),
-                   SavedSearch.tenant_id.in_(credits_svc.paid_tenant_ids()))
+                   SavedSearch.tenant_id.in_(credits_svc.customer_tenant_ids()))
             .order_by(SavedSearch.created_at)
         )).all()
     by_user: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)

@@ -3,7 +3,6 @@ BidKaro — Plans, Pricing & Credit Ledger Router
 GET /api/plans         — Outcome-oriented tender packs (₹199, ₹499, ₹999)
 GET /api/plans/credits — Current tenant credits & AI spend ledger
 """
-from datetime import datetime, timedelta
 import hashlib
 import hmac
 import uuid
@@ -172,6 +171,9 @@ async def get_credit_balance(
     )
     total_spend = spend_res.scalar() or 0.0
 
+    first_out = next((lot for lot in await credits_svc.open_lots(db, user.tenant_id) if lot.expires_at), None)
+    pass_until = await credits_svc.entitled_until(db, user.tenant_id, credits_svc.UNLIMITED_ALERTS)
+
     return CreditBalanceResponse(
         tenant_id=tenant.id,
         plan_tier=tenant.plan_tier,
@@ -181,6 +183,10 @@ async def get_credit_balance(
         daily_free_available=await credits_svc.daily_free_available(db, user.tenant_id),
         company_doc_reads_used=await credits_svc.company_doc_reads_used(db, user.tenant_id),
         company_doc_reads_limit=get_settings().company_doc_reads_per_day,
+        expires_at=first_out.expires_at.isoformat() + "Z" if first_out else None,
+        expiring_credits=first_out.remaining if first_out else 0,
+        annual_pass={"active": pass_until is not None, "expires_at": pass_until.isoformat() + "Z" if pass_until else None},
+        credits_owed=await credits_svc.credits_owed(db, user.tenant_id),
     )
 
 
@@ -212,18 +218,11 @@ async def consume_credits():
 
 # ── Razorpay Payment Gateway Endpoints ─────────────────────────────────────
 
+# Every id a pack can be bought by (its own and its aliases), from PLANS above.
 PACK_CONFIG: dict[str, dict] = {
-    "single": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": CREDIT_VALIDITY_DAYS},
-    "single_pack": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": CREDIT_VALIDITY_DAYS},
-    "topup_100": {"title": "Single Tender Pass", "plan_tier": "single_pack", "price_inr": 199.0, "credits": 100, "validity_days": CREDIT_VALIDITY_DAYS},
-    "active": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": CREDIT_VALIDITY_DAYS},
-    "growth": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": CREDIT_VALIDITY_DAYS},
-    "growth_pack": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": CREDIT_VALIDITY_DAYS},
-    "topup_500": {"title": "Active Bidder 5-Tender Pack", "plan_tier": "growth_pack", "price_inr": 499.0, "credits": 500, "validity_days": CREDIT_VALIDITY_DAYS},
-    "pro": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": CREDIT_VALIDITY_DAYS},
-    "enterprise": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": CREDIT_VALIDITY_DAYS},
-    "pro_contractor": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": CREDIT_VALIDITY_DAYS},
-    "topup_1500": {"title": "Enterprise EPC 15-Tender Pack", "plan_tier": "pro_contractor", "price_inr": 999.0, "credits": 1500, "validity_days": CREDIT_VALIDITY_DAYS},
+    alias: {"title": p.name, "plan_tier": p.tier_id, "price_inr": float(p.price_inr), "credits": p.credits,
+            "validity_days": p.validity_days}
+    for p in PLANS for alias, tier_id in _PLAN_ALIAS_MAP.items() if tier_id == p.tier_id
 }
 
 
@@ -534,12 +533,17 @@ async def verify_razorpay_payment(
                         payment_method = pay_data.get("method")
                         rzp_status = pay_data.get("status")
                         rzp_amount = pay_data.get("amount")
+                        if rzp_status == "refunded":
+                            raise HTTPException(status_code=400, detail={
+                                "code": "payment_refunded", "message": "This payment was refunded, so no credits were added."})
                         if rzp_status == "failed":
                             order.status = "failed"
                             await db.commit()
                             raise HTTPException(status_code=400, detail="Payment failed at Razorpay gateway")
                         if rzp_amount is not None and int(rzp_amount) < order.amount_paise:
                             raise HTTPException(status_code=400, detail="Captured payment amount mismatch")
+                        if rzp_status != "captured":  # "authorized" is only a hold: the money is not ours yet
+                            return _verify_pending(order)
             except httpx.RequestError as exc:
                 # Never credit an unconfirmed payment: the webhook (or the next verify) settles it.
                 logger.warning("razorpay_payment_fetch_error", error=str(exc), order_id=body.razorpay_order_id)
@@ -548,11 +552,8 @@ async def verify_razorpay_payment(
         if not _demo_checkout_allowed():
             raise HTTPException(status_code=403, detail="Demo checkout verification is disabled on this server")
 
-    idempotency_key = f"rzp-{body.razorpay_payment_id}"
-    existing_tx = await db.execute(
-        select(CreditLedgerEntry).where(CreditLedgerEntry.idempotency_key == idempotency_key)
-    )
-    if existing_tx.scalar_one_or_none():
+    settled = await credits_svc.settle_purchase(db, order, body.razorpay_payment_id, payment_method, "razorpay_purchase")
+    if settled is None:
         return {
             "status": "success",
             "message": "Payment already processed",
@@ -568,46 +569,20 @@ async def verify_razorpay_payment(
             "payment_method": order.payment_method or payment_method,
         }
 
-    now = datetime.utcnow()
-    credits_to_add = int(order.credits_to_grant)
-    amount_inr = float(order.amount_inr)
-    expiry_date = now + timedelta(days=int(order.validity_days or CREDIT_VALIDITY_DAYS))
-    invoice_no = f"INV-{now.strftime('%Y%m')}-{uuid.uuid4().hex[:6].upper()}"
-
-    tenant.credit_balance = (tenant.credit_balance or 0) + credits_to_add
-    tenant.plan_tier = order.plan_id
-
-    order.status = "paid"
-    order.payment_id = body.razorpay_payment_id
-    order.payment_method = payment_method
-    order.invoice_no = invoice_no
-    order.paid_at = now
-
-    ledger_entry = CreditLedgerEntry(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        operation_type="razorpay_purchase",
-        credits_delta=credits_to_add,
-        cost_inr=amount_inr,
-        expires_at=expiry_date,
-        idempotency_key=idempotency_key,
-    )
-    db.add(ledger_entry)
-
     await log_audit_event(
         action="payments.razorpay_captured",
         tenant_id=user.tenant_id,
         user_id=user.user_id,
         resource_type="credit_ledger",
-        resource_id=str(ledger_entry.id),
+        resource_id=str(settled.ledger_id),
         details={
             "razorpay_order_id": body.razorpay_order_id,
             "razorpay_payment_id": body.razorpay_payment_id,
-            "credits_added": credits_to_add,
-            "amount_inr": amount_inr,
-            "new_balance": tenant.credit_balance,
-            "invoice_no": invoice_no,
-            "plan_tier": tenant.plan_tier,
+            "credits_added": order.credits_to_grant,
+            "amount_inr": float(order.amount_inr),
+            "new_balance": settled.balance,
+            "invoice_no": order.invoice_no,
+            "plan_tier": order.plan_id,
             "payment_method": payment_method,
             "mode": order.mode,
         },
@@ -625,14 +600,14 @@ async def verify_razorpay_payment(
         "idempotent": False,
         "new_balance": tenant.credit_balance,
         "plan_tier": tenant.plan_tier,
-        "credits_added": credits_to_add,
-        "invoice_no": invoice_no,
+        "credits_added": order.credits_to_grant,
+        "invoice_no": order.invoice_no,
         "payment_id": body.razorpay_payment_id,
         "order_id": body.razorpay_order_id,
         "amount_inr": order.amount_inr,
         "plan_title": order.plan_name,
         "payment_method": payment_method,
-        "expires_at": expiry_date.isoformat(),
+        "expires_at": settled.expires_at.isoformat(),
     }
 
 
@@ -782,13 +757,6 @@ async def razorpay_webhook(
 
     if event in ("payment.captured", "order.paid") and payment_id:
         try:
-            idempotency_key = f"rzp-{payment_id}"
-            existing = await db.execute(
-                select(CreditLedgerEntry).where(CreditLedgerEntry.idempotency_key == idempotency_key)
-            )
-            if existing.scalar_one_or_none():
-                return {"status": "received", "idempotent": True}
-
             if not rzp_order_id:
                 return {"status": "ignored", "reason": "no_order_id"}
             order_res = await db.execute(
@@ -806,61 +774,71 @@ async def razorpay_webhook(
             if paid_paise is None or int(paid_paise) < order.amount_paise:
                 logger.error("razorpay_webhook_underpayment", order_id=rzp_order_id, paid=paid_paise, expected=order.amount_paise)
                 return {"status": "ignored", "reason": "underpayment"}
-            t_id = order.tenant_id
-            credits_to_add = int(order.credits_to_grant)
-            amount_inr = float(order.amount_inr)
-            plan_tier = order.plan_id
-            validity_days = int(order.validity_days or CREDIT_VALIDITY_DAYS)
-
-            tenant_res = await db.execute(select(Tenant).where(Tenant.id == t_id).with_for_update())
-            tenant = tenant_res.scalar_one_or_none()
-            if tenant:
-                now = datetime.utcnow()
-                expiry_date = now + timedelta(days=validity_days)
-                invoice_no = f"INV-{now.strftime('%Y%m')}-{uuid.uuid4().hex[:6].upper()}"
-                tenant.credit_balance = (tenant.credit_balance or 0) + credits_to_add
-                tenant.plan_tier = plan_tier
-                order.status = "paid"
-                order.payment_id = payment_id
-                order.payment_method = payment_method
-                order.invoice_no = order.invoice_no or invoice_no
-                order.paid_at = now
-                entry = CreditLedgerEntry(
-                    id=uuid.uuid4(),
-                    tenant_id=t_id,
-                    operation_type="razorpay_webhook",
-                    credits_delta=credits_to_add,
-                    cost_inr=amount_inr,
-                    expires_at=expiry_date,
-                    idempotency_key=idempotency_key,
-                )
-                db.add(entry)
-                await log_audit_event(
-                    action="payments.razorpay_webhook_captured",
-                    tenant_id=t_id,
-                    resource_type="credit_ledger",
-                    resource_id=str(entry.id),
-                    details={
-                        "razorpay_order_id": rzp_order_id,
-                        "razorpay_payment_id": payment_id,
-                        "credits_added": credits_to_add,
-                        "amount_inr": amount_inr,
-                        "payment_method": payment_method,
-                    },
-                    db=db,
-                )
-                await db.commit()
-                logger.info("razorpay_webhook_processed_successfully", payment_id=payment_id)
-                await send_receipt_once(db, order)
+            settled = await credits_svc.settle_purchase(db, order, payment_id, payment_method, "razorpay_webhook")
+            if settled is None:
+                return {"status": "received", "idempotent": True}
+            await log_audit_event(
+                action="payments.razorpay_webhook_captured",
+                tenant_id=order.tenant_id,
+                resource_type="credit_ledger",
+                resource_id=str(settled.ledger_id),
+                details={
+                    "razorpay_order_id": rzp_order_id,
+                    "razorpay_payment_id": payment_id,
+                    "credits_added": order.credits_to_grant,
+                    "amount_inr": float(order.amount_inr),
+                    "payment_method": payment_method,
+                },
+                db=db,
+            )
+            await db.commit()
+            logger.info("razorpay_webhook_processed_successfully", payment_id=payment_id)
+            await send_receipt_once(db, order)
         except HTTPException:
             raise
         except Exception as e:
-            # 500 makes Razorpay retry; the retry credits exactly once through the rzp-{payment_id} ledger key.
-            await db.rollback()
-            logger.error("razorpay_webhook_processing_error", error=str(e), payment_id=payment_id)
-            raise HTTPException(status_code=500, detail={"code": "webhook_processing_failed"})
+            await _webhook_failed(db, e, payment_id)
+
+    if event in _REVERSAL_EVENTS:
+        kind, entity_name = _REVERSAL_EVENTS[event]
+        entity = payload.get("payload", {}).get(entity_name, {}).get("entity", {})
+        ref, reversed_payment, amount = entity.get("id"), entity.get("payment_id"), entity.get("amount")
+        if not ref or not reversed_payment or not amount:
+            return {"status": "ignored", "reason": "incomplete_event"}
+        give_back = event in ("payment.dispute.won", "refund.failed") or (
+            event == "payment.dispute.closed" and not entity.get("amount_deducted"))
+        try:
+            apply = credits_svc.return_reversal if give_back else credits_svc.reverse_payment
+            reversal = await apply(db, ref, kind, reversed_payment, int(amount))
+            await log_audit_event(
+                action=f"payments.{event}", tenant_id=reversal.tenant_id, resource_type="payment_reversal",
+                resource_id=str(reversal.id),
+                details={"ref": ref, "razorpay_payment_id": reversed_payment, "amount_paise": int(amount),
+                         "status": reversal.status, "credits_taken": reversal.credits_taken,
+                         "credits_owed": reversal.credits_owed},
+                db=db,
+            )
+            await db.commit()
+        except Exception as e:
+            await _webhook_failed(db, e, reversed_payment)
 
     return {"status": "received"}
 
 
+# Razorpay event -> (reversal kind, payload entity). refund.created is only a request: the money moves on
+# refund.processed. A dispute holds the credits from the day it is opened until it is won.
+_REVERSAL_EVENTS = {
+    "refund.processed": ("refund", "refund"),
+    "refund.failed": ("refund", "refund"),
+    "payment.dispute.created": ("dispute", "dispute"),
+    "payment.dispute.lost": ("dispute", "dispute"),
+    "payment.dispute.won": ("dispute", "dispute"),
+    "payment.dispute.closed": ("dispute", "dispute"),
+}
 
+
+async def _webhook_failed(db: AsyncSession, exc: Exception, payment_id: str) -> None:
+    """500 makes Razorpay retry; every ledger key is unique, so a retry never credits or debits twice."""
+    await db.rollback()
+    logger.error("razorpay_webhook_processing_error", error=str(exc), payment_id=payment_id)
+    raise HTTPException(status_code=500, detail={"code": "webhook_processing_failed"})
