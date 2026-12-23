@@ -201,7 +201,8 @@ h2 > .co-file-icon { margin-top: 0; }
   .co-works thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .co-works, .co-works tbody, .co-works tr, .co-works td { display: block; }
   .co-works tr { position: relative; padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--rule); }
-  .co-works td { padding: 2px 0; border: 0; text-align: left; overflow-wrap: anywhere; }
+  .co-works tr > td { padding: 2px 0; border: 0; text-align: left; overflow-wrap: anywhere; }
   .co-works td[data-label]:not(:first-child)::before { content: attr(data-label) ': '; color: var(--ink-3); font-size: var(--t-xs); }
+  .co-works tr > td.right { text-align: left; }
   .co-works .co-actions { justify-content: flex-start; padding-top: var(--s-1); }
 }
