@@ -19,10 +19,11 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deadlines import closing_text
-from app.models import CompanyFact, ComplianceResult, Tender, TenderDocument, TenderRequirement
+from app.models import BOQItem, CompanyFact, ComplianceResult, Tender, TenderDocument, TenderRequirement
 from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
 from app.services.clause_split import clause_at, norm_ref, refs_in
+from app.services.compliance_rules import UNCONFIRMED
 from app.services.dates_parse import find_dates
 from app.services.llm_router import LLMResponse, LLMTier, LLMUnavailableError, get_llm_router
 from app.services.money_parse import find_money, fold_digits, header_scale
@@ -59,6 +60,9 @@ UNREAD_NOTE = {
     "hi": "निविदा के {n} पृष्ठ पढ़े नहीं जा सके ({pages})। उत्तर वहां हो सकता है।",
     "hinglish": "Tender ke {n} page padhe nahi ja sake ({pages}). Jawab wahan ho sakta hai.",
 }
+MAX_BOQ_ROWS = 8
+_BOQ = re.compile(r"\b(boq|quantit|rate|item|schedule)|मात्रा|दर", re.I)
+_BOQ_WORDS = frozenset("boq quantity item rate schedule price amount total cost unit work supply providing bid emd submit deadline date day page".split())
 _LANGUAGE_RULE = {
     "en": "Write in plain English that a small contractor understands at once.",
     "hi": "Write in simple Hindi (Devanagari). Keep numbers, rupee amounts, dates and clause numbers exactly as in the source.",
@@ -75,11 +79,16 @@ class Source:
     bbox: list[float] | None = None
     quote: str | None = None  # set when the words were already verified at read time
     chunk: RetrievedChunk | None = None
+    where: str | None = None  # "boq": a row of the BOQ table, which has no page
+
+    @property
+    def citable(self) -> bool:
+        return bool(self.page_number or self.where)
 
     def citation(self, snippet: str) -> dict[str, Any]:
         clause = clause_at(self.text, snippet, self.clause_ref) if self.chunk else self.clause_ref
         return {"page_number": self.page_number, "clause_ref": clause, "snippet": snippet[:MAX_SNIPPET],
-                "doc_id": self.doc_id, "bbox": self.bbox}
+                "doc_id": self.doc_id, "bbox": self.bbox, **({"where": self.where} if self.where else {})}
 
 
 @dataclass
@@ -130,6 +139,41 @@ async def _fact_sources(db: AsyncSession, tender: Tender) -> list[Source]:
     return out
 
 
+def _number(value: Any) -> str:
+    whole, _, part = f"{float(value):.4f}".rstrip("0").rstrip(".").partition(".")
+    return _inr(whole)[1:] + (f".{part}" if part else "")
+
+
+async def _boq_sources(db: AsyncSession, tender: Tender, question: str) -> list[Source]:
+    """BOQ rows whose item number or words the question names. The user's own rates are never included."""
+    asked = {t for t in tokens(question) if t not in STOPWORDS and t not in _BOQ_WORDS and (len(t) > 2 or t.isdigit())}
+    items = (await db.execute(select(BOQItem).where(BOQItem.tender_id == tender.id, BOQItem.tenant_id == tender.tenant_id)
+                              .order_by(BOQItem.created_at, BOQItem.id).limit(3000))).scalars().all() if asked or _BOQ.search(question) else []
+    numbers = set(re.findall(r"(?<![\w.])\d+(?:\.\d+)*(?![\w.])", question))
+    ranked = []
+    for item in items:
+        words = set(tokens(item.description))
+        score = 5 * bool(item.item_no and item.item_no.strip() in numbers) + sum(
+            1 for t in asked if t in words or len(t) > 4 and any(w.startswith(t[:-1]) or len(w) > 4 and t.startswith(w[:-1]) for w in words))
+        if score:
+            ranked.append((score, item))
+    ranked.sort(key=lambda x: -x[0])
+    best = ranked[0][0] if ranked else 0
+    out = []
+    for score, i in ranked[:MAX_BOQ_ROWS]:
+        if score < best / 2:
+            break
+        parts = [f"BOQ item {i.item_no}: {i.description[:600]}" if i.item_no else i.description[:600]]
+        if i.quantity is not None:
+            parts.append(f"Quantity: {_number(i.quantity)} {i.unit or ''}".strip())
+        if i.estimated_rate:
+            parts.append(f"Department's estimated rate: ₹{_number(i.estimated_rate)}" + (f" per {i.unit}" if i.unit else ""))
+        if i.is_modified_by_corrigendum:
+            parts.append("Changed by a corrigendum")
+        out.append(Source(". ".join(parts) + ".", None, f"BOQ item {i.item_no}" if i.item_no else "BOQ", str(i.doc_id) if i.doc_id else None, where="boq"))
+    return out
+
+
 async def _requirement_sources(db: AsyncSession, tender: Tender, paid: bool) -> tuple[list[Source], list[str]]:
     """(citable requirements, notes without a page). Results of the check are included only when it was paid for."""
     reqs = (await db.execute(
@@ -161,7 +205,7 @@ async def _requirement_sources(db: AsyncSession, tender: Tender, paid: bool) -> 
 
 async def _company_notes(db: AsyncSession, tender: Tender) -> list[str]:
     facts = (await db.execute(
-        select(CompanyFact).where(CompanyFact.tenant_id == tender.tenant_id, CompanyFact.verification_status != "rejected")
+        select(CompanyFact).where(CompanyFact.tenant_id == tender.tenant_id, CompanyFact.verification_status.notin_(UNCONFIRMED))
         .order_by(CompanyFact.fact_category, CompanyFact.created_at.desc()).limit(40))).scalars().all()
     return [f"{f.fact_category} / {f.fact_key}: {str(f.raw_value)[:160]}" for f in facts if f.raw_value]
 
@@ -399,14 +443,14 @@ def finish(raw: str, sources: list[Source], notes: list[str], question: str, lan
 
     if not claims and body:  # the model forgot its marks: use what it quoted, else look for the words ourselves
         marks = [n for n in quoted if 1 <= n <= len(sources)] or [
-            n for n, s in enumerate(sources, start=1) if s.page_number and _supporting_words(body[:600], s.text)][:2]
+            n for n, s in enumerate(sources, start=1) if s.citable and _supporting_words(body[:600], s.text)][:2]
         claims = {n: [body[:600]] for n in marks}
         body += "".join(f" [{n}]" for n in marks)
     order: list[int] = []
     citations: list[dict] = []
     chunks: list[RetrievedChunk] = []
     for n in claims:
-        if 1 <= n <= len(sources) and sources[n - 1].page_number and (words := proof(n)):
+        if 1 <= n <= len(sources) and sources[n - 1].citable and (words := proof(n)):
             order.append(n)
             citations.append(sources[n - 1].citation(words))
             if sources[n - 1].chunk:
@@ -444,6 +488,7 @@ async def answer_question(
     unread = ((tender.summary_jsonb or {}).get("read_coverage") or {}).get("pages_unreadable") or []
     sources = [Source(c.content, c.page_number, c.clause_ref, c.doc_id, c.bbox, chunk=c) for c in chunks]
     sources += await _fact_sources(db, tender)
+    sources += await _boq_sources(db, tender, f"{question} {rewritten}")
     about_eligibility = bool(_ELIGIBILITY.search(f"{question} {rewritten}"))
     paid, notes = False, []
     if about_eligibility:  # never hint at a verdict that was not paid for: without the check, no company data at all

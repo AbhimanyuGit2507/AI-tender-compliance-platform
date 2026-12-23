@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, FileText, MessageSquareText, Square, Trash2, X } from 'lucide-react';
 import { Button, Dialog, ErrorState, IconButton, Skeleton, SkeletonList, useToast } from '../../ui';
 import { useCredits } from '../../data/hooks';
@@ -22,6 +23,7 @@ export function AskTab({ t }) {
   const [source, setSource] = useState(null);
   const openPage = useOpenPage();
   const { toast } = useToast();
+  const navigate = useNavigate();
   const [lang, setLang] = useState(() => localStorage.getItem(LANG_KEY) || 'en');
   const [draft, setDraft] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
@@ -63,8 +65,10 @@ export function AskTab({ t }) {
 
   // Beside the chat on a wide screen, in the side sheet on a phone.
   const showSource = (c) => {
+    if (c.where === 'boq') return navigate(`/tenders/${t.id}/boq`);
     if (window.matchMedia?.(WIDE).matches) setSource(c);
     else openPage(c.page_number, c.snippet);
+    return undefined;
   };
 
   if (saved.isLoading) return <SkeletonList rows={3} />;
@@ -194,7 +198,7 @@ function Answer({ m, active, onSource, children }) {
               <button type="button" className="source" aria-pressed={Boolean(active) && citeKey(active) === citeKey(c)} onClick={() => onSource(c)}>
                 <span className="cite-num" aria-hidden="true">{i + 1}</span>
                 <span className="source-text">
-                  <span className="strong">Page {c.page_number}{c.clause_ref ? `, ${c.clause_ref}` : ''}</span>
+                  <span className="strong">{c.where === 'boq' ? c.clause_ref : <>Page {c.page_number}{c.clause_ref ? `, ${c.clause_ref}` : ''}</>}</span>
                   {c.snippet && <span className="source-quote">{c.snippet}</span>}
                 </span>
               </button>

@@ -235,7 +235,7 @@ async def rag_query(
         return {
             **c,
             "clause_number": number.group() if number else None,
-            "title": f"Clause {c['clause_ref']}" if c["clause_ref"] else f"Page {c['page_number']}",
+            "title": c["clause_ref"] if c.get("where") == "boq" else f"Clause {c['clause_ref']}" if c["clause_ref"] else f"Page {c['page_number']}",
             "exact_snippet": c["snippet"],
         }
 

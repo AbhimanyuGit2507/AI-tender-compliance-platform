@@ -317,7 +317,7 @@ async def _checked(tenant, tid):
         db.add(req)
         await db.flush()
         db.add(ComplianceResult(tenant_id=tenant, tender_id=tid, requirement_id=req.id, status="NON_COMPLIANT", rationale="Largest road work is smaller"))
-        db.add(CompanyFact(tenant_id=tenant, fact_category="project", fact_key="largest_road_work", raw_value="Rs 41 Lakh"))
+        db.add(CompanyFact(tenant_id=tenant, fact_category="project", fact_key="largest_road_work", verification_status="verified", raw_value="Rs 41 Lakh"))
         (await db.get(Tender, tid)).summary_jsonb = {"eligibility_verdict": "NOT_ELIGIBLE"}
 
 
@@ -455,3 +455,25 @@ def test_a_bare_number_in_the_tender_does_not_vouch_for_lakhs():
     assert not got.answered and "5 lakh" not in got.text
     table = [ask.Source("Security deposit (Rs. in Lakh)\nSecurity deposit for this work | 5", 3)]
     assert ask.finish("The security deposit for this work is Rs. 5 lakh [1].", table, [], "security deposit?").answered
+
+
+@pytest.mark.asyncio
+async def test_a_quantity_is_answered_from_the_boq_without_the_users_own_rate(monkeypatch):
+    from app.models import BOQItem
+
+    tenant, tid, h = await make()
+    async with db_session() as db:
+        db.add(BOQItem(tenant_id=tenant, tender_id=tid, item_no="2.01", description="Trench excavation in ordinary soil", unit="cum", quantity=86000, estimated_rate=320, quoted_rate=298.75))
+        db.add(BOQItem(tenant_id=tenant, tender_id=tid, item_no="3.01", description="Laying of 600mm ductile iron pipes", unit="metre", quantity=32000, estimated_rate=6800))
+        await db.commit()
+
+    def reply(prompt):
+        n = source_no(prompt, "Trench excavation")
+        return f'Item 2.01 has 86,000 cum of excavation [{n}].\n===QUOTES===\n[{n}] "Trench excavation in ordinary soil. Quantity: 86,000 cum"\n===FOLLOWUPS==='
+    ai = AI(monkeypatch, reply)
+    _, events = await post(tid, h, "How much excavation is there?")
+    done = dict(events)["done"]
+    assert done["answered"] and done["citations"][0]["where"] == "boq" and done["citations"][0]["clause_ref"] == "BOQ item 2.01"
+    assert "298" not in ai.prompts[0] and "ductile" not in ai.prompts[0]
+    await post(tid, h, "What does item 3.01 cover?")
+    assert "ductile" in ai.prompts[1]

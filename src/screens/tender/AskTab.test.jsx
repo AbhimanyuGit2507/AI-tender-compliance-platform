@@ -53,6 +53,15 @@ describe('AskTab', () => {
     expect(openPage).toHaveBeenCalledWith(14, CITE.snippet);
   });
 
+  it('a BOQ row is named as such and does not open a page', async () => {
+    saved = [{ id: 'a', role: 'user', text: 'How much excavation?' },
+      { id: 'b', role: 'assistant', text: '86,000 cum [1].', answered: true, citations: [{ page_number: null, clause_ref: 'BOQ item 2.01', snippet: 'Trench excavation', where: 'boq' }] }];
+    const openPage = mount();
+    await userEvent.click(await screen.findByRole('button', { name: /BOQ item 2\.01/ }));
+    expect(openPage).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Page null/)).toBeNull();
+  });
+
   it('says when the tender has no answer and that it was not charged', async () => {
     saved = [
       { id: 'a', role: 'user', text: 'Is there a canteen?' },
