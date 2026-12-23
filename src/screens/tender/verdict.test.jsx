@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ToastProvider } from '../../ui';
 import api from '../../services/api';
 import { ChangesTab } from './ChangesTab';
-import { WhatIf } from './Decision';
+import { ClauseText, WhatIf } from './Decision';
 import { ConfirmList } from '../company/ConfirmList';
 
 const show = (ui) => render(
@@ -60,5 +60,18 @@ describe('what if', () => {
     await userEvent.click(screen.getByRole('button', { name: 'See the result' }));
     await waitFor(() => expect(run).toHaveBeenCalledWith('t1', { net_worth_inr: 30000000, works_count: 1 }));
     expect(await screen.findByText('Eligible')).toBeInTheDocument();
+  });
+});
+
+describe('the clause to check', () => {
+  it('marks the words we could not settle, whatever their spacing or symbols', () => {
+    const { container } = show(<ClauseText snippet={'Valid ISO 9001 (2015) from an  accredited body.'} unread={['an accredited body', '(2015)', 'not in it']} />);
+    expect([...container.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['(2015)', 'an  accredited body']);
+    expect(container.querySelector('blockquote')).toHaveTextContent('Valid ISO 9001 (2015) from an accredited body.');
+  });
+  it('shows the plain clause when nothing in it can be marked', () => {
+    const { container } = show(<ClauseText snippet="The bidder shall own a plant." unread={['a second amount in the clause']} />);
+    expect(container.querySelector('mark')).toBeNull();
+    expect(screen.getByText('The bidder shall own a plant.')).toBeInTheDocument();
   });
 });

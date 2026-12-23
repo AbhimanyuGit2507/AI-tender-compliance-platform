@@ -1034,7 +1034,7 @@ def _credentials(req: Any, text: str, ctx: Context, primary: bool, kind: str) ->
     if worst == "COMPLIANT" and rest:
         worst, row.confirmable = "NEEDS_REVIEW", True
         whys.append(f"The clause also mentions {' and '.join(rest[:2])}, which we did not check.")
-        fixes.append("Read the full clause and confirm the rest of it.")
+        fixes.append("Read the clause. If the rest of it is also true for you, confirm it.")
     return replace(row, status=worst, have=", ".join(dict.fromkeys(haves))[:240] or None, rationale=" ".join(whys),
                    how_to_fix=" ".join(dict.fromkeys(fixes)) or None, evidence=evidence if worst == "COMPLIANT" else [],
                    disqualifier=dq, confirmable=row.confirmable and worst == "NEEDS_REVIEW")
@@ -1299,14 +1299,14 @@ def _whole_clause(row: Evaluation, text: str, rows: list[Evaluation], kinds: lis
         quote = "; ".join(f"“{p[:120]}”" for p in left[:2]) or "“or”"
         return replace(row, status="NEEDS_REVIEW", disqualifier=None, confirmable=True, clause_unclear=True, unread=left,
                        rationale=f"{row.rationale} But the clause also says {quote}, which may change this.",
-                       how_to_fix="Read the full clause to see if it gives you another way to meet it.")
+                       how_to_fix="Read the clause to see if it gives you another way to meet it.")
     if not left:
         return row
     quote = "; ".join(f"“{p[:120]}”" for p in left[:3])
     done = "" if row.status == "NOT_APPLICABLE" else "The part we could check is met. "
     return replace(row, status="NEEDS_REVIEW", evidence=[], confirmable=True, unread=left,
                    rationale=f"{row.rationale} {done}The clause also says {quote}, which we did not check.".strip(),
-                   how_to_fix="Read the full clause and confirm the rest of it.")
+                   how_to_fix="Read the clause. If the rest of it is also true for you, confirm it.")
 
 
 # "turnover of Rs. 3 crore or net worth of Rs. 1 crore": one of the two may be enough.

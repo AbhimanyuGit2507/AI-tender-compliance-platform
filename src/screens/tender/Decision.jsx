@@ -93,6 +93,23 @@ export function AnswerButtons({ tenderId, requirementId, answer }) {
   );
 }
 
+/** The tender's own words, with the part we could not settle marked, so the user can answer without opening the PDF. */
+export function ClauseText({ snippet, unread = [] }) {
+  if (!snippet) return null;
+  const pieces = unread.map((u) => u.trim()).filter((u) => u.length > 1)
+    .map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'));
+  const parts = pieces.length ? snippet.split(new RegExp(`(${pieces.join('|')})`, 'i')) : [snippet];
+  const marked = parts.length > 1;
+  return (
+    <div className="stack-sm">
+      <p className="xsmall muted">The tender says{marked ? '. Check the marked words' : ''}:</p>
+      <blockquote className="vd-clause small">
+        {parts.map((x, i) => (i % 2 ? <mark key={i}>{x}</mark> : x))}
+      </blockquote>
+    </div>
+  );
+}
+
 /** Each condition still in the way, worst first, with what settles it. */
 export function PathToEligible({ tenderId, path, routes, sectionFor }) {
   const byKey = Object.fromEntries(routes.map((r) => [r.key, r]));
@@ -122,6 +139,7 @@ export function PathToEligible({ tenderId, path, routes, sectionFor }) {
                   <dd>{p.have || 'Not in your papers'}{p.shortfall?.text && <span className="shortfall">{p.shortfall.text}</span>}</dd>
                 </div>
               </dl>
+              {p.confirmable && <ClauseText snippet={c.snippet} unread={p.unread} />}
               {p.how_to_fix && <p className="small">{p.how_to_fix}</p>}
               {p.routes.map((k) => byKey[k] && (
                 <p key={k} className="small vd-route">
@@ -132,7 +150,7 @@ export function PathToEligible({ tenderId, path, routes, sectionFor }) {
               <div className="row">
                 {p.awaiting_confirmation
                   ? <Button as={Link} to="/company/details" size="sm" variant="primary">Confirm your details</Button>
-                  : !p.clause_unclear && <Button as={Link} to={to} size="sm">{cta}</Button>}
+                  : !p.clause_unclear && !(p.unread?.length && p.have) && <Button as={Link} to={to} size="sm">{cta}</Button>}
                 <CitationChip page={c.page} clause={c.clause} snippet={c.snippet} status={c.status} />
               </div>
               {p.confirmable && <AnswerButtons tenderId={tenderId} requirementId={p.requirement_id} />}

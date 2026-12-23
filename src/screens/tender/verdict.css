@@ -21,6 +21,9 @@
 .vd-path > li { padding: var(--s-4) var(--s-5); min-width: 0; }
 .vd-route { padding-left: var(--s-3); border-left: 3px solid var(--navy); }
 
+.vd-clause { margin: 0; padding: var(--s-2) var(--s-3); border-left: 3px solid var(--rule); overflow-wrap: anywhere; }
+.vd-clause mark { background: var(--warn-wash); color: inherit; font-weight: 600; border-radius: 2px; padding: 0 2px; }
+
 .vd-whatif > summary { cursor: pointer; }
 .vd-summary { font-weight: 600; font-size: var(--t-lg); }
 .vd-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-4); align-items: start; }

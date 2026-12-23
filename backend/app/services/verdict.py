@@ -257,7 +257,7 @@ def path(a: Assessment, ways: list[dict]) -> list[dict]:
         keys = _ROUTES_FOR.get(r.ev.kind, ("prebid",))
         out.append({
             "requirement_id": str(getattr(r.req, "id", "")), "title": getattr(r.req, "title", ""), "status": r.ev.status, **r.ev.details(),
-            "rationale": r.ev.rationale,
+            "rationale": r.ev.rationale, "unread": r.ev.unread[:6],  # the clause's words that need the user's eyes
             # A missing paper is fixed by adding it; only a shortfall or an unclear clause needs another way in.
             "routes": [k for k in keys if k in usable] if r.ev.status == "NON_COMPLIANT" or r.ev.clause_unclear else [],
         })
