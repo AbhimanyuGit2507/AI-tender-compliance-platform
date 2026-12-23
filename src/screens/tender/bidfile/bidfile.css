@@ -50,6 +50,7 @@
 /* Price */
 .price-form { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-4); align-items: end; }
 .price-form .field { flex: 0 1 190px; min-width: 0; }
+.price-form .field.grow { flex: 0 1 340px; }
 .price-total { display: grid; gap: var(--s-1); }
 .price-total .big { font-family: var(--font-display); font-size: var(--t-2xl); font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .price-lines { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-1) var(--s-5); margin: 0; font-size: var(--t-sm); max-width: 520px; }
@@ -63,6 +64,8 @@
 .rate-fill .input { width: 84px; text-align: right; }
 
 @media (max-width: 767px) {
+  .price-form .field { flex: 1 1 140px; }
+  .price-form .field.grow { flex: 1 1 100%; }
   .pack-top { grid-template-columns: minmax(0, 1fr); }
   .pack-buttons > .btn { flex: 1 1 auto; }
   .pack-row, .shield-row, .pack-old, .shield-foot { padding-left: var(--s-4); padding-right: var(--s-4); }

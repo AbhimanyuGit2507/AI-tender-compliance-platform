@@ -221,6 +221,7 @@ async def test_price_reaches_the_pack_only_in_the_price_cover(router):
         await c.post(f"{base}/compile", json={"doc_type": "all"}, headers=h)
         boq = (await c.get(f"/api/boq/{tid}", headers=h)).json()
         assert boq["price"]["basis"] == "percentage" and boq["price"]["gst"]["percent"] == "18" and boq["price"]["quoted"] is None
+        assert boq["price"]["basis_stated"]["openable"] is True and boq["price"]["gst"]["stated"]["openable"] is True
         assert (await c.put(f"/api/boq/{tid}/pricing", json={"percent": "abc"}, headers=h)).status_code == 422
         boq = (await c.put(f"/api/boq/{tid}/pricing", json={"percent": "20", "direction": "below"}, headers=h)).json()
         assert boq["price"]["quoted"] == "2560000.00" and boq["price"]["low_bid"]["level"] == "tender_rule" and boq["price"]["low_bid"]["additional_security"] == "160000.00"

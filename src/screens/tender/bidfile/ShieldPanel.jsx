@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { Badge, Button, Notice, useToast } from '../../../ui';
 import { useFinalCheck } from '../../../data/hooks';
@@ -21,8 +22,11 @@ function Check({ c }) {
   );
 }
 
+const FIRST = 4;
+
 /** Every reason we know a bid gets rejected. "Ready" shows only when no "must fix" is open. */
 export function ShieldPanel({ tenderId, pack }) {
+  const [all, setAll] = useState(false);
   const deep = useFinalCheck(tenderId);
   const { toast } = useToast();
   const extra = (deep.data?.checks || []).filter((c) => c.id.startsWith('suggestion.'));
@@ -40,7 +44,8 @@ export function ShieldPanel({ tenderId, pack }) {
       {pack.ready && (
         <div className="panel-body"><Notice tone="pass">Nothing we can check blocks this bid. Read every page once more, then sign and upload it on the portal.</Notice></div>
       )}
-      {open.length > 0 && <ul className="shield-list">{open.map((c) => <Check key={c.id} c={c} />)}</ul>}
+      {open.length > 0 && <ul className="shield-list">{(all ? open : open.slice(0, FIRST)).map((c) => <Check key={c.id} c={c} />)}</ul>}
+      {open.length > FIRST && !all && <div className="pack-add"><Button size="sm" variant="ghost" onClick={() => setAll(true)}>Show all {open.length}</Button></div>}
       {fine.length > 0 && (
         <details className="shield-fine">
           <summary>{pluralize(fine.length, 'check')} passed</summary>

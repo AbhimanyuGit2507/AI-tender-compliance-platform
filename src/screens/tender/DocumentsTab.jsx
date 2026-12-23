@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { Printer, Check, X, AlertTriangle, CircleHelp } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Notice, SkeletonList } from '../../ui';
 import { useCompanyDocuments } from '../../data/hooks';
-import { findPaper } from '../../data/bidpack';
+import { findPaper } from '../../lib/bidpack';
 import { closingInfo, formatDate } from '../../lib/format';
 import { CitationChip } from './CitationChip';
 

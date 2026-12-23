@@ -3,7 +3,8 @@ import { ChevronDown, Download, Eye, FileCheck2, FileText, MoreHorizontal, Penci
 import { Link } from 'react-router-dom';
 import { Badge, Button, ErrorState, IconButton, Menu, MenuItem, Sheet, Skeleton, useToast } from '../../../ui';
 import { useQuery } from '@tanstack/react-query';
-import { itemStatus, needsText, packKey, useDeletePackFile, useUpdatePack, useUploadPackFile } from '../../../data/bidpack';
+import { packKey, useDeletePackFile, useUpdatePack, useUploadPackFile } from '../../../data/bidpack';
+import { itemStatus, needsText } from '../../../lib/bidpack';
 import { formatDate } from '../../../lib/format';
 import api from '../../../services/api';
 import { BlankForm } from './BlankForm';

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, Table2 } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Field, Notice, SkeletonList, useToast } from '../../ui';
 import { useBOQ } from '../../data/hooks';
-import { cleanRate, pasteRates, rateAtPercent, useSavePricing, useSaveRates } from '../../data/bidpack';
+import { useSavePricing, useSaveRates } from '../../data/bidpack';
+import { cleanRate, pasteRates, rateAtPercent } from '../../lib/bidpack';
 import { pluralize } from '../../lib/format';
 import api from '../../services/api';
 import { AddFilesButton } from './AddFilesButton';
@@ -116,7 +117,9 @@ function Pricing({ t, data }) {
           {!stated?.percent && gst.mode && <Field label="GST rate (%)">{(p) => <input className="input" inputMode="decimal" value={form.gst_percent ?? ''} onChange={(e) => change({ gst_percent: e.target.value })} {...p} />}</Field>}
         </div>
         {save.isError && <Notice tone="fail">Not saved. {save.error.message}</Notice>}
-        {price.basis_stated && <p className="small muted row">The tender asks for {BASIS[price.basis_stated.value]?.toLowerCase()} <Source cite={price.basis_stated} /></p>}
+        {price.basis_stated && basis !== price.basis_stated.value ? (
+          <Notice tone="warn">The tender asks for {BASIS[price.basis_stated.value]?.toLowerCase()}, not this way of quoting. <Source cite={price.basis_stated} /></Notice>
+        ) : price.basis_stated && <p className="small muted row">The tender asks for {BASIS[price.basis_stated.value]?.toLowerCase()} <Source cite={price.basis_stated} /></p>}
 
         <div className="price-total" aria-live="polite">
           <p className="small muted">{price.missing.length && price.quoted ? 'Total of the rates entered so far' : 'You quote'}</p>
@@ -255,9 +258,9 @@ function Items({ t, data }) {
         <table className="table rate-table">
           <thead>
             <tr>
-              <th scope="col">No.</th><th scope="col">Description</th><th scope="col" className="num">Quantity</th>
-              <th scope="col" className="num">Estimate rate (₹)</th>
-              {byItem ? <><th scope="col" className="num">Your rate (₹)</th><th scope="col" className="num">Amount (₹)</th></> : <th scope="col" className="num">Estimate amount (₹)</th>}
+              <th scope="col">No.</th><th scope="col">Description</th><th scope="col" className="num right">Quantity</th>
+              <th scope="col" className="num right">Estimate rate (₹)</th>
+              {byItem ? <><th scope="col" className="num right">Your rate (₹)</th><th scope="col" className="num right">Amount (₹)</th></> : <th scope="col" className="num right">Estimate amount (₹)</th>}
             </tr>
           </thead>
           <tbody>
@@ -268,17 +271,17 @@ function Items({ t, data }) {
                 <tr key={i.id}>
                   <td>{i.item_no || '—'}</td>
                   <td className="desc">{i.description}{i.is_modified_by_corrigendum && <> <Badge tone="warn">Changed by corrigendum</Badge></>}</td>
-                  <td className="num" data-label="Quantity">{num(i.quantity, 3)} {i.unit}</td>
-                  <td className="num" data-label="Estimate rate (₹)">{num(i.estimated_rate)}</td>
+                  <td className="num right" data-label="Quantity">{num(i.quantity, 3)} {i.unit}</td>
+                  <td className="num right" data-label="Estimate rate (₹)">{num(i.estimated_rate)}</td>
                   {byItem ? (
                     <>
-                      <td className="num" data-label="Your rate (₹)">
+                      <td className="num right" data-label="Your rate (₹)">
                         <input className="input rate-input" inputMode="decimal" autoComplete="off" value={shown(i)} aria-invalid={bad[i.id] !== undefined || undefined}
                           aria-label={`Your rate for item ${i.item_no || i.description}`} onChange={(e) => type(i.id, e.target.value)} onKeyDown={(e) => onKey(e, n)} onPaste={(e) => onPaste(e, n)} />
                       </td>
-                      <td className="num strong" data-label="Amount (₹)">{num(amount(i))}</td>
+                      <td className="num right strong" data-label="Amount (₹)">{num(amount(i))}</td>
                     </>
-                  ) : <td className="num" data-label="Estimate amount (₹)">{num(i.amount)}</td>}
+                  ) : <td className="num right" data-label="Estimate amount (₹)">{num(i.amount)}</td>}
                 </tr>
               );
             })}

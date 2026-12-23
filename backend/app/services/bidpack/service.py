@@ -127,6 +127,15 @@ async def make(db: AsyncSession, i: pack.Inputs, row: BidPack, router: Any, fiel
     return errors
 
 
+def where(i: pack.Inputs, cite: dict | None) -> dict | None:
+    """The citation with its file name. `openable`: the page viewer shows this file (it holds the main tender file only)."""
+    if not cite:
+        return None
+    main = min((d for d in i.documents if d.doc_category in ("nit", "tender")), key=lambda d: d.created_at, default=None)
+    doc = next((d for d in i.documents if str(d.id) == str(cite.get("doc_id"))), None)
+    return {**cite, "filename": doc.filename if doc else None, "openable": bool(doc and main and doc.id == main.id and doc.filename.lower().endswith(".pdf"))}
+
+
 class View:
     """The pack as it stands now: sources plus the user's answers, choices and uploads, and the checks on all of it."""
 
@@ -150,21 +159,12 @@ class View:
     def texts(self) -> dict[str, str]:
         return {x.id: blocks_text(x.blocks) for x in self.items if x.blocks and x.state != pack.AFTER_AWARD}
 
-    def _where(self, cite: dict | None) -> dict | None:
-        """The citation with its file name. `openable`: the page viewer shows this file (it holds the main tender file only)."""
-        if not cite:
-            return None
-        docs = {str(d.id): d for d in self.i.documents}
-        main = min((d for d in self.i.documents if d.doc_category in ("nit", "tender")), key=lambda d: d.created_at, default=None)
-        doc = docs.get(str(cite.get("doc_id")))
-        return {**cite, "filename": doc.filename if doc else None, "openable": bool(doc and main and doc.id == main.id and doc.filename.lower().endswith(".pdf"))}
-
     def to_api(self) -> dict:
         live = [x for x in self.items if x.state not in (pack.AFTER_AWARD, pack.LEFT_OUT)]
         return {
             "compiled": True, "compiled_at": self.row.compiled_at.isoformat() + "Z", "stale": self.stale, "covers": self.covers,
-            "covers_assumed": self.sources["covers"]["assumed"], "covers_source": self._where(self.sources["covers"]["source"]),
-            "items": [{**x.to_api(), "source": self._where(x.source)} for x in self.items], "checks": self.checks_api(self.checks), "ready": shield.ready(self.checks),
+            "covers_assumed": self.sources["covers"]["assumed"], "covers_source": where(self.i, self.sources["covers"]["source"]),
+            "items": [{**x.to_api(), "source": where(self.i, x.source)} for x in self.items], "checks": self.checks_api(self.checks), "ready": shield.ready(self.checks),
             "ready_count": sum(x.state == pack.READY for x in live), "total_count": len(live),
             "blank_count": len({f["key"] for x in live for f in x.blanks if not x.files and not x.signed_off}),
             "options": {"jv": bool(self.options.get("jv")), "mse_claim": any(x.id == "mse_claim" for x in self.items)},
@@ -172,7 +172,7 @@ class View:
         }
 
     def checks_api(self, checks: list[shield.Check]) -> list[dict]:
-        return [{**c.to_dict(), "citation": self._where(c.citation)} for c in checks]
+        return [{**c.to_dict(), "citation": where(self.i, c.citation)} for c in checks]
 
     # ── files ──
     async def parts(self, covers: set[int] | None = None) -> tuple[list[files.Part], list[files.Part]]:
@@ -258,7 +258,8 @@ async def fill_boq_file(i: pack.Inputs, price: dict) -> tuple[str, boq_export.Fi
 
 
 def price_of(i: pack.Inputs, row: BidPack | None, price_rules: dict) -> dict:
-    return compute(i.boq, (row.pricing_jsonb if row else None) or {}, price_rules, i.tender.estimated_value_inr)
+    shown = {k: where(i, v) for k, v in price_rules.items()}
+    return compute(i.boq, (row.pricing_jsonb if row else None) or {}, shown, i.tender.estimated_value_inr)
 
 
 async def price_rules_for(db: AsyncSession, i: pack.Inputs, row: BidPack | None) -> dict:

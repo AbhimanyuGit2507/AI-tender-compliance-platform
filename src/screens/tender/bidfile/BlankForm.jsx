@@ -62,7 +62,7 @@ export function BlankForm({ tenderId, item, all = false, onSaved }) {
           const set = (v) => setDraft((d) => ({ ...d, [f.key]: v }));
           if (f.columns) return <GridInput key={f.key} field={f} value={Array.isArray(value) ? value : []} onChange={set} />;
           return (
-            <Field key={f.key} label={f.label} hint={f.money ? 'In rupees, digits only' : f.ctx} error={bad?.key === f.key ? bad.message : null}>
+            <Field key={f.key} label={f.label} hint={f.money ? 'In rupees, digits only' : f.ctx?.replace(/\s*\[fill[^\]]*(\]|$)/g, '')} error={bad?.key === f.key ? bad.message : null}>
               {(p) => (f.long
                 ? <textarea className="textarea" rows={2} value={value} onChange={(e) => set(e.target.value)} {...p} />
                 : <input className="input" inputMode={f.money ? 'decimal' : undefined} value={value} onChange={(e) => set(e.target.value)} {...p} />)}
