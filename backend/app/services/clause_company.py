@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.services.clause_text import WORD_NUM
-from app.services.credentials import state_in
+from app.services.credentials import STATES, state_in
 
 _N = rf"(\d{{1,2}}|{'|'.join(k for k in WORD_NUM if k.isascii())})\s*(?:\(\s*\w+\s*\)\s*)?\+?"
 
@@ -36,6 +36,10 @@ _MORE_THAN_RE = re.compile(rf"\bmore\s+than\s+{_N}\s+(?:ongoing\s+)?(?:works?|co
 _BARS_RE = re.compile(r"\bnot\s+(?:be\s+)?(?:eligible|allowed|permitted|considered|entitled|have|participate|bid|apply|tender)\b|\bineligible\b|\bdisqualif\w+|\bdebarred\b|\bmaximum\b", re.I)
 
 
+# "delayed works", "works in this division": only some of the running works are counted, and the papers do not say which.
+_SOME_WORKS_RE = re.compile(r"\b(?:delay\w*|behind\s+schedule|slow\w*|incomplete|similar|(?:in|under|with|of)\s+(?:this|that|the\s+same|our|the)\s+(?:\w+\s+)?(?:division|department|circle|office|authority|zone|corporation|district|board|employer|client)|of\s+value|costing|valued|worth|beyond|expired|extended)\b", re.I)
+
+
 def works_in_hand(text: str, company: Any) -> Answer | None:
     more = _MORE_THAN_RE.search(text) if re.search(_IN_HAND, text, re.I) else None
     m = more or (_TOO_MANY_RE.search(text) if re.search(r"\bor\s+more\b", text, re.I) else None)
@@ -44,7 +48,7 @@ def works_in_hand(text: str, company: Any) -> Answer | None:
     top = number(m.group(1)) + (1 if more else 0)       # the count that shuts a bidder out
     running = [w for w in company.works if w.status == "ongoing"]
     need = f"Fewer than {top} works in hand"
-    if len(running) >= top:
+    if len(running) >= top and not _SOME_WORKS_RE.search(text):
         return Answer("NON_COMPLIANT", need, f"The tender shuts out a contractor with {top} or more works in hand. You have {len(running)} listed.",
                       "If one of them is finished, enter its completion date in Company › Completed works.", f"{len(running)} works in hand")
     return Answer("NEEDS_REVIEW", need, f"The tender shuts out a contractor with {top} or more works in hand. Your papers list {len(running)}.",
@@ -55,19 +59,28 @@ def works_in_hand(text: str, company: Any) -> Answer | None:
 
 _MAKER_RE = re.compile(r"\bonly\s+(?:original\s+|bona\s*fide\s+)?manufacturers?\b(?!['’]s?\s+auth)|\b(?:bidder|tenderer|vendor|firm|company|supplier|seller)s?\s+(?:must|shall|should)\s+(?:itself\s+|himself\s+|themselves\s+)?be\s+(?:an?\s+|the\s+)?(?:original\s+|actual\s+)?manufacturers?\b|"
                        r"\b(?:traders?|dealers?|resellers?)\b[^.;]{0,40}\b(?:not\s+(?:be\s+)?(?:eligible|allowed|considered|accepted|permitted))|\bonly\s+from\s+(?:the\s+)?(?:original\s+)?manufacturers?\b", re.I)
+# "Traders are not eligible for purchase preference": a benefit is refused, not the bid.
+_BENEFIT_RE = re.compile(r"\b(?:preference|exempt\w*|benefits?|relax\w*|concession\w*|emd|earnest|bid\s+security|tender\s+fee|waive\w*)\b", re.I)
+_OR_BESIDE_RE = re.compile(r"\bor\s+(?:\w+\s+){0,2}?manufacturers?\b|\bmanufacturers?\b[^.;]{0,30}?(?:\bor\b|/)", re.I)
 _OR_SELLER_RE = re.compile(r"\bmanufacturers?\b[^.;]{0,60}?(?:\bor\b|/)[^.;]{0,40}?\b(?:dealers?|distributors?|suppliers?|traders?|agents?|resellers?|stockists?)", re.I)
 
 
 def maker(text: str, company: Any) -> Answer | None:
-    if not _MAKER_RE.search(text) or _OR_SELLER_RE.search(text):
+    if not any(_MAKER_RE.search(s) and not _BENEFIT_RE.search(s) for s in re.split(r"(?<=[.;])\s", text)) or _OR_SELLER_RE.search(text):
         return None
     does, need = company.msme_activity, "Manufacturer of the goods"
-    if does in ("trading", "services"):
+    if does in ("trading", "services") and not _OR_BESIDE_RE.search(text):
         return Answer("NON_COMPLIANT", need, f"The tender takes bids from manufacturers only. Your Udyam registration is for {does}.",
                       "If you also make these goods, add that activity to your Udyam registration and upload it again.", f"Udyam activity: {does}")
     if does == "manufacturing":
         return Answer("NEEDS_REVIEW", need, "The tender takes bids from manufacturers only. Your Udyam registration is for manufacturing.", "Confirm that you make the goods this tender asks for.", "Udyam activity: manufacturing")
+    if does:
+        return Answer("NEEDS_REVIEW", need, f"The tender speaks of manufacturers. Your Udyam registration is for {does}.", "Read the clause to see who else may bid.", f"Udyam activity: {does}")
     return Answer("NEEDS_REVIEW", need, "The tender takes bids from manufacturers only. Your papers do not show whether you make these goods.", "Add your Udyam certificate, which shows your activity, in Company › Documents.")
+
+
+# "in Delhi and NCR", "in Maharashtra or adjoining States": the place just read is not the only one.
+_MORE_PLACES_RE = re.compile(r"^\s*(?:/|&|\(|(?:or|and)\b|,\s*(?!(?:during|in\s+the|within|with|for|of|costing|having|each|which|shall|should)\b)\w)", re.I)
 
 
 # ── Office ───────────────────────────────────────────────────────────
@@ -115,7 +128,7 @@ def office(text: str, company: Any) -> Answer | None:
     my_state = next((s for p in mine if (s := home(p))), "")
     # Only places we know can be told apart: another State, or another city of the same State when both cities are known.
     my_city = next((p for p in mine if p in _CITY_STATE), None)
-    elsewhere = bool(my_state) and all(home(w) and (home(w) != my_state or w in _CITY_STATE and my_city) for w in {_CITY_ALIAS.get(w, w) for w in wanted} - {"ncr"})
+    elsewhere = bool(my_state) and not _MORE_PLACES_RE.search(text[m.end("where"):]) and all(home(w) and (home(w) != my_state or w in _CITY_STATE and my_city) for w in {_CITY_ALIAS.get(w, w) for w in wanted} - {"ncr"})
     if kind in ("registered", "head", "corporate", "principal") and elsewhere:
         return Answer("NON_COMPLIANT", need, f"The tender wants a {kind} office in {asked}. Your address is {company.location}.", "If your registered office is in that place, correct the address in Company › Details.", company.location)
     return Answer("NEEDS_REVIEW", need, f"Your address is {company.location}. Your papers do not show another office in {asked}.", f"Confirm if you have an office in {asked}.", company.location)
@@ -123,8 +136,25 @@ def office(text: str, company: Any) -> Answer | None:
 
 # ── Where a past work was done ───────────────────────────────────────
 
-_WORK_PLACE_RE = re.compile(r"\b(?:executed|completed|done|carried\s+out|performed)\s+(?:with)?in\s+(?:the\s+)?(?:states?\s+of\s+)?(?P<where>(?-i:[A-Z])\w+(?:(?:\s*/\s*|\s*,\s*|\s+or\s+|\s+)(?-i:[A-Z])\w+)*)", re.I)
 _STATE_SPELLINGS = {"chattisgarh": "chhattisgarh", "chhatisgarh": "chhattisgarh", "orissa": "odisha", "uttaranchal": "uttarakhand"}
+_STATE_LETTERS = {"up": "uttar pradesh", "mp": "madhya pradesh", "hp": "himachal pradesh", "ap": "andhra pradesh", "tn": "tamil nadu", "wb": "west bengal", "uk": "uttarakhand", "j&k": "jammu and kashmir", "jk": "jammu and kashmir"}
+# A region that covers parts of several States: a work in one of them may or may not lie inside it.
+_REGIONS = {"ncr": {"delhi", "haryana", "uttar pradesh", "rajasthan"}, "national capital region": {"delhi", "haryana", "uttar pradesh", "rajasthan"}}
+
+_WORK_PLACE_RE = re.compile(r"\b(?:executed|completed|done|carried\s+out|performed)\s+(?:with)?in\s+(?:the\s+)?(?:states?\s+of\s+)?(?P<where>(?-i:[A-Z])[\w.&]+(?:(?:\s*/\s*|\s*,\s*|\s*&\s*|\s+(?:or|and)\s+|\s+)(?-i:[A-Z])[\w.&]*)*)", re.I)
+
+
+@dataclass(frozen=True)
+class Place:
+    states: frozenset[str]      # a work in one of these counts
+    near: frozenset[str]        # a work in one of these may lie inside the region the clause names
+    whole: bool                 # every place the clause names was understood
+
+    def takes(self, there: str | None) -> bool | None:
+        """True inside, False outside, None when it cannot be told."""
+        if there in self.states:
+            return True
+        return False if there and self.whole and there not in self.near else None
 
 
 def _state_of(place: str) -> str:
@@ -132,22 +162,29 @@ def _state_of(place: str) -> str:
     return _CITY_STATE.get(_CITY_ALIAS.get(p, p)) or state_in(_STATE_SPELLINGS.get(p, p)) or ""
 
 
-def work_place(text: str) -> set[str] | None:
-    """The States a clause wants the work done in; None when it names none, or names a place that is not known here."""
+def work_place(text: str) -> Place | None:
+    """Where a clause wants the work done; None when it names no place that is known here."""
     for m in _WORK_PLACE_RE.finditer(text):
-        parts = [p for p in re.split(r"/|,|\bor\b", m.group("where"), flags=re.I) if p.strip()]
-        found = {state_in(_STATE_SPELLINGS.get(p.strip().lower(), p.strip().lower())) for p in parts}
-        if parts and all(found):
-            return found
+        states, near, whole = set(), set(), not _MORE_PLACES_RE.search(text[m.end():])
+        for p in (p.strip(" .").lower() for p in re.split(r"/|,|&(?!\s*K\b)|\bor\b|\band\b(?!\s+Kashmir)", m.group("where"), flags=re.I) if p.strip(" .")):
+            region = next((r for r in _REGIONS if re.search(rf"\b{r}\b", p)), None)
+            named = [w for w in STATES if re.search(rf"\b{w}\b", _STATE_SPELLINGS.get(p, p))] or [x for x in (_STATE_LETTERS.get(p.replace(".", "").replace(" ", "")),) if x]
+            states.update(named)
+            near.update(_REGIONS.get(region, ()))
+            whole = whole and bool(region or len(named) == 1)
+        if states or near:
+            return Place(frozenset(states), frozenset(near), whole)
     return None
 
 
 def known_place(name: str, client: str | None) -> str | None:
-    """The State a work was done in, when its own name says so."""
-    if s := state_in(name):
-        return s
-    m = re.search(r"\b(?:at|in|near)\s+((?-i:[A-Z])\w+)", name)
-    return (_state_of(m.group(1)) if m else "") or None
+    """The State a work was done in, when its own name says so and nothing in it or in the client's name points to another."""
+    found = {w for w in STATES if re.search(rf"\b{w}\b", name, re.I)}
+    found |= {s for m in re.finditer(r"\b(?:at|in|near|of)\s+((?-i:[A-Z])\w+(?:\s+(?-i:[A-Z])\w+)?)", name) if (s := _state_of(m.group(1)) or _state_of(m.group(1).split()[0]))}
+    if len(found) != 1:
+        return None
+    elsewhere = {w for w in STATES if re.search(rf"\b{w}\b", client or "", re.I)} - found
+    return None if elsewhere else next(iter(found))
 
 
 # ── Age ──────────────────────────────────────────────────────────────
@@ -162,7 +199,8 @@ _ONLY_AGE_RE = re.compile(rf"\b(?:in\s+existence|in\s+operation|incorporated|est
 
 
 # The age of a person, a product or another firm is not the age of the bidder.
-_NOT_THE_BIDDER_RE = re.compile(r"\b(?:offered|models?|products?|equipments?|machine\w*|brands?|makes?|oem|engineers?|managers?|personnel|staff|employees?|supervisors?|experts?|consultants?|team|operators?|technicians?|key|warrant\w*|guarantee\w*|liability|maintenance\s+period|promoters?|directors?)\b", re.I)
+_THING_RE = re.compile(r"\b(?:offered|models?|products?|equipments?|machine\w*|brands?|makes?)\b", re.I)
+_NOT_THE_BIDDER_RE = re.compile(r"\b(?:oem|engineers?|managers?|personnel|staff|employees?|supervisors?|experts?|consultants?|team|operators?|technicians?|key|warrant\w*|guarantee\w*|liability|maintenance\s+period|promoters?|directors?)\b", re.I)
 
 
 MAKER_WORDS_RE = re.compile(r"\b(?:shall|should|must|to)\s+be\s+(?:either\s+)?(?:an?\s+|the\s+)?(?:oem|original\s+equipment\s+manufacturer|manufacturer)\b[^.;]*?(?=\band\b|\bhaving\b)", re.I)
@@ -179,12 +217,13 @@ def years_asked(text: str) -> int | None:
     for rx in (*_AGE_RES, _ONLY_AGE_RE):
         for m in rx.finditer(text):
             # "works completed during the last 7 years" is a period to look in, not an age.
-            if not _PERIOD_BEFORE_RE.search(m.group(0)):
+            # "3 years of experience in supplying equipment" is the bidder's; "the equipment must have been in the market for 3 years" is not.
+            if not _PERIOD_BEFORE_RE.search(m.group(0)) and not _THING_RE.search(text[:m.end()]):
                 return number(next(g for g in m.groups() if g))
     return None
 
 
-_PERIOD_BEFORE_RE = re.compile(r"\b(?:during|in|within|over)\s+(?:the\s+)?(?:last|past|preceding|previous|immediate)\b[^.;]{0,30}$", re.I)
+_PERIOD_BEFORE_RE = re.compile(r"\b(?:during|in|out\s+of|within|over)\s+(?:the\s+)?(?:last|past|preceding|previous|immediate)\b[^.;]{0,30}$", re.I)
 
 
 def only_age(text: str) -> bool:

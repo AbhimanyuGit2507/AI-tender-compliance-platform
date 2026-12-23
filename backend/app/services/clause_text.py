@@ -87,6 +87,8 @@ _PCT_BASE_RE = re.compile(r"estimated|\bE\b|\becv\b|\becpt\b|tender(?:ed)?\s+(?:
                           r"अनुमानित|निविदा", re.I)
 # "a solvency equal to the estimated cost"
 _WHOLE_COST_RE = re.compile(r"\bequal\s+to\s+(?:the\s+)?estimated\s+cost\b|अनुमानित\s+लागत\s+के\s+बराबर", re.I)
+# "at least twice the estimated cost", "two times the amount put to tender"
+TIMES_RE = re.compile(r"(?:\b(?:at\s*least|a?\s*minimum\s+of|not\s+less\s+than)\s+)?\b(?:(twice|thrice|double)|(two|three|four|five|[2-5](?:\.\d+)?)\s*(?:times|x))\s+(?:of\s+)?(?:the\s+|that\s+of\s+the\s+)?(?=(?:estimated|tender|advertised|amount\s+put|value\s+of\s+the\s+(?:work|tender)|cost\s+of\s+the\s+work|nit|bid\s+value))", re.I)
 _STRICT_RE = re.compile(r"(?<!not\s)(?<!no\s)\b(?:more\s+than|exceed\w*|greater\s+than|in\s+excess\s+of)\b", re.I)
 _AT_LEAST_RE = re.compile(r"not\s+(?:be\s+)?less\s+than|at\s*least|minimum|equal\s+to\s+or|or\s+(?:more|above)|"
                           r"no\s+less\s+than|>=|≥|न्यूनतम|कम\s+से\s+कम", re.I)
@@ -144,6 +146,9 @@ def money_threshold(text: str, *, extracted: int | None, estimated_inr: float | 
     near = lambda a, b: b > 0 and abs(a - b) <= max(1, b * 0.01)  # noqa: E731
     pcts = [float(p) for p in PCT_RE.findall(text) if 0 < float(p) <= 200] if _PCT_BASE_RE.search(text) else []
     figures = [a for a in find_amounts(text) if a >= 1000]
+    if not pcts and (m := TIMES_RE.search(text)):
+        word = (m.group(1) or m.group(2)).lower()
+        pcts = [100 * float({"twice": 2, "double": 2, "thrice": 3}.get(word) or WORD_NUM.get(word) or word)]
     if not pcts and not figures and _WHOLE_COST_RE.search(text):
         pcts = [100.0]
     if extracted and not any(near(extracted, f) for f in figures):
@@ -174,8 +179,8 @@ _WINDOW_RE = re.compile(
     rf"(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?(?:\s+|-)(?:[a-zऀ-ॿ]+\s+){{0,3}}?(?:years?|yrs?|वर्ष|वर्षों|साल)", re.I)
 # "during 5 (five) years prior to the date of issue of the notice"
 YEARS_PRIOR_RE = re.compile(rf"\b(?:during|within|in)\s+(?:the\s+)?(\d{{1,2}}|{_NUM_WORDS})(?:\s*\(\s*[\w ]+\s*\))?\s+(?:years?|yrs?)\s+(?:immediately\s+)?(?:prior\s+to|preceding|before|ending|ended)\b", re.I)
-_FY_RE = re.compile(r"(?<!\d)(20\d\d)\s*[-–/]\s*(20\d\d|\d\d)(?!\d)")
-_YEAR_END_RE = re.compile(r"(?:31(?:st)?\s*(?:of\s+)?mar(?:ch)?,?\s*|31\s*मार्च,?\s*|31\s*[./-]\s*0?3\s*[./-]\s*)(20\d\d)", re.I)
+FY_RE = re.compile(r"(?<!\d)(20\d\d)\s*[-–/]\s*(20\d\d|\d\d)(?!\d)")
+_YEAR_END_RE = re.compile(r"(?:31(?:st)?\s*(?:of\s+)?mar(?:ch)?[\s.,'’-]*|31\s*मार्च,?\s*|31\s*[./-]\s*0?3\s*[./-]\s*)(20\d\d)", re.I)
 
 
 def window_years(text: str) -> int | None:
@@ -200,7 +205,7 @@ def fy_label(end_year: int) -> str:
 def named_financial_years(text: str) -> list[int]:
     """Financial years the clause lists, by ending year. "2021-22 to 2023-24" fills the gap."""
     found: list[tuple[int, int, int]] = []
-    for m in _FY_RE.finditer(text or ""):
+    for m in FY_RE.finditer(text or ""):
         a, b = int(m.group(1)), m.group(2)
         end = int(b) if len(b) == 4 else (a // 100) * 100 + int(b)
         if end == a + 1:
@@ -222,14 +227,16 @@ class YearSpan:
     years: list[int]
     stated: bool          # the clause names the years or how many of them
     note: str = ""
+    clash: bool = False   # the clause names other years than its own period has: no answer can rest on them
 
 
 def turnover_years(text: str, bid_date: date | None, default_n: int = 3) -> YearSpan | None:
     """Which financial years a turnover / profit clause is about. None when the bid date is needed but not known."""
-    named = named_financial_years(text)
+    named, n = named_financial_years(text), window_years(text)
+    if len(named) == 1 and (n or 0) > 1:       # "last three years ending 2023-24"
+        return YearSpan([named[0] - i for i in range(n)], True, clash=True)
     if named:
-        return YearSpan(named, True)
-    n = window_years(text)
+        return YearSpan(named, True, clash=n not in (None, len(named)))
     if n is None and _LAST_YEAR_RE.search(_YEAR_END_PHRASE_RE.sub(" ", text or "")):
         n = 1
     end = _YEAR_END_RE.search(text or "")

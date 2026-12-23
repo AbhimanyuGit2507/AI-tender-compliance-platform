@@ -177,7 +177,7 @@ _ACTS = {"build": r"construct\w*|erect\w*|fabricat\w*|lay(?:ing)?\b|install\w*|l
          "supply": r"suppl\w*|procure\w*|purchase\w*|sitc|आपूर्ति", "mend": r"repair\w*|renovat\w*|maint\w*|refurbish\w*|rehabilit\w*|paint\w*|upgrad\w*|up\s*-?\s*gradation|रखरखाव|मरम्मत|अनुरक्षण",
          "advise": r"consult\w*|design\w*|survey\w*|\bdpr\b|audit\w*|inspect\w*|supervis\w*", "hire": r"hir(?:e|ing)|rent\w*|lease\w*"}
 _ACT_RX = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _ACTS.items()}
-_PLAIN_WORDS = _WEAK_WORDS | frozenset("""civil general other others etc building's fabrication fabricating erecting erect launching de execution executing executed successful successfully mean means composite consisting comprising
+_PLAIN_WORDS = _WEAK_WORDS | frozenset("""empanelment empanel empanelled contractor contractors agency agencies vendor vendors engagement selection annual rate civil general other others etc building's fabrication fabricating erecting erect launching de execution executing executed successful successfully mean means composite consisting comprising
 running over under open field fields job jobs contract contracts order orders carried out done completed including any all or and associated allied related miscellaneous misc misc. minor major small big main area areas premises campus
 mentioned technical qualification above below said this that it its government govt department state central public sector undertaking nature""".split())
 

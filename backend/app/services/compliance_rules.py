@@ -108,7 +108,7 @@ def default_similar_work_spec(authority: str | None, base_inr: int) -> SimilarWo
 
 _COUNT_WORDS = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4,
                 "एक": 1, "दो": 2, "तीन": 3}
-_COUNT = r"(?<!\w)(?<!\d\.)0?(one|single|two|three|four|[1-4]|एक|दो|तीन)(?!\w)(?:\s*\(\s*\w+\s*\))?"
+_COUNT = r"(?<!\w)(?<!\d\.)0?(one|single|two|three|four|[1-4]|एक|दो|तीन)(?!\w)(?!\s*(?:crores?|cr|lakhs?|lacs?|करोड़|लाख)\b)(?:\s*\(\s*\w+\s*\))?"
 # "during the last 3 financial years minimum - one work order": the 3 counts years
 _COUNT_RE = re.compile(_COUNT + r"(?!\s+(?:[a-z]+\s+){0,2}years?\b)\s+(?:nos?\.?\s+)?(?:of\s+)?(?:[a-z&,/-]+\s+){0,5}?(?:works?|jobs?|contracts?|projects?|orders?|services?)\b"
                        r"|(?<!\w)(एक|दो|तीन)\s+(?:\S+\s+){0,3}?(?:कार्य|काम)", re.I)

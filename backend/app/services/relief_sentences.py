@@ -9,13 +9,15 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.clause_text import sentences
+
 _MSE_RE = re.compile(r"\bmicro\s*(?:,|and|&|/|or)?\s*(?:and\s+)?small\s*(?:(?:and|&|/|or)\s*medium\s*)?(?:scale\s+)?(?:enterprises?|units?|industries)?(?:\s*\(\s*(?:mses?|msmes?)\s*\))?|\bms(?:m)?es?\b|सूक्ष्म\s+(?:एवं|और|तथा|व)\s+लघु(?:\s+उद्यम\w*)?", re.I)
 _STARTUP_RE = re.compile(r"\bstart\s*-?\s*ups?\b|स्टार्ट\s*-?\s*अप", re.I)
 _CPSE_RE = re.compile(r"\b(?:central\s+|state\s+)?public\s+sector\s+(?:enterprises?|undertakings?|units?)|\bcps[eu]s?\b", re.I)
 _TRADER_RE = re.compile(r"\btraders?\b", re.I)
 _MEDIUM_RE = re.compile(r"\bmsmes?\b|\bmedium\b", re.I)
 
-_GIVES_RE = re.compile(r"\bexempt\w*|\bwaive\w*|\bexcus\w*|\bnot\s+(?:be\s+)?(?:applicable|required|insisted\s+(?:upon|on)?)\b|\b(?:does|do|shall|will)\s+not\s+apply\b|\bneed(?:s)?\s+not\s+(?:meet|satisfy|fulfil+|comply\s+with|have|show|furnish|submit)\b|\bspared\b", re.I)
+_GIVES_RE = re.compile(r"\bneither\s+(?:condition|requirement|criteri\w+|of\s+(?:these|the\s+two)(?:\s+conditions?)?)\s+(?:shall\s+|will\s+)?appl(?:y|ies)\b(?:\s+to\b)?|\bexempt\w*|\bwaive\w*|\bexcus\w*|\bnot\s+(?:be\s+)?(?:applicable|required|insisted\s+(?:upon|on)?)\b|\b(?:does|do|shall|will)\s+not\s+apply\b|\bneed(?:s)?\s+not\s+(?:meet|satisfy|fulfil+|comply\s+with|have|show|furnish|submit)\b|\bspared\b", re.I)
 _SHARE_RE = re.compile(r"(?:\bonly\s+|\bto\s+|\bbe\s+|\bup\s*to\s+)?(\d{1,2}(?:\.\d+)?)\s*(?:%|per\s*cent|percent)\s*(?:of\s+(?:this|the|that|it|such)\s*(?:figure|amount|value|limit|requirement|turnover|above|condition)?|only)?", re.I)
 _REDUCES_RE = re.compile(r"\bneed(?:s)?\s+(?:to\s+)?(?:show|meet|have|satisfy)?\s*only\b|\bneed\s+only\b|\bonly\s+need\b|\breduced\s+to\b|\brelaxed\s+to\b", re.I)
 # "shall be relaxed by 15 percent": 85% of the figure is still asked
@@ -54,7 +56,8 @@ _BUT_THIS_RE = re.compile(r"\bbut\s+(?:they\s+)?(?:must|shall|should|will\s+have
 
 
 # "Medium enterprises are not covered by the exemption", "Contractors of lower class will not be considered even if ..."
-_SHUTS_RE = re.compile(r"\b(?:shall|will|are|is|must|should|would)\s+not\s+(?:be\s+)?(?:\w+\s+)?(?:covered|considered|counted|added|clubbed|combined|aggregated|summed|looked\s+at|accepted|acceptable|eligible|entertained|allowed|permitted|admissible|recogni[sz]ed|reckoned|entitled|qualify|taken|given)\b", re.I)
+_SHUTS_RE = re.compile(r"\b(?:may|can|shall|will|must|should|do|does)\s*not\s+(?:bid|participate|tender|quote|qualify|get|count)\b|\bcan\s*not\s+(?:be\s+)?(?:\w+\s+)?(?:added|counted|clubbed|combined|considered|taken|used|included|allowed|accepted|claimed|given|relaxed)\b|"
+                       r"\b(?:shall|will|are|is|must|should|would)\s+not\s+(?:be\s+)?(?:\w+\s+)?(?:covered|considered|counted|added|clubbed|combined|aggregated|summed|looked\s+at|accepted|acceptable|eligible|entertained|allowed|permitted|admissible|recogni[sz]ed|reckoned|entitled|qualify|taken|given)\b", re.I)
 # "exempted from tender fee and earnest money only": the condition at hand stands.
 _FEES_ONLY_RE = re.compile(r"\bexempt\w*\s+from\s+(?:(?:payment|submission)\s+of\s+)?(?:the\s+)?(?:(?:tender|bid|document|processing|emd|earnest|money|deposit|security|fees?|cost|and|or|of|/|&|,|\(|\))[\s,/&]*)+only\b", re.I)
 
@@ -71,6 +74,17 @@ def refuses(sentence: str) -> bool:
     if rest != sentence and not re.search(r"\b(?:but|except\w*|unless|otherwise|provided|however|relax\w*|waive\w*|also\s+be|need\s+not)\b", rest, re.I) and (_FEES_ONLY_RE.search(sentence) or not re.search(r"\bexempted\b", rest, re.I)):
         return True
     return bool(_REFUSES_RE.search(sentence)) and not re.search(r"\b(?:but|except|unless|otherwise|provided)\b", sentence, re.I)
+
+
+# A sentence that takes something ("is accepted", "also counts", "may bid up to their limit") besides the one that sets the condition.
+_TAKES_RE = re.compile(r"\b(?:is|are|be|being|stands?)\s+(?:also\s+|equally\s+)?(?:accept\w+|admissible|allowed|permitted|enough|sufficient|count(?:ed|able)|reckoned|recogni[sz]ed|admitted|taken\s+into\s+account)\b|\b(?:also|will|shall|may|can)\s+(?:\w+\s+)?(?:counts?|do|qualify|serve|suffice)\b|\b(?:may|can)\s+(?:\w+\s+)?(?:bid|tender|quote|apply|participate|compete|cover)\b|\bcounts?\s+(?:as|towards|too|if|when)\b|\bcounts?\W*$|"
+                       r"\bleav\w+\s+out\b|\bleft\s+out\b", re.I)
+_NOT_RE = re.compile(r"\b(?:not|no|never|nor|only|neither|cannot)\b|n't\b", re.I)
+
+
+def lets_others_in(text: str) -> list[str]:
+    """The sentences after the first that take something without a "not" or an "only": each may be another way to meet the clause."""
+    return [s for s in sentences(text)[1:] if _TAKES_RE.search(s) and not _NOT_RE.search(s)]
 
 
 # "... may be relaxed for startups", "running works shall also be considered", "a deposit may be given instead".
