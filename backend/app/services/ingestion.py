@@ -1353,6 +1353,18 @@ class IngestionEngine:
         }
 
         summary = dict(tender.summary_jsonb or {})
+        # What an accepted corrigendum changed stays changed: the original notice still states the old value.
+        amended = set(summary.get("corrigendum_values") or {})
+        for key in amended:
+            columns.pop(key, None)
+            summary_payload.pop(key, None)
+        if "closing_at" in amended:
+            summary_payload.pop("closing_date_text")
+        if "tender_fee_inr" in amended:
+            summary_payload.pop("tender_fee_display")
+        if summary_payload["citations"]:
+            kept = {k: c for k, c in (summary.get("citations") or {}).items() if isinstance(c, dict) and c.get("source") == "corrigendum"}
+            summary_payload["citations"] = {**summary_payload["citations"], **kept}
         for k, v in summary_payload.items():
             if v is None:
                 summary.setdefault(k, None)

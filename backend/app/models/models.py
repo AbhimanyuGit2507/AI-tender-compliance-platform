@@ -308,6 +308,15 @@ class CorrigendumChange(Base):
         String(64), nullable=True
     )  # "deadline_change" | "requirement_relaxed" | "requirement_added" | "boq_change" | "other"
     impact_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Where the new text is in the corrigendum (services/citations.py statuses)
+    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    citation_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Tender field the change sets ("closing_at", "emd_inr", ...), with its value before and after
+    field_key: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    old_value_jsonb: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    new_value_jsonb: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")  # pending | applied | dismissed
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     __table_args__ = (Index("ix_corrigendum_tender", "tender_id"),)
@@ -454,6 +463,10 @@ class ComplianceResult(Base):
     deterministic_pass: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
     pre_bid_query_draft: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Typed result (services/requirement_rules.Evaluation.details): kind, need, have, shortfall, how_to_fix, citation
+    details_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # The user's own answer to a condition no paper can settle: {answer: meets|does_not_meet, by, at}
+    user_answer_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     evaluated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     requirement: Mapped[TenderRequirement] = relationship(

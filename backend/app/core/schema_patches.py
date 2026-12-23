@@ -157,6 +157,18 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "ALTER TABLE conversations_and_messages ADD COLUMN IF NOT EXISTS answered BOOLEAN NULL",
     "UPDATE knowledge_chunks SET search_vector = to_tsvector('simple', coalesce(clause_ref, '') || ' ' || content) "
     "WHERE search_vector IS NULL",
+    # 0015_verdict
+    "ALTER TABLE compliance_results ADD COLUMN IF NOT EXISTS details_jsonb JSONB NULL",
+    "ALTER TABLE compliance_results ADD COLUMN IF NOT EXISTS user_answer_jsonb JSONB NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS page_number INTEGER NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS citation_status VARCHAR(16) NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS field_key VARCHAR(48) NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS old_value_jsonb JSONB NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS new_value_jsonb JSONB NULL",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'pending'",
+    "ALTER TABLE corrigendum_changes ADD COLUMN IF NOT EXISTS applied_at TIMESTAMP NULL",
+    # The migration also sends old auto-saved papers back for confirmation. That is a one-time step: here it would run
+    # on every start and undo what the user has confirmed since.
     # 0017_platform
     "ALTER TABLE tenants ADD COLUMN IF NOT EXISTS allowance_tenant_id UUID NULL "
     "REFERENCES tenants(id) ON DELETE SET NULL",

@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from typing import Any
 
 import structlog
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import CorrigendumChange, Tender, TenderRequirement
+from app.models import CorrigendumChange, KnowledgeChunk, Tender, TenderRequirement
+from app.services import citations, corrigendum_apply, eligibility
 from app.services.llm_router import LLMTier, get_llm_router
 
 logger = structlog.get_logger(__name__)
@@ -30,9 +32,9 @@ def _norm_words(text: str) -> list[str]:
 
 
 def _grounded(updated_text: str, source_words: set[str]) -> bool:
-    """At least 60% of the quoted words must occur in the corrigendum text."""
+    """At least 60% of the quoted words, and every number in them, must occur in the corrigendum text."""
     words = _norm_words(updated_text)
-    if not words:
+    if not words or any(w not in source_words for w in words if any(c.isdigit() for c in w)):
         return False
     return sum(1 for w in words if w in source_words) / len(words) >= 0.6
 
@@ -49,6 +51,17 @@ def _parse_json(raw: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+async def _pages(db: AsyncSession, tenant_id: uuid.UUID, doc_id: uuid.UUID) -> citations.PageIndex:
+    """The corrigendum's page texts, from its stored chunks."""
+    rows = (await db.execute(select(KnowledgeChunk.page_number, KnowledgeChunk.content).where(
+        KnowledgeChunk.tenant_id == tenant_id, KnowledgeChunk.doc_id == doc_id).order_by(KnowledgeChunk.chunk_index))).all()
+    texts: dict[int, str] = {}
+    for page, content in rows:
+        if page:
+            texts[page] = f"{texts.get(page, '')}\n{content}"
+    return citations.PageIndex([texts.get(i, "") for i in range(1, max(texts, default=0) + 1)])
+
+
 async def detect_corrigendum_changes(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -57,7 +70,8 @@ async def detect_corrigendum_changes(
     corrigendum_text: str,
 ) -> int:
     """
-    Detect changes with the LLM and replace this document's CorrigendumChange rows. Does NOT commit.
+    Detect changes with the LLM and replace this document's undecided CorrigendumChange rows; the ones the user
+    accepted or dismissed stay. Tells the company and checks eligibility again (free). Does NOT commit.
     Raises LLMUnavailableError when no AI provider is available.
     """
     text = (corrigendum_text or "").strip()[:MAX_CORRIGENDUM_CHARS]
@@ -69,8 +83,9 @@ async def detect_corrigendum_changes(
         select(TenderRequirement).where(
             TenderRequirement.tender_id == tender_id,
             TenderRequirement.tenant_id == tenant_id,
-            TenderRequirement.is_superseded == False,  # noqa: E712
-        ).limit(60)
+            TenderRequirement.is_superseded.is_(False),
+            TenderRequirement.source_doc_id.is_distinct_from(doc_id),   # the corrigendum's own text is not the original
+        ).order_by(TenderRequirement.page_number.nulls_last(), TenderRequirement.created_at).limit(60)
     )).scalars().all()
     req_lines = "\n".join(
         f"[{i}] {r.clause_ref or 'N/A'} | {r.title} | {(r.exact_snippet or '')[:200]}" for i, r in enumerate(reqs)
@@ -117,29 +132,54 @@ Return ONLY JSON:
         CorrigendumChange.tender_id == tender_id,
         CorrigendumChange.tenant_id == tenant_id,
         CorrigendumChange.corrigendum_doc_id == doc_id,
+        CorrigendumChange.status == "pending",
     ))
+    decided = {citations.normalize(t) for t in (await db.execute(select(CorrigendumChange.updated_text).where(
+        CorrigendumChange.tender_id == tender_id, CorrigendumChange.tenant_id == tenant_id,
+        CorrigendumChange.corrigendum_doc_id == doc_id))).scalars().all()}
+    pages, source = await _pages(db, tenant_id, doc_id), citations.normalize(corrigendum_text)
     count = 0
     for ch in (data.get("changes") or [])[:50]:
         if not isinstance(ch, dict):
             continue
         updated = str(ch.get("updated_text") or "").strip()
-        if not _grounded(updated, source_words):
+        if not _grounded(updated, source_words) or citations.normalize(updated) in decided:
             continue
         idx = ch.get("requirement_index")
         target = reqs[idx] if isinstance(idx, int) and 0 <= idx < len(reqs) else None
+        name = str(ch.get("field_name") or "Change")[:128]
+        target = corrigendum_apply.match_requirement(updated, name, target, list(reqs))
+        # Only an exact quote is read for a value; anything else is left for the user to type.
+        exact = citations.normalize(updated) in source
+        field = corrigendum_apply.field_of(name, updated) if tender else None
+        old = corrigendum_apply.current_value(tender, field) if field else None
+        value: Any = corrigendum_apply.read_value(field, updated, old) if field and exact else None
+        if field is None and target is not None and exact and corrigendum_apply.is_deletion(updated):
+            value = {"deleted": True}
+        cite = citations.verify(updated, None, pages)
         impact = ch.get("impact_type") if ch.get("impact_type") in IMPACT_TYPES else "minor"
         db.add(CorrigendumChange(
             tenant_id=tenant_id,
             tender_id=tender_id,
             corrigendum_doc_id=doc_id,
             target_req_id=target.id if target else None,
-            field_name=(str(ch.get("field_name") or "Change"))[:128],
+            field_name=name,
             original_text=str(ch.get("original_text") or (target.exact_snippet if target else "") or ""),
             updated_text=updated,
             impact_type=impact,
             impact_summary=str(ch.get("impact_summary") or "") or None,
+            page_number=cite.page_number,
+            citation_status=citations.VERIFIED if cite.page_number else cite.status,
+            field_key=field.key if field else None,
+            old_value_jsonb=old,
+            new_value_jsonb=value,
         ))
         count += 1
     await db.flush()
+    if count and tender is not None:
+        await corrigendum_apply.notify(
+            db, tender, f"Corrigendum: {tender.title}",
+            f"{count} change{'s' if count > 1 else ''} found. Read and accept {'them' if count > 1 else 'it'} to update this tender.", f"corr-found:{doc_id}")
+        await eligibility.rerun_if_unlocked(db, tender_id, tenant_id)
     logger.info("corrigendum_changes_detected", tender_id=str(tender_id), doc_id=str(doc_id), changes=count)
     return count

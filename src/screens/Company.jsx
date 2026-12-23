@@ -7,6 +7,7 @@ import Finances from './company/Finances';
 import Works from './company/Works';
 import Documents from './company/Documents';
 import Letterhead from './company/Letterhead';
+import { ConfirmList } from './company/ConfirmList';
 import './company/company.css';
 
 const SECTIONS = [
@@ -80,6 +81,7 @@ export default function Company() {
       ) : (
         <div className="stack">
           <Completeness vault={vault.data || {}} />
+          <ConfirmList />
           <TabList label="Company sections">
             {SECTIONS.map((s) => (
               <Link

@@ -3,12 +3,12 @@
 Existing people become members of their own company, and annual passes already paid for get their entitlement.
 
 Revision ID: 0017_platform
-Revises: 0014_reading
+Revises: 0015_verdict
 """
 from alembic import op
 
 revision = "0017_platform"
-down_revision = "0014_reading"
+down_revision = "0015_verdict"
 branch_labels = None
 depends_on = None
 

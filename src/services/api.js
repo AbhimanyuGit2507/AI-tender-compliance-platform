@@ -706,10 +706,41 @@ class ApiService {
     return await this.request(`/api/corrigendum/${tenderId}`);
   }
 
-  async applyCorrigendum(tenderId) {
+  /** body: { change_ids, dismiss, values: { [changeId]: newValue } } */
+  async applyCorrigendum(tenderId, body) {
     return await this.request(`/api/corrigendum/${tenderId}/apply`, {
       method: 'POST',
+      body: JSON.stringify(body),
     });
+  }
+
+  async answerCondition(tenderId, requirementId, answer) {
+    return await this.request(`/api/compliance/${tenderId}/requirements/${requirementId}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ answer }),
+    });
+  }
+
+  async whatIfEligibility(tenderId, numbers) {
+    return await this.request(`/api/compliance/${tenderId}/what-if`, {
+      method: 'POST',
+      body: JSON.stringify(numbers),
+    });
+  }
+
+  async listPendingFacts() {
+    return await this.request('/api/company/pending');
+  }
+
+  async confirmPendingFact(id, fields = {}) {
+    return await this.request(`/api/company/pending/${id}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ fields }),
+    });
+  }
+
+  async rejectPendingFact(id) {
+    return await this.request(`/api/company/pending/${id}/reject`, { method: 'POST' });
   }
 
   // ── Company Facts (Legacy/Raw) ────────────────────────────────────

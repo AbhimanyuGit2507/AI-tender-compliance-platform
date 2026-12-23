@@ -20,10 +20,14 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Literal
 
+from app.services.clause_text import sentences, window_years
 from app.services.money_parse import find_amounts
 
 DEFAULT_ESCALATION_PCT = 7.0
 DEFAULT_WINDOW_YEARS = 7
+
+# A fact in one of these states is never used as proof until the user confirms it.
+UNCONFIRMED = ("unverified", "needs_confirmation", "rejected")
 
 
 # ── Similar work ─────────────────────────────────────────────────────
@@ -42,11 +46,19 @@ class SimilarWorkOption:
     pct: float | None = None
     # A rupee amount the NIT states for this option; wins over pct x base.
     amount_inr: int | None = None
+    # Set only when the clause gives two different figures for the same option.
+    low_pct: float | None = None
+    low_inr: int | None = None
 
     def threshold(self, base_inr: int) -> int:
         if self.amount_inr:
             return int(self.amount_inr)
         return int(round(base_inr * (self.pct or 0) / 100))
+
+    def low_threshold(self, base_inr: int) -> int:
+        if self.amount_inr:
+            return int(self.low_inr or self.amount_inr)
+        return int(round(base_inr * (self.low_pct or self.pct or 0) / 100))
 
     @property
     def label(self) -> str:
@@ -62,6 +74,9 @@ class SimilarWorkSpec:
     escalation_kind: Literal["simple", "compound"] = "simple"
     base_inr: int = 0
     assumed: bool = False
+    # Whether the clause itself states these; an unstated one is a usual practice, not a rule of this tender.
+    window_stated: bool = False
+    escalation_stated: bool = False
 
 
 @dataclass
@@ -91,32 +106,52 @@ def default_similar_work_spec(authority: str | None, base_inr: int) -> SimilarWo
     return SimilarWorkSpec(options=options, base_inr=int(base_inr or 0), assumed=True)
 
 
-_COUNT_WORDS = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4}
-_COUNT_RE = re.compile(r"(?<![\w.])(one|single|two|three|four|[1-4])\b\s+(?:nos?\.?\s+)?(?:[a-z]+\s+){0,3}?works?\b", re.I)
+_COUNT_WORDS = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4,
+                "एक": 1, "दो": 2, "तीन": 3}
+_COUNT = r"(?<![\w.])0?(one|single|two|three|four|[1-4]|एक|दो|तीन)(?!\w)(?:\s*\(\s*\w+\s*\))?"
+_COUNT_RE = re.compile(_COUNT + r"\s+(?:nos?\.?\s+)?(?:of\s+)?(?:[a-z]+\s+){0,4}?(?:works?|jobs?|contracts?|projects?|orders?)\b"
+                       r"|(?<!\w)(एक|दो|तीन)\s+(?:\S+\s+){0,3}?(?:कार्य|काम)", re.I)
+# "one work of 80% / two of 60% / three >= 40%": later options drop the word "work".
+_COUNT_ELIDED_RE = re.compile(_COUNT + r"\s*(?:nos?\.?\s*)?(?=>=|≥|>|\(|@|each\b|costing\b|valu|not\s+less|of\s+(?:rs|₹|inr|\d|at\s+least|"
+                              r"not\s+less|value|minimum|each)|(?:rs|₹)|\d{2}\s*%)", re.I)
 _RULE_RE = re.compile(r"(?<![\w.])([1-4])\s*[x×]\s*(\d{2,3})\b", re.I)   # "1x80", "2 x 50"
-_PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%(?!\s*(?:per\s+annum|p\.?\s*a\b|per\s+year|annual|escalat))", re.I)
-_WINDOW_RE = re.compile(r"(?:last|preceding|past)\s+(\d{1,2}|three|five|seven|ten)\s+years", re.I)
-_ESC_RE = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*%\s*(?:per\s+annum|p\.?\s*a\b|per\s+year|annual|yearly)", re.I)
-_WORD_NUM = {"three": 3, "five": 5, "seven": 7, "ten": 10}
+_PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*(?:%|per\s*cent\b|percent\b|प्रतिशत)"
+                     r"(?!\s*(?:\(?\s*(?:simple|compound|per\s+annum|p\.?\s*a\b|per\s+year|annual|yearly|escalat|every\s+year|each\s+year)))", re.I)
+_ESC_RE = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*(?:%|per\s*cent|percent)\s*(?:\(?\s*(?:simple|compound(?:ed)?)\s*\)?\s*)?(?:interest\s+)?"
+                     r"(?:per\s+annum|p\.?\s*a\b|per\s+year|annual|yearly|every\s+year|each\s+year)", re.I)
 _NON_MONEY_UNITS = ("percent", "%", "count", "nos", "number", "year", "month", "day")
 
 
-def _parse_options(text: str) -> list[SimilarWorkOption]:
+def _parse_options(text: str, estimated_inr: int = 0) -> list[SimilarWorkOption]:
+    """
+    One option per "N works of ..." phrase; its figures are the ones up to the next such phrase. An option that states
+    two different figures keeps the higher as the bar and the lower in `low_inr` / `low_pct` (never the easy one).
+    """
+    main = [m for rx in (_RULE_RE, _COUNT_RE) for m in rx.finditer(text)]
+    if not main:
+        return []
+    first = min(m.start() for m in main)
+    extra = [m for m in _COUNT_ELIDED_RE.finditer(text) if m.start() > first
+             and not any(a.start() <= m.start() < a.end() for a in main)]
+    anchors = sorted(main + extra, key=lambda m: m.start())
     options: list[SimilarWorkOption] = []
-    for seg in re.split(r"\bOR\b|;|\n|\(\s*[a-c]\s*\)|\b(?:i|ii|iii)\)", text, flags=re.I):
-        rule = _RULE_RE.search(seg)
-        m = _COUNT_RE.search(seg)
-        if not rule and not m:
-            continue
-        pct_m = _PCT_RE.search(seg)
-        pct = float(pct_m.group(1)) if pct_m else (float(rule.group(2)) if rule else None)
-        amounts = find_amounts(seg)
-        if pct is None and not amounts:
+    for m, nxt in zip(anchors, [*anchors[1:], None]):
+        seg = text[m.start():nxt.start() if nxt else len(text)]
+        is_rule = m.re is _RULE_RE
+        word = next(g for g in m.groups() if g).lower()
+        pcts = [float(p) for p in _PCT_RE.findall(seg)]
+        pcts = [p for p in pcts if 10 <= p <= 200] or ([float(m.group(2))] if is_rule else [])
+        amounts = [a for a in find_amounts(seg) if a >= 1000]
+        if estimated_inr and pcts:   # "80% of the estimated cost of Rs. 45 Cr": the base is not the bar
+            amounts = [a for a in amounts if abs(a - estimated_inr) > estimated_inr * 0.01]
+        if not pcts and not amounts:
             continue
         options.append(SimilarWorkOption(
-            count=int(rule.group(1)) if rule else _COUNT_WORDS[m.group(1).lower()],
-            pct=pct,
-            amount_inr=amounts[0] if amounts else None,
+            count=_COUNT_WORDS[word],
+            pct=max(pcts) if pcts else None,
+            amount_inr=max(amounts) if amounts else None,
+            low_pct=min(pcts) if pcts and min(pcts) != max(pcts) else None,
+            low_inr=min(amounts) if amounts and min(amounts) != max(amounts) else None,
         ))
     return options
 
@@ -129,14 +164,15 @@ def similar_work_spec_from_requirement(
     authority default (assumed=True) only when the NIT states no threshold. None when no base value is known.
     """
     text = f"{getattr(req, 'title', '') or ''}\n{getattr(req, 'exact_snippet', '') or ''}"
-    win = _WINDOW_RE.search(text)
-    window = (int(win.group(1)) if win.group(1).isdigit() else _WORD_NUM[win.group(1).lower()]) if win else DEFAULT_WINDOW_YEARS
+    stated_window = window_years(text)
+    window = stated_window or DEFAULT_WINDOW_YEARS
     esc = _ESC_RE.search(text)
     esc_pct = float(esc.group(1)) if esc else DEFAULT_ESCALATION_PCT
     esc_kind = "compound" if esc and re.search(r"compound", text, re.I) else "simple"
     base = int(estimated_inr or 0)
 
-    options = _parse_options(text)
+    stated = {"window_stated": stated_window is not None, "escalation_stated": esc is not None}
+    options = _parse_options(text, base)
     unit = (getattr(req, "unit", None) or "").lower()
     value = float(getattr(req, "numeric_value", None) or 0)
     if not options and value > 0:
@@ -154,11 +190,12 @@ def similar_work_spec_from_requirement(
         elif base <= 0:
             return None
         return SimilarWorkSpec(options=options, window_years=window, escalation_pct=esc_pct,
-                               escalation_kind=esc_kind, base_inr=base, assumed=False)
+                               escalation_kind=esc_kind, base_inr=base, assumed=False, **stated)
     if base <= 0:
         return None
     spec = default_similar_work_spec(authority, base)
     spec.window_years, spec.escalation_pct, spec.escalation_kind = window, esc_pct, esc_kind
+    spec.window_stated, spec.escalation_stated = stated["window_stated"], stated["escalation_stated"]
     return spec
 
 
@@ -274,41 +311,81 @@ class Relaxation:
     snippet: str | None = None
 
 
-_MSE_RE = re.compile(r"\b(?:mses?|msmes?|micro|small\s+(?:scale\s+)?enterprises?|udyam|nsic)\b", re.I)
-_EMD_RE = re.compile(r"\b(?:emd|earnest\s+money|bid\s+security|tender\s+fee|cost\s+of\s+tender)\b", re.I)
-_EXEMPT_RE = re.compile(r"\bexempt\w*|\bwaive\w*|\bnot\s+required\s+to\s+(?:pay|submit|deposit)", re.I)
-_DENY_RE = re.compile(r"\b(?:not|never)\s+(?:be\s+)?(?:exempt\w*|eligible|applicable|allowed|waived)|"
-                      r"\bno\s+exemption", re.I)
+_MSE_RE = re.compile(r"\b(?:mses?|msmes?|micro|small\s+(?:scale\s+)?(?:enterprises?|industr\w+|units?)|ssi|udyam|nsic)\b|लघु|सूक्ष्म|उद्यम", re.I)
+_EMD_RE = re.compile(r"\b(?:emd|earnest\s+money|bid\s+security|tender\s+(?:document\s+)?fees?|cost\s+of\s+(?:the\s+)?(?:tender|bid)|"
+                     r"e\.?m\.?d)\b|धरोहर|बयाना", re.I)
+_RELIEF = r"(?:exempt\w*|relax\w*|waive\w*|concessions?|preferences?|benefits?|छूट)"
+_GRANT_RE = re.compile(
+    r"\bexempt(?:ed)?\s+from\b|\b(?:are|is|be|been|stand)\s+(?:\w+\s+)?(?:exempt(?:ed)?|waived)\b|"
+    rf"\b{_RELIEF}\b[^.;]{{0,80}}?\b(?:is|are|will\s+be|shall\s+be|may\s+be)\s+(?:\w+\s+)?(?:given|granted|allowed|available|"
+    r"applicable|admissible|provided|extended|permitted)\b|\b(?:claim|avail|seek)\w*\s+(?:\w+\s+){0,3}?exemption|"
+    r"\bexemption\b[^.;]{0,30}?[:\-–]\s*yes\b|\bnot\s+(?:be\s+)?required\s+to\s+(?:pay|submit|deposit|furnish)|"
+    r"\bneed\s+not\s+(?:pay|submit|deposit|furnish)|छूट", re.I)
+_DENY_RE = re.compile(
+    # not exempt / no exemption / exemption ... not applicable / nobody is exempt
+    rf"\b(?:not|never)\s+(?:be\s+)?(?:\w+\s+){{0,2}}?{_RELIEF}|"
+    rf"\b(?:no|without(?:\s+any)?|nor)\s+(?:\w+\s+){{0,3}}?{_RELIEF}|"
+    rf"\b{_RELIEF}\b[^.;]{{0,120}}?\b(?:not|never|no)\s+(?:be\s+)?(?:\w+\s+)?(?:applicable|allow\w*|available|admissible|"
+    rf"grant\w*|permit\w*|eligible|given|consider\w*|extend\w*|entertain\w*|provided|accept\w*|valid|appl\w+)|"
+    rf"\b(?:not|never)\s+(?:be\s+)?(?:eligible|entitled|applicable|allowed|admissible)\b[^.;]{{0,60}}?{_RELIEF}|"
+    rf"\b{_RELIEF}\b\s*(?:for\s+(?:mses?|msmes?|startups?))?\s*(?:[:\-–]\s*)?(?:no|nil|n\.?a\.?|not\s+applicable|none)\b|"
+    r"\b(?:mses?|msmes?|udyam|nsic)\b[^.;]{0,80}?\b(?:shall|must|will|have\s+to|are\s+required\s+to|should)\s+(?:also\s+)?"
+    r"(?:pay|submit|deposit|furnish)\s+(?:\w+\s+){0,3}?(?:emd|earnest|bid\s+security|tender\s+fee)|"
+    r"\b(?:all|every)\s+(?:the\s+)?bidders?\b[^.;]{0,40}?\bincluding\b[^.;]{0,40}?\b(?:mses?|msmes?|nsic)\b|"
+    r"छूट\s+(?:\S+\s+){0,4}?नहीं", re.I)
+# "Exemption is available only to MSEs that ...; bidders without a certificate are not exempt" is still a grant.
+_CONDITION_RE = re.compile(r"\b(?:if|unless|provided|otherwise|failing\s+which|without|in\s+case|in\s+absence|those\s+who|not\s+(?:submitting|"
+                           r"having|registered)|other\s+than|except)\b", re.I)
+
+
+def _denies(sentence: str) -> bool:
+    m = _DENY_RE.search(sentence)
+    if not m:
+        return False
+    grant = _GRANT_RE.search(sentence)
+    if grant is None or re.search(r"\b(?:not|no|never|nor)\s+(?:\w+\s+){0,2}$", sentence[:grant.start()], re.I):
+        return True
+    # "MSEs are exempted from EMD provided ..., otherwise no exemption": the denial only covers those who fail the condition.
+    return not _CONDITION_RE.search(sentence[grant.end():max(m.end(), grant.end())])
 
 
 def nit_mse_emd_relaxation(texts: list[str | None]) -> Relaxation | None:
-    """Whether the NIT itself grants (or denies) MSE EMD exemption, read from its clause text."""
+    """
+    Whether the NIT itself grants (or denies) the MSE EMD exemption, read from its clause text. A denial anywhere wins
+    over a grant anywhere: a bid without EMD is rejected at opening, an EMD paid without need is only refunded.
+    """
+    grant: Relaxation | None = None
     for text in texts:
-        for sentence in re.split(r"(?<=[.;])\s+|\n", text or ""):
-            if _MSE_RE.search(sentence) and _EMD_RE.search(sentence) and (
-                    _EXEMPT_RE.search(sentence) or _DENY_RE.search(sentence)):
-                return Relaxation("mse_emd", "no" if _DENY_RE.search(sentence) else "yes", sentence.strip()[:300])
-    return None
+        for sentence in sentences(text):
+            if not _EMD_RE.search(sentence):
+                continue
+            named = _MSE_RE.search(sentence)
+            if _denies(sentence) and (named or re.search(_RELIEF, sentence, re.I)):
+                return Relaxation("mse_emd", "no", sentence.strip()[:300])
+            if named and grant is None and _GRANT_RE.search(sentence):
+                grant = Relaxation("mse_emd", "yes", sentence.strip()[:300])
+    return grant
 
 
 MseOutcome = Literal["exempt", "not_exempt", "not_stated", "unknown"]
 
 
 def mse_emd_outcome(procurement_kind: str | None, msme_category: str | None,
-                    nit_relaxation: Relaxation | None) -> MseOutcome:
+                    nit_relaxation: Relaxation | None, activity: str | None = None) -> MseOutcome:
     """
-    Micro and small enterprises only. Goods / services: exempt (GFR 2017 r.170, Public Procurement Policy for MSEs).
-    Works: only when the NIT grants it; a silent NIT is "not_stated". Kind unknown: the NIT clause decides.
+    Micro and small enterprises only, never traders. What the NIT says decides first, and a denial always wins.
+    Silent NIT: goods / services are exempt under the public procurement policy for MSEs (GFR 2017 r.170); works are
+    outside that policy, so the outcome is "not_stated".
     """
-    if msme_category is None or msme_category == "medium":
+    if msme_category is None or msme_category == "medium" or activity == "trading":
+        return "not_exempt"
+    if nit_relaxation is not None and nit_relaxation.value == "no":
         return "not_exempt"
     if msme_category not in ("micro", "small"):
         return "unknown"  # registered, enterprise category not known
     kind = (procurement_kind or "").lower() or None
-    if kind in ("goods", "services"):
+    if kind in ("goods", "services") or nit_relaxation is not None:
         return "exempt"
-    if nit_relaxation is not None:
-        return "exempt" if nit_relaxation.value == "yes" else "not_exempt"
     return "not_stated"
 
 
@@ -323,7 +400,7 @@ def company_msme_category(facts: list[Any]) -> str | None:
         key, cat = (getattr(f, "fact_key", "") or "").lower(), (getattr(f, "fact_category", "") or "").lower()
         if not any(k in key or k in cat for k in _MSME_KEYS):
             continue
-        if (getattr(f, "verification_status", None) or "verified") in ("unverified", "rejected"):
+        if (getattr(f, "verification_status", None) or "verified") in UNCONFIRMED:
             continue
         payload = getattr(f, "json_payload", None) or {}
         text = " ".join(str(x) for x in (
@@ -334,6 +411,17 @@ def company_msme_category(facts: list[Any]) -> str | None:
             return m.group(1).lower()
         found = "unknown"
     return found
+
+
+def company_msme_activity(facts: list[Any]) -> str | None:
+    """"manufacturing" | "services" | "trading" as confirmed by the user; None when not known."""
+    for f in facts:
+        if (getattr(f, "fact_key", "") or "").lower() not in _MSME_KEYS:
+            continue
+        a = str((getattr(f, "json_payload", None) or {}).get("activity") or "").lower()
+        if a in ("manufacturing", "services", "trading"):
+            return a
+    return None
 
 
 def tender_procurement_kind(tender: Any) -> str | None:
@@ -347,4 +435,5 @@ def tender_procurement_kind(tender: Any) -> str | None:
 def emd_exemption_outcome(tender: Any, facts: list[Any], requirements: list[Any]) -> MseOutcome:
     """The one MSE EMD rule shared by the eligibility matrix and the final check."""
     texts = [getattr(r, "exact_snippet", None) for r in requirements] + [getattr(r, "title", None) for r in requirements]
-    return mse_emd_outcome(tender_procurement_kind(tender), company_msme_category(facts), nit_mse_emd_relaxation(texts))
+    return mse_emd_outcome(tender_procurement_kind(tender), company_msme_category(facts), nit_mse_emd_relaxation(texts),
+                           company_msme_activity(facts))

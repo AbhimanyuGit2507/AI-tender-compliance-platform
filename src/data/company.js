@@ -2,6 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../services/api';
 import { qk } from './hooks';
+import { useCompanyChanged } from './verdict';
 
 export const qkx = {
   letterhead: ['letterhead'],
@@ -9,18 +10,9 @@ export const qkx = {
   invoice: (no) => ['invoice', no],
 };
 
-/** Invalidate everything a company change can affect. Uploads can fill vault facts too. */
-function useInvalidateCompany() {
-  const qc = useQueryClient();
-  return () => Promise.all([
-    qc.invalidateQueries({ queryKey: qk.vault }),
-    qc.invalidateQueries({ queryKey: qk.companyDocs }),
-  ]);
-}
-
 /* ── Completed works ─────────────────────────────────── */
 export function useSaveProject() {
-  const invalidate = useInvalidateCompany();
+  const invalidate = useCompanyChanged();
   return useMutation({
     // The API has no update endpoint: an edit adds the new version first, then removes the old one,
     // so a failure never loses the work.
@@ -34,13 +26,13 @@ export function useSaveProject() {
 }
 
 export function useDeleteProject() {
-  const invalidate = useInvalidateCompany();
+  const invalidate = useCompanyChanged();
   return useMutation({ mutationFn: (id) => api.deleteCompanyProject(id), onSettled: invalidate });
 }
 
 /* ── Documents ───────────────────────────────────────── */
 export function useUploadCompanyDoc() {
-  const invalidate = useInvalidateCompany();
+  const invalidate = useCompanyChanged();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ file, category, docType, replaceId }) => {
@@ -56,7 +48,7 @@ export function useUploadCompanyDoc() {
 }
 
 export function useDeleteCompanyDoc() {
-  const invalidate = useInvalidateCompany();
+  const invalidate = useCompanyChanged();
   return useMutation({ mutationFn: (id) => api.deleteCompanyDocument(id), onSettled: invalidate });
 }
 

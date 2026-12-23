@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.api.compliance import _compute_company_eligibility_profile, evaluate_requirement
 from app.services.compliance_rules import (
     Relaxation,
     company_msme_category,
@@ -17,6 +16,8 @@ from app.services.compliance_rules import (
     nit_mse_emd_relaxation,
     route_requirement,
 )
+from app.services.requirement_rules import evaluate
+from app.services.verdict import make_context
 
 
 def req(title, category, numeric_value=None, unit=None, snippet=None, citation_status="verified"):
@@ -42,8 +43,8 @@ def rel(kind, value):
 
 def evaluate_one(r, facts=(), t=None, reqs=None):
     t = t or tender()
-    prof = _compute_company_eligibility_profile(list(facts), [], t)
-    return evaluate_requirement(r, prof, t, requirements=reqs or [r])
+    ctx, everything = make_context(t, reqs or [r], list(facts), [])
+    return evaluate(r, ctx, everything)
 
 
 # ── routing ───────────────────────────────────────────────────────────
@@ -98,27 +99,33 @@ def test_net_worth_and_solvency_without_threshold_need_review(title, key):
 
 
 def test_turnover_threshold_in_rupees_not_rescaled():
-    facts = [fact("turnover", "turnover_fy2025", num=2_00_00_000, payload={"year": 2025})]
-    row = evaluate_one(req("Average annual turnover", "financial", numeric_value=1_50_00_000, unit="crore"), facts)
-    assert row.status == "COMPLIANT"
+    facts = [fact("turnover", f"turnover_fy{y}", num=2_00_00_000, payload={"year": y}) for y in (2024, 2025, 2026)]
+    r = req("Average annual turnover", "financial", numeric_value=1_50_00_000, unit="crore")
+    assert evaluate_one(r, facts).status == "COMPLIANT"
+    # One year alone is not a three-year average.
+    assert evaluate_one(r, facts[1:2]).status == "MISSING"
 
 
 # ── similar work (A4 in the matrix) ───────────────────────────────────
 
 def _work(value, year, status="verified"):
-    return fact("project", f"work_{uuid.uuid4().hex[:4]}", num=value, payload={"completion_year": year}, status=status)
+    return fact("project", f"Construction of CC road {uuid.uuid4().hex[:4]}", num=value, payload={"completion_year": year}, status=status)
 
 
 def test_similar_work_uses_nit_threshold():
     r = req("Similar work", "experience", numeric_value=4_16_00_000, unit="rupee",
             snippet="one similar work of value Rs. 4.16 Crore")
-    assert evaluate_one(r, [_work(4_00_00_000, 2025)]).status == "COMPLIANT"        # 4 Cr escalated > 4.16 Cr
-    assert evaluate_one(r, [_work(3_00_00_000, 2025)]).status == "NON_COMPLIANT"
+    road = tender()
+    road.title = "Construction of road"
+    assert evaluate_one(r, [_work(4_20_00_000, 2025)], t=road).status == "COMPLIANT"
+    # 4 Cr passes only if raised at 7% a year, and this clause does not say so.
+    assert evaluate_one(r, [_work(4_00_00_000, 2025)], t=road).status == "NEEDS_REVIEW"
+    assert evaluate_one(r, [_work(3_00_00_000, 2025)], t=road).status == "NON_COMPLIANT"
 
 
 def test_similar_work_default_is_marked_assumed():
     row = evaluate_one(req("Similar work experience", "experience"), [_work(9_00_00_000, 2025)])
-    assert row.status == "COMPLIANT"
+    assert row.status == "NEEDS_REVIEW"      # a usual rule the tender does not state proves nothing
     assert "assumed" in row.rationale.lower()
 
 
@@ -177,10 +184,14 @@ def test_works_emd_row_not_exempt_when_nit_silent():
 
 
 def test_goods_emd_row_exempt_for_small():
-    facts = [fact("registration", "udyam", "UDYAM-MH-12-0000001 (Small)")]
-    row = evaluate_one(req("Earnest Money Deposit", "financial"), facts, t=tender(category="Goods"))
-    assert row.status == "EXEMPTION_AVAILABLE"
-    assert "Performance Security reduced" not in row.rationale
+    def row(activity):
+        facts = [fact("registration", "udyam", "UDYAM-MH-12-0000001 (Small)", payload={"activity": activity})]
+        return evaluate_one(req("Earnest Money Deposit", "financial"), facts, t=tender(category="Goods"))
+
+    assert row("manufacturing").status == "EXEMPTION_AVAILABLE"
+    assert "Performance Security reduced" not in row("manufacturing").rationale
+    assert row(None).status == "NEEDS_REVIEW"        # traders are excluded and the activity is not known
+    assert row("trading").status == "COMPLIANT"      # plain payment
 
 
 def test_final_check_and_matrix_agree_on_mse():

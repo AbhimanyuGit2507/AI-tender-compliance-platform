@@ -40,7 +40,7 @@
 
 .co-fy-row {
   display: grid;
-  grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) 40px;
+  grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) minmax(120px, 160px) 40px;
   gap: var(--s-3);
   align-items: start;
 }
@@ -106,6 +106,13 @@
 .co-file-actions { flex-wrap: nowrap; }
 .co-expired { color: var(--fail); font-weight: 600; }
 .co-expiring { color: var(--saffron); font-weight: 600; }
+
+/* Licences, and details waiting for a yes */
+.co-certrow { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3) var(--s-5); }
+.co-confirm { padding: var(--s-4) var(--s-5); }
+.co-role { display: block; }
+.co-quote { overflow-wrap: anywhere; }
+h2 > .co-file-icon { margin-top: 0; }
 
 /* Letterhead */
 .co-lh {
@@ -179,6 +186,7 @@
   .co-grid > span[aria-hidden='true'] { display: none; }
   .co-fy-row { grid-template-columns: minmax(0, 1fr) 40px; }
   .co-fy-row > .stack-sm { grid-column: 1 / 2; grid-row: 2; }
+  .co-fy-row > .co-fy-result { grid-column: 1 / 2; grid-row: 3; }
   .co-fy-row > .icon-btn { grid-column: 2; grid-row: 1; }
   .co-fy-headrow { display: none; }
   .co-docrow { padding: var(--s-3) var(--s-4); }
@@ -187,4 +195,14 @@
   .co-file { flex-wrap: wrap; }
   .co-file-actions { width: 100%; padding-left: calc(18px + var(--s-3)); }
   .co-files-flush { padding: var(--s-3) var(--s-4); }
+  .co-certrow, .co-confirm { padding: var(--s-3) var(--s-4); }
+
+  /* Completed works: each row becomes a card, so nothing scrolls sideways */
+  .co-works thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .co-works, .co-works tbody, .co-works tr, .co-works td { display: block; }
+  .co-works tr { position: relative; padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--rule); }
+  .co-works tr > td { padding: 2px 0; border: 0; text-align: left; overflow-wrap: anywhere; }
+  .co-works td[data-label]:not(:first-child)::before { content: attr(data-label) ': '; color: var(--ink-3); font-size: var(--t-xs); }
+  .co-works tr > td.right { text-align: left; }
+  .co-works .co-actions { justify-content: flex-start; padding-top: var(--s-1); }
 }

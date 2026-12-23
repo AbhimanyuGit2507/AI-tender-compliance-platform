@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { Briefcase, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Button, Dialog, EmptyState, Field, IconButton, Notice, Term, useToast } from '../../ui';
 import { useDeleteProject, useSaveProject } from '../../data/company';
-import { formatINRShort, parseINR } from '../../lib/format';
+import { formatDate, formatINRShort, parseINR } from '../../lib/format';
 import { amountError, amountText } from './shared';
 import { MoneyField } from './MoneyField';
 
@@ -18,7 +18,11 @@ const CATEGORIES = [
   'Other',
 ];
 
-const EMPTY = { name: '', client: '', value: '', completion_year: String(new Date().getFullYear()), category: 'Buildings' };
+const STATUS = [['completed', 'Fully completed'], ['substantial', 'Substantially completed'], ['ongoing', 'Still going on']];
+const ROLE = [['prime', 'Main contractor'], ['jv', 'Joint venture partner'], ['subcontract', 'Subcontractor']];
+
+// Nothing is chosen for the user: a wrong date or type here can turn into a wrong eligibility result.
+const EMPTY = { name: '', client: '', value: '', completion_date: '', category: '', completion_status: 'completed', role: 'prime', share_pct: '' };
 
 function toForm(p) {
   if (!p) return EMPTY;
@@ -26,8 +30,11 @@ function toForm(p) {
     name: p.name || '',
     client: p.client || '',
     value: amountText(p.value_inr),
-    completion_year: String(p.completion_year || new Date().getFullYear()),
-    category: p.category || 'Other',
+    completion_date: p.completion_date || '',
+    category: p.category || '',
+    completion_status: p.completion_status || 'completed',
+    role: p.role || 'prime',
+    share_pct: p.share_pct ? String(p.share_pct) : '',
   };
 }
 
@@ -37,6 +44,11 @@ function validate(f) {
   if (f.client.trim().length < 2) e.client = 'Enter the department or client who gave the work.';
   const v = amountError(f.value, { required: true, positive: true });
   if (v) e.value = v;
+  const share = Number(f.share_pct);
+  if (f.role === 'jv' && f.share_pct && !(share > 0 && share <= 100)) e.share_pct = 'Enter your share as a number from 1 to 100.';
+  if (f.completion_status !== 'ongoing' && f.completion_date && new Date(f.completion_date) > new Date()) {
+    e.completion_date = 'This date is in the future. Choose “Still going on” if the work is not finished.';
+  }
   return e;
 }
 
@@ -48,9 +60,7 @@ function WorkDialog({ work, onClose }) {
   const errors = validate(form);
   const show = (k) => (tried ? errors[k] : undefined);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
-  const thisYear = new Date().getFullYear();
-  const years = Array.from({ length: 26 }, (_, i) => thisYear - i);
-  const cats = CATEGORIES.includes(form.category) ? CATEGORIES : [form.category, ...CATEGORIES];
+  const cats = !form.category || CATEGORIES.includes(form.category) ? CATEGORIES : [form.category, ...CATEGORIES];
   const isEdit = Boolean(work);
 
   const onSubmit = async (e) => {
@@ -64,8 +74,13 @@ function WorkDialog({ work, onClose }) {
           name: form.name.trim(),
           client: form.client.trim(),
           value_inr: parseINR(form.value),
-          completion_year: Number(form.completion_year),
-          category: form.category,
+          completion_date: form.completion_date || null,
+          // Keep a year saved earlier until the exact date is added.
+          completion_year: form.completion_date ? null : work?.completion_year ?? null,
+          completion_status: form.completion_status,
+          role: form.role,
+          share_pct: form.role === 'jv' && form.share_pct ? Number(form.share_pct) : null,
+          category: form.category || null,
         },
       });
       toast(isEdit ? 'Saved' : 'Work added');
@@ -106,16 +121,38 @@ function WorkDialog({ work, onClose }) {
           required
         />
         <div className="co-grid">
-          <Field label="Year completed">
+          <Field label="Status">
             {(p) => (
-              <select className="select" value={form.completion_year} onChange={set('completion_year')} {...p}>
-                {years.map((y) => <option key={y} value={y}>{y}</option>)}
+              <select className="select" value={form.completion_status} onChange={set('completion_status')} {...p}>
+                {STATUS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
             )}
           </Field>
+          <Field
+            label="Date completed"
+            error={errors.completion_date}
+            hint={!form.completion_date && work?.completion_year
+              ? `Only the year ${work.completion_year} is saved. Add the exact date.`
+              : 'As on the completion certificate. Tenders count works from the last few years.'}
+          >
+            {(p) => <input type="date" className="input" value={form.completion_date} onChange={set('completion_date')} disabled={form.completion_status === 'ongoing'} {...p} />}
+          </Field>
+          <Field label="Your role">
+            {(p) => (
+              <select className="select" value={form.role} onChange={set('role')} {...p}>
+                {ROLE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            )}
+          </Field>
+          {form.role === 'jv' && (
+            <Field label="Your share (%)" error={errors.share_pct} hint="Many tenders count only your share of the value.">
+              {(p) => <input className="input num" inputMode="decimal" value={form.share_pct} onChange={set('share_pct')} {...p} />}
+            </Field>
+          )}
           <Field label="Type of work">
             {(p) => (
               <select className="select" value={form.category} onChange={set('category')} {...p}>
+                <option value="">Choose a type</option>
                 {cats.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             )}
@@ -158,9 +195,15 @@ function DeleteDialog({ work, onClose }) {
     >
       {del.isError
         ? <Notice tone="fail">The work wasn’t deleted: {del.error?.message || 'the server didn’t respond.'} Try again.</Notice>
-        : <p className="small muted">{work.client} · {formatINRShort(work.value_inr)} · {work.completion_year}</p>}
+        : <p className="small muted">{work.client} · {formatINRShort(work.value_inr)} · {when(work)}</p>}
     </Dialog>
   );
+}
+
+function when(w) {
+  if (w.completion_status === 'ongoing') return 'Going on';
+  if (w.completion_date) return formatDate(w.completion_date);
+  return w.completion_year ? String(w.completion_year) : 'Add the date';
 }
 
 export default function Works({ vault }) {
@@ -189,7 +232,7 @@ export default function Works({ vault }) {
           </EmptyState>
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table co-works">
               <thead>
                 <tr>
                   <th scope="col">Work</th>
@@ -203,11 +246,14 @@ export default function Works({ vault }) {
               <tbody>
                 {works.map((w) => (
                   <tr key={w.id}>
-                    <td className="strong">{w.name}</td>
-                    <td>{w.client}</td>
-                    <td className="right money nowrap">{formatINRShort(w.value_inr)}</td>
-                    <td className="num">{w.completion_year}</td>
-                    <td>{w.category}</td>
+                    <td className="strong" data-label="Work">
+                      {w.name}
+                      {w.role !== 'prime' && w.role && <span className="xsmall faint co-role">{w.role === 'jv' ? `Joint venture${w.share_pct ? `, ${w.share_pct}% share` : ''}` : 'As subcontractor'}</span>}
+                    </td>
+                    <td data-label="Client">{w.client || '—'}</td>
+                    <td className="right money nowrap" data-label="Value">{formatINRShort(w.value_inr)}</td>
+                    <td className="num" data-label="Completed">{when(w)}</td>
+                    <td data-label="Type">{w.category || '—'}</td>
                     <td>
                       <div className="row co-actions">
                         <IconButton label={`Edit ${w.name}`} icon={Pencil} onClick={() => setEditing(w)} />

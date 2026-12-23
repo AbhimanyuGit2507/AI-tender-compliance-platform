@@ -3,6 +3,7 @@ import io
 import json
 import re
 import uuid
+from datetime import datetime
 
 import fitz
 import pytest
@@ -385,3 +386,25 @@ async def test_a_spreadsheet_without_a_boq_says_so():
         doc = await db.get(TenderDocument, uuid.UUID(args["doc_id"]))
         assert doc.processing_status == "done" and "No bill of quantities" in doc.processing_error
         assert (await db.execute(select(func.count()).select_from(BOQItem).where(BOQItem.tender_id == tid))).scalar_one() == 0
+
+
+@pytest.mark.asyncio
+async def test_reading_the_notice_again_never_undoes_an_accepted_corrigendum(monkeypatch):
+    tenant, tid = await tender()
+    cite = {"closing_at": {"page_number": 1, "source_snippet": "extended to 20.01.2027 17:00", "status": "verified", "source": "corrigendum"}}
+    async with db_session() as db:
+        t = await db.get(Tender, tid)
+        t.closing_at = datetime(2027, 1, 20, 17, 0)
+        t.summary_jsonb = {"closing_date_text": "2027-01-20T17:00", "bid_validity_days": 180, "citations": cite,
+                           "corrigendum_values": {"closing_at": {"new": "2027-01-20T17:00"}, "bid_validity_days": {"new": 180}}}
+        await db.commit()
+        old = TenderFacts(title="Road work", closing_at="2027-01-05T17:00", bid_validity_days=90, emd_inr=200000,
+                          citations={"closing_at": {"page_number": 9, "source_snippet": "05.01.2027", "status": "verified"},
+                                     "emd": {"page_number": 2, "source_snippet": "EMD Rs. 2,00,000", "status": "verified"}})
+        await IngestionEngine(db)._update_tender_from_facts(tid, old)
+        await db.commit()
+    t = await load(tid)
+    assert t.closing_at == datetime(2027, 1, 20, 17, 0) and t.summary_jsonb["closing_date_text"] == "2027-01-20T17:00"
+    assert t.summary_jsonb["bid_validity_days"] == 180
+    assert t.summary_jsonb["citations"]["closing_at"]["source"] == "corrigendum"
+    assert t.emd_inr == 200000 and t.summary_jsonb["citations"]["emd"]["page_number"] == 2  # the rest is still read

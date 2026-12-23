@@ -2,8 +2,9 @@ import { useCallback, useRef, useState } from 'react';
 import { FileText, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Notice, SkeletonList, useToast } from '../../ui';
 import { useCompanyDocuments, useCredits } from '../../data/hooks';
+import { Certificates } from './Certificates';
 import { useDeleteCompanyDoc, useUploadCompanyDoc } from '../../data/company';
-import { formatDate } from '../../lib/format';
+import { formatDate, pluralize } from '../../lib/format';
 
 const MAX_MB = 25;
 const ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp';
@@ -69,8 +70,8 @@ function ReadResult({ doc }) {
   if (['failed', 'error'].includes(doc.analysis_status)) {
     return <span className="xsmall faint">Stored. We couldn’t read the text, so nothing was filled in.</span>;
   }
-  if (!found.length) return <span className="xsmall faint">Stored. We didn’t find details to fill in.</span>;
-  return <span className="xsmall muted">Read automatically. Filled in: {found.join(', ')}. Check them in Details and Finances.</span>;
+  if (!found.length) return <span className="xsmall faint">Stored. We didn’t find details to use.</span>;
+  return <span className="xsmall muted">We read: {found.join(', ')}. Nothing is used until you confirm it.</span>;
 }
 
 function DocFile({ doc, busy, onReplace, onDelete }) {
@@ -142,8 +143,9 @@ export default function Documents({ vault }) {
       return;
     }
     try {
-      await upload.mutateAsync({ file, category: t.category, docType: t.docType, replaceId: t.replaceId });
-      toast(t.replaceId ? 'Replaced' : 'Uploaded');
+      const doc = await upload.mutateAsync({ file, category: t.category, docType: t.docType, replaceId: t.replaceId });
+      const n = doc?.to_confirm || 0;
+      toast(n ? `Uploaded. ${pluralize(n, 'detail')} to confirm` : t.replaceId ? 'Replaced' : 'Uploaded');
     } catch (err) {
       setError(`“${file.name}” wasn’t uploaded: ${err?.message || 'the server didn’t respond.'} Try again.`);
     }
@@ -158,7 +160,7 @@ export default function Documents({ vault }) {
     <div className="stack">
       <input ref={input} type="file" accept={ACCEPT} className="visually-hidden" tabIndex={-1} aria-hidden="true" onChange={onFile} />
       <p className="small muted">
-        PDF, JPG or PNG up to {MAX_MB} MB. We read each file and fill in what we find, like GSTIN, turnover or expiry dates.
+        PDF, JPG or PNG up to {MAX_MB} MB. We read each file and ask you to confirm what we find, like turnover or expiry dates.
         You can upload more than one file of each type.
       </p>
       <DailyReads used={credits.data?.docReadsUsed} limit={credits.data?.docReadsLimit} />
@@ -261,6 +263,8 @@ export default function Documents({ vault }) {
         </section>
       )}
 
+      <Certificates list={vault.certificates || []} />
+
       {deleting && <DeleteDocDialog doc={deleting} onClose={closeDelete} />}
     </div>
   );
@@ -295,7 +299,7 @@ function DeleteDocDialog({ doc, onClose }) {
         <Notice tone="fail">The document wasn’t deleted: {del.error?.message || 'the server didn’t respond.'} Try again.</Notice>
       ) : (
         <p className="small muted">
-          The file is removed from BidBharo, along with any details we filled in from it.
+          The file is removed from BidBharo, along with details from it you have not confirmed. Details you confirmed stay.
         </p>
       )}
     </Dialog>

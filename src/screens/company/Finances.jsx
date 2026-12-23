@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { Button, IconButton, Notice, Term, useToast } from '../../ui';
+import { Button, Field, IconButton, Notice, Term, useToast } from '../../ui';
 import { useUpdateVault } from '../../data/hooks';
 import { formatINRShort, parseINR } from '../../lib/format';
 import {
@@ -9,6 +9,9 @@ import {
 import { MoneyField } from './MoneyField';
 
 const MIN_ROWS = 3;
+const MONEY = ['net_worth', 'solvency_inr', 'active_commitments_b', 'working_capital'];
+// "Not given" and "nil" are different answers: a typed 0 stays 0.
+const statedText = (v) => (v === 0 ? '0' : amountText(v));
 
 function toForm(v) {
   const lastDone = currentFyEnd() - 1;
@@ -16,16 +19,20 @@ function toForm(v) {
     .filter((t) => Number(t.value_inr) > 0 && Number(t.year))
     .sort((a, b) => b.year - a.year)
     .map((t) => ({ year: Number(t.year), amount: amountText(t.value_inr) }));
+  const result = Object.fromEntries((v.profits || []).map((p) => [p.year, p.result]));
   const rows = [...saved];
   // Start with the last three completed financial years, so nobody has to guess the format.
   for (let y = lastDone; rows.length < MIN_ROWS; y -= 1) {
     if (!rows.some((r) => r.year === y)) rows.push({ year: y, amount: '' });
   }
   return {
-    rows,
+    rows: rows.map((r) => ({ ...r, result: result[r.year] || '' })),
     net_worth: amountText(v.net_worth),
     solvency_inr: amountText(v.solvency_inr),
-    active_commitments_b: amountText(v.active_commitments_b),
+    solvency_issued_on: v.solvency_issued_on || '',
+    active_commitments_b: statedText(v.active_commitments_b),
+    working_capital: amountText(v.working_capital),
+    savedResults: Object.keys(result).map(Number),
     savedYears: saved.map((r) => r.year),
   };
 }
@@ -39,7 +46,7 @@ function validate(f) {
     else if (seen.has(r.year)) e.rows[i] = `${fyLabel(r.year)} is listed twice. Choose a different year.`;
     seen.add(r.year);
   });
-  for (const k of ['net_worth', 'solvency_inr', 'active_commitments_b']) {
+  for (const k of MONEY) {
     const err = amountError(f[k]);
     if (err) e[k] = err;
   }
@@ -51,18 +58,23 @@ function toPayload(f) {
   const turnovers = f.rows
     .map((r) => ({ year: r.year, value_inr: parseINR(r.amount) }))
     .filter((t) => t.value_inr !== null);
-  // The API only upserts years. A saved year the user removed or cleared is sent as 0,
-  // which the API treats as "no turnover recorded".
+  // A saved year the user removed or cleared is sent as 0, which removes it.
   for (const y of f.savedYears) {
     if (!turnovers.some((t) => t.year === y)) turnovers.push({ year: y, value_inr: 0 });
   }
-  const values = turnovers.map((t) => t.value_inr);
+  const values = turnovers.map((t) => t.value_inr).filter((v) => v > 0);
+  const results = f.rows.map((r) => ({ year: r.year, result: r.result || null }));
+  for (const y of f.savedResults) if (!results.some((r) => r.year === y)) results.push({ year: y, result: null });
   return {
     turnovers,
-    max_turnover_a: values.length ? Math.max(...values) : 0,
-    net_worth: parseINR(f.net_worth) ?? 0,
-    solvency_inr: parseINR(f.solvency_inr) ?? 0,
-    active_commitments_b: parseINR(f.active_commitments_b) ?? 0,
+    // An empty box is sent as null, which the API removes. It is never saved as zero.
+    max_turnover_a: values.length ? Math.max(...values) : null,
+    net_worth: parseINR(f.net_worth) || null,
+    solvency_inr: parseINR(f.solvency_inr) || null,
+    solvency_issued_on: f.solvency_issued_on || null,
+    active_commitments_b: parseINR(f.active_commitments_b),
+    working_capital: parseINR(f.working_capital) || null,
+    profits: results,
   };
 }
 
@@ -92,7 +104,7 @@ export default function Finances({ vault }) {
   const addRow = () => setForm((f) => {
     const used = new Set(f.rows.map((r) => r.year));
     const next = years.find((y) => y < fyEnd && !used.has(y)) ?? years.find((y) => !used.has(y)) ?? fyEnd - 1;
-    return { ...f, rows: [...f.rows, { year: next, amount: '' }] };
+    return { ...f, rows: [...f.rows, { year: next, amount: '', result: '' }] };
   });
   const removeRow = (i) => setForm((f) => ({ ...f, rows: f.rows.filter((_, j) => j !== i) }));
   const setField = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
@@ -125,6 +137,7 @@ export default function Finances({ vault }) {
             <div className="co-fy-row co-fy-headrow" aria-hidden="true">
               <span>Financial year</span>
               <span>Turnover (₹)</span>
+              <span>Profit or loss</span>
               <span />
             </div>
             {form.rows.map((r, i) => {
@@ -163,6 +176,16 @@ export default function Finances({ vault }) {
                       ? <span id={errId} className="field-error" role="alert">{err}</span>
                       : preview && <span id={prevId} className="field-hint">= {preview}</span>}
                   </div>
+                  <select
+                    className="select co-fy-result"
+                    aria-label={`Profit or loss in ${fyLabel(r.year)}`}
+                    value={r.result}
+                    onChange={(e) => setRow(i, { result: e.target.value })}
+                  >
+                    <option value="">Profit or loss?</option>
+                    <option value="profit">Profit</option>
+                    <option value="loss">Loss</option>
+                  </select>
                   <IconButton
                     label={`Remove ${fyLabel(r.year)}`}
                     icon={Trash2}
@@ -209,13 +232,31 @@ export default function Finances({ vault }) {
             error={show('solvency_inr')}
             hint="The amount written on your bank’s solvency certificate."
           />
+          <Field label="Solvency certificate date" hint="Tenders usually want one issued in the last 6 to 12 months.">
+            {(p) => (
+              <input
+                type="date"
+                className="input"
+                value={form.solvency_issued_on}
+                onChange={(e) => setField('solvency_issued_on')(e.target.value)}
+                {...p}
+              />
+            )}
+          </Field>
           <MoneyField
             label="Works in hand"
             term="worksInHand"
             value={form.active_commitments_b}
             onChange={setField('active_commitments_b')}
             error={show('active_commitments_b')}
-            hint="Value of work you still have to finish on current contracts. Used for bid capacity."
+            hint="Value of work you still have to finish on current contracts. Type 0 if you have none."
+          />
+          <MoneyField
+            label="Working capital"
+            value={form.working_capital}
+            onChange={setField('working_capital')}
+            error={show('working_capital')}
+            hint="Current assets less current liabilities, from the audited balance sheet."
           />
         </div>
         <div className="panel-body co-note">
