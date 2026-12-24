@@ -24,4 +24,4 @@
 - [x] progress for reads, imports and bid files, API + tests
 - [x] `Working` / `Thinking` and every waiting spot + tests
 - [x] "Read again" for a failed read
-- [ ] all four checks, deploy, live read of a multi-page notice
+- [x] all four checks, deploy, live read of a multi-page notice
