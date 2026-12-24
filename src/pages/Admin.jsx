@@ -30,7 +30,6 @@ import { AdminCommsTab } from '../components/admin/AdminCommsTab';
 import { VerdictAccuracy } from '../components/admin/VerdictAccuracy';
 import { AdminModals } from '../components/admin/AdminModals';
 
-const ADMIN_EMAILS = ['biddingplatformai@gmail.com'];
 const LOG_PAGE_SIZE = 50;
 
 export function Admin() {
@@ -297,12 +296,7 @@ export function Admin() {
   };
 
   // ── Role Authorization Guard (matches backend require_admin_user) ─────
-  const emailLower = (user?.email || '').toLowerCase();
-  const isAdmin = Boolean(
-    user &&
-      !user.is_anonymous &&
-      (user.role === 'admin' || user.role === 'superadmin' || (user.email_verified && ADMIN_EMAILS.includes(emailLower))),
-  );
+  const isAdmin = Boolean(user && !user.is_anonymous && ['admin', 'superadmin'].includes(user.role));
 
   if (!isAdmin) {
     return (

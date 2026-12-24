@@ -239,6 +239,16 @@ async def get_manager(user: Annotated[CurrentUser, Depends(get_registered_user)]
     return user
 
 
+def is_platform_admin(row) -> bool:
+    """A user row with the admin role, or whose verified email is in ADMIN_EMAILS."""
+    if row is None or row.is_anonymous:
+        return False
+    if row.role in ("admin", "superadmin"):
+        return True
+    admin_emails = {e.strip().lower() for e in (get_settings().admin_emails or "").split(",") if e.strip()}
+    return bool(row.email and row.email_verified and row.email.strip().lower() in admin_emails)
+
+
 async def require_admin_user(
     user: Annotated[CurrentUser, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
@@ -252,14 +262,8 @@ async def require_admin_user(
     res = await db.execute(
         select(User.email, User.role, User.email_verified, User.is_anonymous).where(User.id == user.user_id)
     )
-    row = res.first()
-    if row is not None and not row.is_anonymous:
-        if row.role in ("admin", "superadmin"):
-            return user
-        settings = get_settings()
-        admin_emails = {e.strip().lower() for e in (settings.admin_emails or "").split(",") if e.strip()}
-        if row.email and row.email_verified and row.email.strip().lower() in admin_emails:
-            return user
+    if is_platform_admin(res.first()):
+        return user
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,

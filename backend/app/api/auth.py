@@ -25,6 +25,7 @@ from app.core.security import (
     create_access_token,
     get_current_user,
     hash_password,
+    is_platform_admin,
     verify_google_token,
     verify_password,
 )
@@ -915,7 +916,8 @@ async def get_me(
         "display_name": u.display_name if u else None,
         "company_name": tenant.name if tenant else None,
         "gstin": gstin,
-        "role": u.role if u else "owner",  # platform role ("admin" opens /admin)
+        # Platform role: "admin" opens /admin. Someone listed in ADMIN_EMAILS keeps their own role in the database.
+        "role": ("owner" if u is None else "admin" if is_platform_admin(u) and u.role != "superadmin" else u.role),
         "workspace_role": user.role,
         "is_anonymous": user.is_anonymous,
         "onboarding_complete": u.onboarding_complete if u else False,

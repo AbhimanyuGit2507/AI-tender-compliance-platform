@@ -575,3 +575,21 @@ async def test_emd_reminders_when_the_due_date_passes_and_every_30_days():
     assert await keys(35) == ["inst-refund"]
     assert await keys(65) == ["inst-refund:60"]
     assert await keys(95, due=-60) == ["inst-refund:90"]
+
+
+async def test_a_listed_admin_gets_in_only_once_the_email_is_verified(monkeypatch):
+    email, password = f"boss_{uuid.uuid4().hex[:8]}@infra.com", "Boss-Pass-123"
+    monkeypatch.setattr(get_settings(), "admin_emails", f"other@infra.com, {email.upper()}")
+    async with client() as c:
+        async def role_and_access():
+            token = (await c.post("/api/auth/login", json={"email": email, "password": password})).json()["access_token"]
+            head = {"Authorization": f"Bearer {token}"}
+            return ((await c.get("/api/auth/me", headers=head)).json()["role"],
+                    (await c.get("/api/admin/metrics", headers=head)).status_code)
+
+        await c.post("/api/auth/register", json={"email": email, "password": password, "company_name": "Boss Co"})
+        assert await role_and_access() == ("owner", 403)  # anyone can type this address into the sign-up form
+        await get_email_service().save_otp(email, "246810", purpose="reset")
+        done = await c.post("/api/auth/reset-password", json={"email": email, "otp": "246810", "new_password": password})
+        assert done.status_code == 200
+        assert await role_and_access() == ("admin", 200)
