@@ -140,14 +140,21 @@ def language_costs() -> dict[str, int]:
         p: with_language(PRODUCT_COSTS[p]) for p in ("eligibility", "bid_file")}}
 
 
+async def with_language_paid(db: AsyncSession, tenant_id, tender_ids) -> set[uuid.UUID]:
+    """Those of these tenders that language support is paid for."""
+    keys = [_debit_key(tenant_id, t, "language_read") for t in tender_ids if t is not None]
+    if not keys:
+        return set()
+    return set((await db.execute(select(CreditLedgerEntry.tender_id).where(CreditLedgerEntry.idempotency_key.in_(keys)))).scalars())
+
+
 async def has_language(db: AsyncSession, tenant_id, tender_id) -> bool:
     """Whether language support is paid for this tender."""
-    return tender_id is not None and await _ledger_by_key(db, _debit_key(tenant_id, tender_id, "language_read")) is not None
+    return tender_id is not None and bool(await with_language_paid(db, tenant_id, [tender_id]))
 
 
-async def tender_costs(db: AsyncSession, tenant_id, tender_id) -> dict[str, int]:
-    """What each stage of this tender costs."""
-    extra = await has_language(db, tenant_id, tender_id)
+def stage_costs(extra: bool) -> dict[str, int]:
+    """What each stage of a tender costs, with or without language support."""
     return {name: with_language(cost) if extra and PRODUCT_STAGES[name] in LANGUAGE_PRICED_STAGES else cost
             for name, cost in PRODUCT_COSTS.items()}
 
@@ -1170,7 +1177,7 @@ async def require_stage(db: AsyncSession, tenant_id, tender_id, product: str) ->
         raise HTTPException(status_code=404, detail="Tender not found")
     unlocked = await unlocked_stages(db, tenant_id, [tender_id])
     if product not in unlocked.get(tender_id, []):
-        raise stage_locked(product, (await tender_costs(db, tenant_id, tender_id))[product])
+        raise stage_locked(product, stage_costs(await has_language(db, tenant_id, tender_id))[product])
 
 
 # ── Company document reads: free, but capped per tenant per IST day ──

@@ -13,6 +13,8 @@ export const BID_STAGES = [
 export const STAGE_LABEL = Object.fromEntries(BID_STAGES.map((s) => [s.id, s.label]));
 
 export const DEFAULT_COSTS = { read: 15, eligibility: 25, bid_file: 60, question: 1, documents: 10 };
+// The same stages with language support (20% more). "language" is what adding it to a read tender costs.
+export const LANGUAGE_COSTS = { language: 3, read: 18, eligibility: 30, bid_file: 72 };
 
 /** Normalise a tender from GET /api/tenders or /api/tenders/{id}. Never invents values. */
 export function toTender(t) {
@@ -20,11 +22,12 @@ export function toTender(t) {
   const s = t.summary || {};
   const status = (t.status || 'pending').toLowerCase();
   const processing = ['pending', 'queued', 'processing'].includes(status);
+  const needsLanguage = status === 'needs_language'; // waits for the user's answer about the notice's language
   const failed = ['error', 'failed', 'invalid_document'].includes(status) || Boolean(s.is_invalid_doc) || Boolean(s.extraction_failed);
   const unlocked = Array.isArray(t.unlocked_stages)
     ? t.unlocked_stages
     : [
-        !processing && !failed ? 'read' : null,
+        !processing && !failed && !needsLanguage ? 'read' : null,
         (t.compliance_results || []).length ? 'eligibility' : null,
         (t.generated_documents || []).length ? 'bid_file' : null,
       ].filter(Boolean);
@@ -45,6 +48,9 @@ export function toTender(t) {
     progress: t.progress || null, // live, while a file of this tender is being read
     readsAhead: t.reads_ahead || 0,
     failed,
+    needsLanguage,
+    language: t.language || null,
+    costs: t.costs || null, // of this tender: the paid stages cost more with language support
     failureReason: s.error || s.reason || s.import_error || null,
     isInvalidDoc: Boolean(s.is_invalid_doc),
     verdict: s.eligibility_verdict || null,
@@ -71,6 +77,7 @@ export function toTender(t) {
 export function nextAction(t) {
   if (!t) return null;
   if (t.processing) return { key: 'wait', label: 'Reading tender…' };
+  if (t.needsLanguage) return { key: 'language', label: 'Choose language' };
   if (t.failed) return { key: 'reupload', label: 'Upload again' };
   if (!t.unlocked.includes('eligibility')) return { key: 'eligibility', label: 'Check eligibility', costKey: 'eligibility' };
   if (!t.unlocked.includes('bid_file')) return { key: 'bid_file', label: 'Make bid file', costKey: 'bid_file' };

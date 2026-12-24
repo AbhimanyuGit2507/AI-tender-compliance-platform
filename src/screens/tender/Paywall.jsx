@@ -5,11 +5,11 @@ import { formatCredits } from '../../lib/format';
 import { costState } from '../../lib/costState';
 
 /** What you get, what it costs, one button. Used by Eligibility and Bid file tabs. */
-export function Paywall({ title, points, costKey, action, label, pending, icon, working }) {
+export function Paywall({ title, points, costKey, action, label, pending, icon, working, costs }) {
   const credits = useCredits();
   const { toast } = useToast();
   // Shown only for a stage that isn't paid yet, so this is always "N credits, refunded if it fails".
-  const cost = costState(costKey, { costs: credits.data?.costs });
+  const cost = costState(costKey, { costs: { ...credits.data?.costs, ...costs } });
   const balance = credits.data?.balance;
   const short = typeof cost.credits === 'number' && typeof balance === 'number' && balance < cost.credits;
 

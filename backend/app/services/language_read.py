@@ -119,11 +119,15 @@ _AFTER, _BEFORE = 80, 45
 _STOP = re.compile(r"[.।;](?=\s+\D)|\n\s*\n|>")
 _LAST_STOP = re.compile(r"[.।;]\s|\n\s*\n|>")
 
+_CLOCK_BEFORE = re.compile(r"(?<![\d./-])\d{1,2}(?:[.:]\d\d)?\s*\Z")
+
 
 def _plain(view: View) -> str:
     """The view with clock times as the date rules know them: "PM 2.30" -> "2.30 PM", "5-00 hrs" -> "5:00 hrs"."""
     t = re.sub(r"(?<![\d./-])(\d{1,2})[-–](\d\d)(?=\s*(?:hrs|AM|PM)\b)", r"\1:\2", view.text)
-    return re.sub(r"\b(AM|PM)(\s+)(\d{1,2}(?:[.:][0-5]\d)?)(?![\d]|[./-]\d)", r"\3\2\1", t)
+    # "05 PM\n12": the time is already there, and the 12 is the number of the next line of the list.
+    return re.sub(r"\b(AM|PM)(\s+)(\d{1,2}(?:[.:][0-5]\d)?)(?![\d]|[./-]\d)",
+                  lambda m: m[0] if _CLOCK_BEFORE.search(t, max(0, m.start() - 12), m.start()) else m[3] + m[2] + m[1], t)
 
 
 def _names(text: str, keys: tuple[str, ...]) -> list[tuple[int, int, str]]:

@@ -119,6 +119,8 @@ async def test_a_gujarati_notice_waits_for_consent_then_reads_in_gujarati(shop, 
     assert t["emd_inr"] == 16_000 and t["estimated_value_inr"] == 800_000 and t["closing_at"].startswith("2027-02-15")
     assert t["costs"]["eligibility"] == 30 and t["costs"]["bid_file"] == 72
     assert await wallet(shop) == 182
+    listed = next(x for x in (await shop.get("/api/tenders")).json() if x["id"] == tid)
+    assert listed["costs"] == t["costs"]  # the lists show the price that is charged
     assert all("THIS DOCUMENT IS WRITTEN IN GUJARATI" in p for p in ai.prompts)
     async with db_session() as db:
         chunk = (await db.execute(select(KnowledgeChunk.id).where(

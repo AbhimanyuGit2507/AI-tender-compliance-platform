@@ -35,6 +35,7 @@ export function BidFileTab({ t }) {
           <Notice tone="info">Check eligibility first, so you don’t prepare a bid you can’t submit.</Notice>
         )}
         <Paywall
+          costs={t.costs}
           title="Make your bid file"
           icon={FileStack}
           points={[

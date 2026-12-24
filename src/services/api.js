@@ -527,15 +527,23 @@ class ApiService {
   }
 
   // ── Tenders & Upload ──────────────────────────────────────────────
-  async uploadTender(files, tenderTitle = 'Untitled Tender') {
+  async uploadTender(files, tenderTitle = 'Untitled Tender', language = 'auto') {
     const formData = new FormData();
     formData.append('tender_title', tenderTitle);
+    if (language !== 'auto') formData.append('language', language);
     for (const f of files) {
       formData.append('files', f);
     }
     return await this.request('/api/tenders/upload', {
       method: 'POST',
       body: formData,
+    });
+  }
+
+  async setTenderLanguage(tenderId, action, language) {
+    return await this.request(`/api/tenders/${tenderId}/language`, {
+      method: 'POST',
+      body: JSON.stringify({ action, language: language || null }),
     });
   }
 
@@ -821,8 +829,8 @@ class ApiService {
   }
 
   // ── Plans & Credits ───────────────────────────────────────────────
-  async listPlans() {
-    return await this.request('/api/plans');
+  async listPlans(languages = false) {
+    return await this.request(languages ? '/api/plans?languages=true' : '/api/plans');
   }
 
   async getCredits() {

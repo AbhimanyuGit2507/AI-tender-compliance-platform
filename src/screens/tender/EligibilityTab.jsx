@@ -72,6 +72,7 @@ export function EligibilityTab({ t }) {
   if (!unlocked) {
     return (
       <Paywall
+        costs={t.costs}
         title="Find out if you can bid"
         icon={ShieldCheck}
         points={[

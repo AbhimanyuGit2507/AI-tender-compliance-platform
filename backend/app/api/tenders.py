@@ -52,7 +52,7 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt else None
 
 
-def _tender_item(t: Tender, requirements_count: int, unlocked: list[str]) -> dict[str, Any]:
+def _tender_item(t: Tender, requirements_count: int, unlocked: list[str], extra: bool) -> dict[str, Any]:
     """
     Shape shared by GET /api/tenders items, GET /api/tenders/{id} and PATCH /api/tenders/{id}.
     Until "eligibility" is paid, verdict fields are removed from the summary and readiness_score is null.
@@ -88,6 +88,7 @@ def _tender_item(t: Tender, requirements_count: int, unlocked: list[str]) -> dic
         "progress": progress.snapshot("read", t.id),
         # The language the notice is read in, and the question about it; None for an ordinary tender.
         "language": tender_language.describe(t),
+        "costs": credits_svc.stage_costs(extra),
     }
 
 
@@ -362,7 +363,8 @@ async def list_tenders(
     req_counts = dict(counts_res.all())
     unlocked = await credits_svc.unlocked_stages(db, user.tenant_id, [t.id for t in tenders])
 
-    return [_tender_item(t, req_counts.get(t.id, 0), unlocked.get(t.id, [])) for t in tenders]
+    extra = await credits_svc.with_language_paid(db, user.tenant_id, [t.id for t in tenders if t.language_jsonb])
+    return [_tender_item(t, req_counts.get(t.id, 0), unlocked.get(t.id, []), t.id in extra) for t in tenders]
 
 
 class TenderOutcome(BaseModel):
@@ -412,7 +414,7 @@ async def update_tender(
         select(func.count(TenderRequirement.id)).where(TenderRequirement.tender_id == tender.id)
     )).scalar() or 0
     unlocked = await credits_svc.unlocked_stages(db, user.tenant_id, [tender.id])
-    return _tender_item(tender, req_count, unlocked.get(tender.id, []))
+    return _tender_item(tender, req_count, unlocked.get(tender.id, []), await credits_svc.has_language(db, user.tenant_id, tender.id))
 
 
 @router.get("/{tender_id}")
@@ -470,10 +472,9 @@ async def get_tender(
         )
         comp_records = comp_result.scalars().all()
     return {
-        **(item := _tender_item(tender, len(reqs), unlocked.get(tender.id, []))),
+        **(item := _tender_item(tender, len(reqs), paid, await credits_svc.has_language(db, user.tenant_id, tender.id))),
         "reads_ahead": await jobs_svc.reads_ahead(db, tender.id) if tender.status == "pending" and not item["progress"] else 0,
         "stage_billing": await credits_svc.stage_billing(db, user.tenant_id, tender.id),
-        "costs": await credits_svc.tender_costs(db, user.tenant_id, tender.id),
         "page_count": total_pages,
         "documents": [
             {

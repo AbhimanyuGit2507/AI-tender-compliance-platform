@@ -25,8 +25,8 @@ export function invalidateBilling(qc) {
   qc.invalidateQueries({ queryKey: qk.wallet });
 }
 
-export { BID_STAGES, STAGE_LABEL, DEFAULT_COSTS, toTender, nextAction } from './tender';
-import { DEFAULT_COSTS, toTender } from './tender';
+export { BID_STAGES, STAGE_LABEL, DEFAULT_COSTS, LANGUAGE_COSTS, toTender, nextAction } from './tender';
+import { DEFAULT_COSTS, LANGUAGE_COSTS, toTender } from './tender';
 
 /* ── Tenders ─────────────────────────────────────────── */
 export function useTenders() {
@@ -69,8 +69,21 @@ export function useTender(id) {
 export function useUploadTender() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ files, title }) => api.uploadTender(files, title),
+    mutationFn: ({ files, title, language }) => api.uploadTender(files, title, language),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.tenders });
+    },
+    onSettled: () => invalidateBilling(qc),
+  });
+}
+
+/** The answer about the notice's language: { action: 'add' | 'switch' | 'decline', language? }. The server decides the charge. */
+export function useTenderLanguage(id) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ action, language }) => api.setTenderLanguage(id, action, language),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.tender(id) });
       qc.invalidateQueries({ queryKey: qk.tenders });
     },
     onSettled: () => invalidateBilling(qc),
@@ -224,6 +237,7 @@ export function useCredits({ enabled = true } = {}) {
         balance,
         planTier: c?.plan_tier || null,
         costs: { ...DEFAULT_COSTS, ...(c?.costs || {}) },
+        languageCosts: { ...LANGUAGE_COSTS, ...(c?.language_costs || {}) },
         dailyFreeAvailable: Boolean(c?.daily_free_available),
         docReadsUsed: c?.company_doc_reads_used ?? null,
         docReadsLimit: c?.company_doc_reads_limit ?? null,
@@ -245,8 +259,9 @@ export function useLedger(page) {
   return useQuery({ queryKey: qk.ledger(page), queryFn: () => api.getLedger(page), placeholderData: (prev) => prev });
 }
 
-export function usePlans() {
-  return useQuery({ queryKey: qk.plans, queryFn: () => api.listPlans(), staleTime: 300_000 });
+/** Credit packs; with `languages`, the packs for tenders in Indian languages too. */
+export function usePlans({ languages = false } = {}) {
+  return useQuery({ queryKey: languages ? [...qk.plans, 'languages'] : qk.plans, queryFn: () => api.listPlans(languages), staleTime: 300_000 });
 }
 
 /* ── Discovery feed ──────────────────────────────────── */

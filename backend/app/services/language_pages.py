@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 import structlog
 
 from app.services import legacy_fonts, page_reader, sarvam
-from app.services.languages import ENGLISH, LANGUAGES, SAMPLE_PAGES, Written, fold_digits, scrambled, written_in
+from app.services.languages import ENGLISH, LANGUAGES, SAMPLE_PAGES, Written, fold_digits, reads_as_english, scrambled, written_in
 
 if TYPE_CHECKING:
     from app.services.ingestion import PageIR
@@ -57,7 +57,16 @@ def sample(pages: list["PageIR"], content: bytes, is_pdf: bool) -> Written | Non
     known = [t for t in texts if t is not None]
     if len(known) < ENOUGH_PAGES * len(texts):
         return None
-    return written_in(known)
+    found = written_in(known)
+    if found.code not in (None, ENGLISH) and _has_english_version(pages[SAMPLE_PAGES:], len(pages)):
+        return Written(ENGLISH, found.share)
+    return found
+
+
+def _has_english_version(rest: list["PageIR"], total: int) -> bool:
+    """Central offices print the whole notice in Hindi and then again in English: the English half says everything."""
+    english = sum(1 for p in rest if written_in([p.text or ""]).code == ENGLISH and reads_as_english(p.text))
+    return english >= 0.35 * total
 
 
 def looks_like(content: bytes, pages: list["PageIR"]) -> str | None:

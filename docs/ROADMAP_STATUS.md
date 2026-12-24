@@ -7,6 +7,11 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | Rule | Why |
 |---|---|
 | Pay per tender stage: read 15, eligibility 25, bid file 60, question 1 credit | Contractors bid tender by tender. Price follows the decision they are making, not a monthly seat. |
+| Language support for a tender whose notice is in Hindi, Marathi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Bengali, Punjabi, Odia or Assamese costs 20% more: read 15+3, eligibility 30, bid file 72. The 3 credits are their own ledger line (`language_read`), and that line is what makes the later stages cost more. English tenders cost what they did | Reading these notices well costs more (page reading, second pass for figures). 20% is a starting value; profit per tender is still to be reviewed. |
+| Nothing is read in another language, or charged for it, before the user agrees. The language is found from the file; the user can also choose it at upload. A wrong choice asks to switch, which is free (at most 3 times a tender) | Consent before extra cost. Each switch is a new read that we pay for. |
+| If a language was chosen and the notice is in English, or reading in the language fails, the extra comes back by itself. A failed re-read keeps the earlier reading | Same rule as every failed stage. |
+| The free daily read covers the 15 credits, not the 3 for language support | The free read must not become the most expensive one. |
+| Language packs (₹239/120, ₹599/600, ₹1,199/1,800) are the ordinary packs plus 20% in price and credits. Credits are the same kind everywhere. They are shown in Billing only (`GET /api/plans?languages=true`) until the public pricing page is approved | One wallet; a pack buys the same number of tenders in either form. |
 | Each stage is paid once per tender. Re-running a paid stage is free | No penalty for updating company papers and checking again. |
 | First tender read each IST day is free | Lets a contractor test on a real NIT before paying. |
 | Company setup is free, including document reading (capped at 30 documents a day) | A complete profile is what makes the eligibility verdict useful, so setup must not cost anything. The cap bounds AI cost. |
@@ -47,6 +52,12 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 - Reads on the free plan are slower (a 14-page notice with dense text takes about 3 minutes) and only a limited number fit in a day. A paid Groq plan, or a Gemini or OpenRouter key, removes both limits.
 - Long work reports stage, share done and time left (`services/progress.py`, `GET /api/tenders/{id}/work`). It is kept in memory, so it starts again after a restart. In the UI use `Working` when there is a bar and `Thinking` when the length is unknown; never a bare spinner for AI work.
 - A read that failed on our side can be started again from the tender page, without uploading the file.
+
+## Tenders in Indian languages (24 December 2026)
+- An English notice takes the path it always took: same prompts, same saved reads, same prices. Only a file whose text or script is found to be another language enters `services/tender_language.py`. Language reads are queued after ordinary ones and make room for them between pages.
+- Order of work: language and script (`languages.py`) → old Hindi fonts to Unicode (`legacy_fonts.py`) → scans and scrambled pages by Sarvam if there is a key, else Tesseract on the server (`page_reader.py`), else the usual AI page reader → AI extraction with rules for the language → amounts and dates checked against the notice's own words (`language_read.py`, `tender_glossary.py`). Where the notice and the AI disagree, or a figure is unclear in a scan, the field stays open with a note.
+- Eligibility rules and search work on an English meaning of each clause (`meaning_en`); the quoted clause stays in the original and is verified like every other quote.
+- Open: `SARVAM_API_KEY` (and their written terms on how long they keep files; their documentation says 8 days), native speakers to check the wording of each language, the public pages.
 
 ## Phase 1: trustworthy core
 

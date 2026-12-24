@@ -97,6 +97,11 @@ def test_a_deadline_beside_another_last_date_is_flagged():
     assert "12 Jan 2027" in f.fact_notes["closing_at"]
 
 
+def test_a_list_number_after_a_time_is_not_part_of_it():
+    f = settled("hi", "10\nनिविदा जमा करने की अंतिम तिथि\n27-01-2026, 05 PM\n11\nतकनीकी निविदा खोलने की तिथि\n28-01-2026, 05 PM\n12\n")
+    assert f.closing_at == "2026-01-27T17:00:00"
+
+
 def test_an_unclear_figure_is_said():
     facts = TenderFacts(title="Road", emd_inr=25_000)
     language_read.settle(facts, [NOTICES["mr"][0]], "mr", {1: ["२५,०००/-"]})
@@ -169,3 +174,15 @@ async def test_sarvam_reads_the_pages_it_is_given(monkeypatch):
     assert await sarvam.read_pages(doc.tobytes(), [2, 3], "gu", transport=httpx.MockTransport(answer)) == {2: "પાનું"}
     assert [s[1].rsplit("/", 1)[-1] for s in seen] == ["parse", "status", "results"] and seen[0][2] == "k-test"
     assert billed == [2 * 0.59]
+
+
+def test_a_notice_printed_again_in_english_is_an_english_notice():
+    from app.services import language_pages
+    from app.services.ingestion import PageIR
+    hindi = "निविदा जमा करने की अंतिम तिथि तक सभी ठेकेदार अपनी निविदा तथा धरोहर राशि कार्यालय में जमा करेंगे और शर्तों का पालन करेंगे। " * 3
+    english = "The bidder shall submit the tender with the earnest money deposit to the office before the last date and the work shall be done as per the conditions of the contract. " * 4
+    def found(*texts):
+        return language_pages.sample([PageIR(page_number=i, text=t, char_count=len(t)) for i, t in enumerate(texts, 1)], b"", False).code
+    assert found(*[hindi] * 50, *[english] * 50) == "en"
+    assert found(*[hindi] * 50, *[english] * 10) == "hi"  # only an annexure in English
+    assert found(*[hindi] * 60) == "hi"

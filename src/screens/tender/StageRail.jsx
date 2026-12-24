@@ -12,7 +12,7 @@ const STAGES = [
 /** Estimate → Read → Eligibility → Bid file & final check, with what each stage costs. */
 export function StageRail({ t }) {
   const credits = useCredits();
-  const ctx = { costs: credits.data?.costs, dailyFree: credits.data?.dailyFreeAvailable };
+  const ctx = { costs: { ...credits.data?.costs, ...t.costs }, dailyFree: credits.data?.dailyFreeAvailable };
   const states = STAGES.map((s) => ({ ...s, ...stageState(s.key, t, ctx) }));
   const next = states.findIndex((s) => !s.done);
   return (

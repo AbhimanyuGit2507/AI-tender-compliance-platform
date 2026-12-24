@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Check, AlertCircle, AlertTriangle, FileWarning, Plus, Search, Building2, MapPin, Landmark } from 'lucide-react';
+import { Check, AlertCircle, AlertTriangle, FileWarning, Languages, Plus, Search, Building2, MapPin, Landmark } from 'lucide-react';
 import { Button, Countdown, EmptyState, ErrorState, Money, SkeletonList } from '../ui';
 import { useCredits, useDiscoveryFeed, useTenders, useVault } from '../data/hooks';
 import { closingInfo, formatDate, formatINRShort, pluralize, titleCaseSlug } from '../lib/format';
@@ -43,7 +43,7 @@ export default function Today() {
   const doneCount = steps.filter((s) => s.done).length;
 
   const open = list
-    .filter((t) => ACTIVE.includes(t.stage) && !t.failed && closingInfo(t.closingAt).tone !== 'closed')
+    .filter((t) => ACTIVE.includes(t.stage) && !t.failed && !t.needsLanguage && closingInfo(t.closingAt).tone !== 'closed')
     .sort((a, b) => (a.closingAt ? new Date(a.closingAt) : Infinity) - (b.closingAt ? new Date(b.closingAt) : Infinity));
   const closingSoon = open.slice(0, 6);
 
@@ -60,6 +60,15 @@ export default function Today() {
         to: '/instruments',
         cta: LETTER[i.next_letter],
       })),
+    ...list.filter((t) => t.needsLanguage).map((t) => ({
+      key: `l-${t.id}`,
+      tone: 'warn',
+      icon: Languages,
+      title: `“${t.title}” is waiting for you`,
+      body: 'The notice is in another language. Choose how we should read it.',
+      to: `/tenders/${t.id}/overview`,
+      cta: 'Choose',
+    })),
     ...list.filter((t) => t.failed).map((t) => ({
       key: `f-${t.id}`,
       tone: 'fail',

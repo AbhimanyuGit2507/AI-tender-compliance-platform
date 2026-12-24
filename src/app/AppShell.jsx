@@ -26,6 +26,8 @@ import { useTheme } from '../context/ThemeContext';
 import { useCredits, useTenders, useUploadTender } from '../data/hooks';
 import { formatCredits } from '../lib/format';
 import { costState } from '../lib/costState';
+import { TENDER_LANGUAGES } from '../lib/languages';
+import { LANGUAGE_COSTS } from '../data/tender';
 import { ShellCtx } from './shellContext';
 import { NotificationsBell } from './Notifications';
 import { AddCompanyDialog, CompanyMenuItems, CurrentCompany } from './CompanySwitcher';
@@ -234,6 +236,7 @@ export function AddTenderDialog({ open, onClose }) {
   const inputRef = useRef(null);
   const [files, setFiles] = useState([]);
   const [title, setTitle] = useState('');
+  const [language, setLanguage] = useState('auto');
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
 
@@ -242,6 +245,7 @@ export function AddTenderDialog({ open, onClose }) {
   const close = useCallback(() => {
     setFiles([]);
     setTitle('');
+    setLanguage('auto');
     setError('');
     resetUpload();
     onClose();
@@ -262,7 +266,7 @@ export function AddTenderDialog({ open, onClose }) {
   const submit = async () => {
     if (!files.length) return setError('Add the tender document (NIT) first.');
     try {
-      const res = await upload.mutateAsync({ files, title: title.trim() || titleFromFile(files[0].name) });
+      const res = await upload.mutateAsync({ files, title: title.trim() || titleFromFile(files[0].name), language });
       toast('Tender added. Reading it now.');
       close();
       navigate(`/tenders/${res.tender_id}/overview`);
@@ -272,7 +276,10 @@ export function AddTenderDialog({ open, onClose }) {
     }
   };
 
-  const cost = costState('read', { costs: credits.data?.costs ?? { read: 15 }, dailyFree: credits.data?.dailyFreeAvailable });
+  const standard = costState('read', { costs: credits.data?.costs ?? { read: 15 }, dailyFree: credits.data?.dailyFreeAvailable });
+  const extra = credits.data?.languageCosts?.language ?? LANGUAGE_COSTS.language;
+  const chosen = TENDER_LANGUAGES.find((l) => l.code === language);
+  const cost = chosen ? { credits: (standard.credits || 0) + extra, note: 'Refunded if it fails', reason: 'charge' } : standard;
 
   return (
     <Dialog
@@ -326,11 +333,22 @@ export function AddTenderDialog({ open, onClose }) {
           </Field>
         )}
 
+        <Field label="Language of the notice" hint={chosen ? undefined : 'Usually found by itself. We ask you before a notice in an Indian language costs more.'}>
+          {(p) => (
+            <select className="select" value={language} onChange={(e) => setLanguage(e.target.value)} {...p}>
+              <option value="auto">Find it for me</option>
+              {TENDER_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.name} ({l.native})</option>)}
+            </select>
+          )}
+        </Field>
+
         {upload.isPending && <Working kind="upload" label={files.length > 1 ? `Uploading ${files.length} files` : `Uploading ${files[0]?.name || 'the file'}`} />}
         {error && <Notice tone="fail">{error}</Notice>}
 
         <p className="small muted">
-          {cost.credits === 0
+          {chosen
+            ? `${standard.credits === 0 ? 'Your free read for today covers the reading. ' : ''}Support for ${chosen.name} adds ${extra} credits now, and 20% to eligibility and the bid file. If the notice turns out to be in English, the extra comes back.`
+            : cost.credits === 0
             ? 'Your free read for today covers this tender.'
             : `Reading a tender uses ${cost.credits} credits.`}{' '}
           If we can't read the document, the credits come back automatically.

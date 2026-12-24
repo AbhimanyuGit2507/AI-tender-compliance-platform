@@ -26,6 +26,7 @@ export const costText = (c) => {
 export function stageState(key, t, { costs = {}, dailyFree = false } = {}) {
   if (key === 'estimate') return { done: true, text: 'Free' };
   if (key === 'read' && t.processing) return { done: false, text: 'Reading now' };
+  if (key === 'read' && t.needsLanguage) return { done: false, text: 'Waiting for you' };
   if (key === 'read' && t.failed) return { done: false, text: 'Not read' };
   if (t.unlocked.includes(key)) {
     const b = t.stageBilling?.[key];

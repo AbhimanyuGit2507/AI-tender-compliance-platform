@@ -130,7 +130,7 @@ function Board({ list, showDone }) {
                 </div>
                 <div className="card-foot">
                   <TenderStatus tender={t} />
-                  {!t.failed && <StageSelect tender={t} compact />}
+                  {!t.failed && !t.needsLanguage && <StageSelect tender={t} compact />}
                 </div>
                 {!DONE_STAGES.includes(t.stage) && closingInfo(t.closingAt).tone !== 'closed' && (
                   <NextActionButton tender={t} size="sm" variant="secondary" />

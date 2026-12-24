@@ -20,6 +20,7 @@ describe('resume after 402', () => {
     expect(stageToAction('stage3_compile')).toBe('bid_file');
     expect(stageToAction('stage1_screening')).toBe('read');
     expect(stageToAction('rag_query')).toBe('question');
+    expect(stageToAction('language_read')).toBe('language');
     expect(stageToAction('bid_file')).toBe('bid_file');
     expect(stageToAction('mystery')).toBeNull();
   });

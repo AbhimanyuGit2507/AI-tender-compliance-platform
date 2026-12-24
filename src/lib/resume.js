@@ -1,13 +1,14 @@
 // Bring the user back to the action a 402 interrupted, after they buy credits.
 // The return trip only offers a confirm button; it never re-runs a paid action on its own.
 
-export const RESUME_ACTIONS = ['read', 'eligibility', 'bid_file', 'question'];
+export const RESUME_ACTIONS = ['read', 'eligibility', 'bid_file', 'question', 'language'];
 
 export const ACTION_LABELS = {
   read: 'read the tender',
   eligibility: 'check eligibility',
   bid_file: 'make the bid file',
   question: 'ask a question',
+  language: 'read the tender in its language',
 };
 
 // Server stage keys (backend/app/services/credits.py PRODUCT_STAGES) to product actions.
@@ -16,6 +17,7 @@ const STAGE_KEYS = {
   stage2_eligibility: 'eligibility',
   stage3_compile: 'bid_file',
   rag_query: 'question',
+  language_read: 'language',
 };
 
 /** Product action for a 402 `stage`, which is either a server stage key or already a product name. */

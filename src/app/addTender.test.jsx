@@ -32,6 +32,18 @@ describe('AddTenderDialog', () => {
   });
 });
 
+describe('language of the notice', () => {
+  it('is found by itself unless one is chosen, and shows the price of a choice', async () => {
+    renderWithProviders(<Host onClosed={() => {}} />);
+    const list = screen.getByLabelText(/language of the notice/i);
+    expect(list).toHaveValue('auto');
+    expect(screen.getByText(/uses 15 credits/i)).toBeInTheDocument();
+    await userEvent.selectOptions(list, 'gu');
+    expect(screen.getByText(/support for gujarati adds 3 credits now/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /read tender.*18 credits/i })).toBeInTheDocument();
+  });
+});
+
 describe('NotEnoughCreditsDialog', () => {
   it('sends the user to billing with the tender path and the blocked action', async () => {
     const { NotEnoughCreditsDialog } = await import('./AppShell');

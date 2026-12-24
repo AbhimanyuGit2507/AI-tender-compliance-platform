@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Loader2, AlertCircle, Download, ShieldCheck, FileStack, RotateCcw } from 'lucide-react';
+import { Loader2, AlertCircle, Download, ShieldCheck, FileStack, RotateCcw, Languages } from 'lucide-react';
 import { Badge, Button, Dialog, Field, VerdictStamp, useToast } from '../../ui';
 import { formatINR, parseINR } from '../../lib/format';
 import { costState, costText } from '../../lib/costState';
@@ -10,6 +10,7 @@ import { useShell } from '../../app/shellContext';
 /** Verdict or processing state for a tender. */
 export function TenderStatus({ tender, size = 'sm' }) {
   if (tender.processing) return <Badge icon={Loader2} tone="navy"><span className="num">Reading…{tender.progress ? ` ${tender.progress.percent}%` : ''}</span></Badge>;
+  if (tender.needsLanguage) return <Badge icon={Languages} tone="warn">Choose language</Badge>;
   if (tender.failed) return <Badge icon={AlertCircle} tone="fail">Couldn’t read</Badge>;
   if (!tender.unlocked.includes('eligibility')) return <span title="Eligibility not verified yet. Check eligibility to read every clause against your papers."><Badge>Not checked</Badge></span>;
   return <span title="Verified · full NIT + your papers"><VerdictStamp verdict={tender.verdict || 'NOT_CHECKED'} size={size} /></span>;
@@ -129,13 +130,16 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
   const { toast } = useToast();
   const action = nextAction(tender);
   if (!action || action.key === 'wait') return null;
-  const costs = credits.data?.costs || {};
+  const costs = { ...credits.data?.costs, ...tender.costs };
   // Compact in-button cost; the full note is in the title here and spelled out by the tender's stage rail.
   const costFor = (key) => {
     const c = costState(key, { costs, unlocked: tender.unlocked });
     return { cost: c, costNote: false, title: costText(c) };
   };
 
+  if (action.key === 'language') {
+    return <Button size={size} variant={variant} icon={Languages} onClick={() => navigate(`/tenders/${tender.id}/overview`)}>Choose language</Button>;
+  }
   if (action.key === 'reupload') {
     return <Button size={size} variant={variant} icon={RotateCcw} onClick={openAddTender}>Upload again</Button>;
   }

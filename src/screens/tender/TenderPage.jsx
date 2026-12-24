@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, MoreHorizontal, RotateCcw, Trash2, ExternalLink } from 'lucide-react';
+import { ArrowLeft, MoreHorizontal, RotateCcw, Trash2, ExternalLink, Languages } from 'lucide-react';
 import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, Thinking, Working, useOpenTabInView, useToast } from '../../ui';
 import { useElapsed } from '../../ui/Working';
 import { useCredits, useDeleteTender, useReadAgain, useTender } from '../../data/hooks';
@@ -22,6 +22,7 @@ import { BidFileTab } from './BidFileTab';
 import { AskTab } from './AskTab';
 import { StageRail } from './StageRail';
 import { TeamStrip } from './TeamStrip';
+import { LanguageDialog, LanguageLine, LanguageQuestion } from './TenderLanguage';
 import { VerdictQuestion } from './VerdictQuestion';
 import './tender.css';
 
@@ -42,6 +43,7 @@ export default function TenderPage() {
   // ?run=<action> comes back from Billing after a 402. It only prompts; the user still presses the paid button.
   const run = ACTION_LABELS[useSearchParams()[0].get('run')];
   const [pdf, setPdf] = useState(null);
+  const [pickLanguage, setPickLanguage] = useState(false);
   const t = tender.data;
   useTitle(t ? t.title : 'Tender');
 
@@ -73,13 +75,14 @@ export default function TenderPage() {
 
   return (
     <PdfCtx.Provider value={openPage}>
-      <Header t={t} tab={tab} showTabs={!t.processing && !t.failed} />
+      <Header t={t} tab={tab} showTabs={!t.processing && !t.failed && !t.needsLanguage} onLanguage={() => setPickLanguage(true)} />
       <div className="page tp-body" role="tabpanel" aria-label={active.label}>
         {run && !t.processing && !t.failed && (
           <Notice className="mb-4">Credits added. Press the button below to {run}. Nothing is charged until you press it.</Notice>
         )}
-        {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : (
+        {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : t.needsLanguage && t.language?.ask ? <LanguageQuestion t={t} /> : (
           <>
+            {t.language?.ask ? <LanguageQuestion t={t} /> : <LanguageLine t={t} onChange={() => setPickLanguage(true)} />}
             <ReadingMore t={t} />
             {['won', 'lost'].includes(t.stage) && t.unlocked.includes('eligibility') && <VerdictQuestion tenderId={t.id} />}
             <active.C t={t} />
@@ -87,12 +90,13 @@ export default function TenderPage() {
           </>
         )}
       </div>
+      {pickLanguage && <LanguageDialog t={t} open onClose={() => setPickLanguage(false)} />}
       <PdfSheet tenderId={t.id} pageCount={t.pageCount} state={pdf} onClose={() => setPdf(null)} onPage={(p) => setPdf((s) => ({ ...s, page: p }))} />
     </PdfCtx.Provider>
   );
 }
 
-function Header({ t, tab, showTabs }) {
+function Header({ t, tab, showTabs, onLanguage }) {
   const s = t.summary;
   const del = useDeleteTender();
   const navigate = useNavigate();
@@ -102,8 +106,8 @@ function Header({ t, tab, showTabs }) {
   const sub = [t.authority, t.refNo && `Ref. ${t.refNo}`, t.portal].filter(Boolean).join(' · ');
   const emdNote = s.emd_exemption_note || (t.emd && s.msme_emd_exempt ? 'MSE may be exempt' : null);
   // Before the read is done nothing is "not found" yet.
-  const unread = t.processing || t.failed;
-  const missing = t.processing ? 'Reading…' : 'Not found';
+  const unread = t.processing || t.failed || t.needsLanguage;
+  const missing = t.processing ? 'Reading…' : t.needsLanguage ? 'Not read yet' : 'Not found';
 
   return (
     <header className="tp-head">
@@ -125,6 +129,7 @@ function Header({ t, tab, showTabs }) {
                 trigger={(p) => <button type="button" className="icon-btn" aria-label="More actions" {...p}><MoreHorizontal aria-hidden="true" /></button>}
               >
                 {t.sourceUrl && <MenuItem as="a" href={t.sourceUrl} target="_blank" rel="noreferrer" icon={ExternalLink}>Open on tender portal</MenuItem>}
+                {showTabs && !t.language?.ask && <MenuItem icon={Languages} onClick={onLanguage}>{t.language?.support ? `Read in ${t.language.read_as.name}: change` : 'Notice is in another language'}</MenuItem>}
                 <MenuItem icon={Trash2} danger onClick={() => setConfirm(true)}>Delete tender</MenuItem>
               </Menu>
             </div>

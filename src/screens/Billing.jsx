@@ -7,6 +7,7 @@ import { DEFAULT_COSTS, invalidateBilling, useCredits, useLedger, usePlans, useT
 import { useInvoice } from '../data/company';
 import { useAuth } from '../context/AuthContext';
 import { startRazorpayCheckout } from '../services/razorpay';
+import { LANGUAGE_COSTS } from '../data/tender';
 import { formatCredits, formatDate, formatStamp, formatINR } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import { SITE } from '../lib/site';
@@ -26,6 +27,8 @@ const USES = [
 
 const OPERATION_LABEL = {
   stage1_screening: 'Read a tender',
+  language_read: 'Language support for a tender',
+  refund_language_read: 'Refund: language support not used',
   documents_unlock: 'Downloaded tender documents',
   stage2_eligibility: 'Checked eligibility',
   stage3_compile: 'Made bid file',
@@ -117,10 +120,10 @@ function CreditUses({ costs }) {
 }
 
 /* ── Packs ───────────────────────────────────────────── */
-function Packs({ plans, costs, payingId, onPay, canBuy }) {
+function Packs({ plans, languages = false, costs, payingId, onPay, canBuy }) {
   if (plans.isLoading) return <SkeletonList rows={1} h={200} />;
   if (plans.isError) return <ErrorState title="Credit packs didn’t load." error={plans.error} onRetry={plans.refetch} />;
-  const list = Array.isArray(plans.data) ? plans.data : [];
+  const list = (Array.isArray(plans.data) ? plans.data : []).filter((p) => Boolean(p.language_pack) === languages);
   if (!list.length) {
     return (
       <EmptyState
@@ -172,7 +175,7 @@ function Packs({ plans, costs, payingId, onPay, canBuy }) {
 }
 
 /* ── Credit ledger ───────────────────────────────────── */
-const STAGE_NAME = { read: 'Read', eligibility: 'Eligibility', bid_file: 'Bid file', question: 'Question', documents: 'Documents' };
+const STAGE_NAME = { read: 'Read', language: 'Language', eligibility: 'Eligibility', bid_file: 'Bid file', question: 'Question', documents: 'Documents' };
 const KIND = {
   charge: { label: 'Charge' },
   free: { label: 'Free', tone: 'pass' },
@@ -379,7 +382,7 @@ function Invoices({ wallet, onView }) {
 export default function Billing() {
   useTitle('Billing');
   const credits = useCredits();
-  const plans = usePlans();
+  const plans = usePlans({ languages: true });
   const wallet = useWallet();
   const vault = useVault();
   const { user, refreshUser } = useAuth();
@@ -390,10 +393,13 @@ export default function Billing() {
   const [invoiceNo, setInvoiceNo] = useState(null);
   const closeInvoice = useCallback(() => setInvoiceNo(null), []);
   const costs = credits.data?.costs || DEFAULT_COSTS;
+  const languageCosts = credits.data?.languageCosts || LANGUAGE_COSTS;
+  const languagePacks = Array.isArray(plans.data) && plans.data.some((p) => p.language_pack);
   // Came here from a 402: say what the credits are for, then offer the way back. Never re-run the action here.
   const resume = parseResume(useLocation().search);
   const resumeTender = useTender(resume?.next.split('/')[2]);
   const resumeName = resumeTender.data?.title || 'tender';
+  const resumeCost = resumeTender.data?.costs?.[resume?.action] ?? { ...costs, language: languageCosts.language }[resume?.action];
   const resumeLabel = resume && ACTION_LABELS[resume.action];
 
   const onPay = (plan, id, packCredits, price) => {
@@ -440,8 +446,8 @@ export default function Billing() {
 
         {resume && result?.tone !== 'pass' && (
           <Notice>
-            {typeof costs[resume.action] === 'number'
-              ? `You need ${costs[resume.action]} credits to ${resumeLabel}.`
+            {typeof resumeCost === 'number'
+              ? `You need ${resumeCost} credits to ${resumeLabel}.`
               : `Buy credits to ${resumeLabel}.`}{' '}
             After paying, you can go back to the tender and continue.
           </Notice>
@@ -478,6 +484,17 @@ export default function Billing() {
           {!canManage(user) && <Notice>Only an owner or admin of your company can buy credits. Ask them to add some.</Notice>}
           <p className="xsmall faint">Pay with UPI, card or net banking through Razorpay. An invoice is made for every payment.</p>
         </section>
+
+        {languagePacks && (
+          <section className="stack" aria-labelledby="bl-languages">
+            <div className="section-title"><h2 id="bl-languages">Packs for tenders in Indian languages</h2></div>
+            <p className="small muted">
+              Tenders in Hindi, Marathi, Gujarati and 8 more languages cost 20% more: {languageCosts.read} credits to read, {languageCosts.eligibility} to
+              check eligibility and {languageCosts.bid_file} for the bid file. These packs cover the same number of such tenders as the packs above. Any credits work for any tender.
+            </p>
+            <Packs plans={plans} languages costs={languageCosts} payingId={payingId} onPay={onPay} canBuy={canManage(user)} />
+          </section>
+        )}
 
         <CreditUses costs={costs} />
 
