@@ -1,7 +1,7 @@
 """
 BidBharo — Brevo transactional email service and OTP store.
 
-- OTPs: 6 digits, stored per purpose (`otp:{login|reset}:{email}`) in Redis or an in-memory fallback,
+- OTPs: 6 digits, stored per purpose (`otp:{login|reset|confirm}:{email}`) in Redis or an in-memory fallback,
   compared in constant time; per-recipient cooldown (30 s) and daily cap (10) per purpose.
 - Sends go through `_send_brevo_email`: BidBharo sender, replyTo, HTML plus a plain-text part, two short
   retries on 429/5xx, and one `email_logs` row per email. The OTP itself never appears in a subject or a log.
@@ -33,8 +33,9 @@ from app.models import EmailLog
 
 logger = structlog.get_logger(__name__)
 
-OtpPurpose = Literal["login", "reset"]
+OtpPurpose = Literal["login", "reset", "confirm"]
 OTP_SUBJECTS: dict[str, str] = {
+    "confirm": "Confirm your email for BidBharo",
     "login": "Your BidBharo sign-in code",
     "reset": "Your BidBharo password reset code",
 }
@@ -380,7 +381,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         clean_email = to_email.strip().lower()
         await self.save_otp(clean_email, otp_code, purpose=purpose)
         expire_mins = max(1, self.settings.otp_expire_seconds // 60)
-        action = "sign in to" if purpose == "login" else "reset your password on"
+        action = {"login": "sign in to", "reset": "reset your password on", "confirm": "confirm your email on"}[purpose]
         inner = f"""
         <h1 style="font-size:20px;margin:0 0 12px;">{_e(OTP_SUBJECTS[purpose])}</h1>
         <p>Use this code to {action} BidBharo as <strong>{_e(clean_email)}</strong>.</p>
@@ -392,7 +393,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             to_email=clean_email,
             subject=OTP_SUBJECTS[purpose],
             html_content=self._base_email_shell(OTP_SUBJECTS[purpose], "Verification", inner),
-            template_type="otp" if purpose == "login" else "password_reset",
+            template_type="password_reset" if purpose == "reset" else "otp",
             tenant_id=tenant_id,
         )
         # Echo the code only for local development without a Brevo key; never in staging/production.

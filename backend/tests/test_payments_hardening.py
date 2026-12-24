@@ -319,3 +319,29 @@ async def test_signup_bonus_granted_once_on_verified_login():
         key = (await db.execute(select(CreditLedgerEntry.idempotency_key).where(
             CreditLedgerEntry.tenant_id == tenant_id))).scalar_one()
     assert key == f"signup-bonus:{tenant_id}"
+
+
+@pytest.mark.asyncio
+async def test_confirming_the_email_gives_the_welcome_credits_once_and_keeps_the_password():
+    email = f"confirm_{uuid.uuid4().hex[:8]}@example.in"
+    login = {"email": email, "password": "Password123!"}
+    async with _client() as c:
+        made = (await c.post("/api/auth/register", json={**login, "company_name": "Confirm Infra"})).json()
+        h, tenant_id = _auth(made["access_token"]), uuid.UUID(made["tenant_id"])
+        assert (await c.get("/api/plans/credits", headers=h)).json()["welcome_credits_waiting"] == 25
+        assert (await c.post("/api/auth/email/send-code")).status_code == 401
+        svc = get_email_service()
+        await svc.save_otp(email, "135790", purpose="login")  # a sign-in code does not confirm
+        assert (await c.post("/api/auth/email/confirm", json={"otp": "135790"}, headers=h)).status_code == 400
+        await svc.save_otp(email, "246810", purpose="confirm")
+        assert (await c.post("/api/auth/email/confirm", json={"otp": "000000"}, headers=h)).status_code == 400
+        assert await _ledger(tenant_id) == (0, 0, 0)
+        done = await c.post("/api/auth/email/confirm", json={"otp": "246810"}, headers=h)
+        assert done.status_code == 200 and done.json() == {"credits_added": 25}, done.text
+        assert (await c.post("/api/auth/email/confirm", json={"otp": "246810"}, headers=h)).status_code == 409
+        assert (await c.post("/api/auth/email/send-code", headers=h)).status_code == 409
+        wallet = (await c.get("/api/plans/credits", headers=h)).json()
+        assert (wallet["available_credits"], wallet["welcome_credits_waiting"]) == (25, 0)
+        assert (await c.post("/api/auth/login", json=login)).status_code == 200
+        assert (await _otp_login(c, email)).status_code == 200
+    assert await _ledger(tenant_id) == (25, 25, 1)

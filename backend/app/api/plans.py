@@ -226,6 +226,7 @@ async def get_credit_balance(
         expires_at=first_out.expires_at.isoformat() + "Z" if first_out else None,
         expiring_credits=first_out.remaining if first_out else 0,
         annual_pass={"active": pass_until is not None, "expires_at": pass_until.isoformat() + "Z" if pass_until else None},
+        welcome_credits_waiting=await credits_svc.welcome_credits_waiting(db, user.user_id, user.tenant_id),
         credits_owed=await credits_svc.credits_owed(db, user.tenant_id),
     )
 

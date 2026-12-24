@@ -11,7 +11,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | Nothing is read in another language, or charged for it, before the user agrees. The language is found from the file; the user can also choose it at upload. A wrong choice asks to switch, which is free (at most 3 times a tender) | Consent before extra cost. Each switch is a new read that we pay for. |
 | If a language was chosen and the notice is in English, or reading in the language fails, the extra comes back by itself. A failed re-read keeps the earlier reading | Same rule as every failed stage. |
 | The free daily read covers the 15 credits, not the 3 for language support | The free read must not become the most expensive one. |
-| Language packs (₹239/120, ₹599/600, ₹1,199/1,800) are the ordinary packs plus 20% in price and credits. Credits are the same kind everywhere. They are shown in Billing only (`GET /api/plans?languages=true`) until the public pricing page is approved | One wallet; a pack buys the same number of tenders in either form. |
+| Language packs (₹239/120, ₹599/600, ₹1,199/1,800) are the ordinary packs plus 20% in price and credits. Credits are the same kind everywhere. They are shown in Billing and on the public pricing page (`GET /api/plans?languages=true`) | One wallet; a pack buys the same number of tenders in either form. |
 | Each stage is paid once per tender. Re-running a paid stage is free | No penalty for updating company papers and checking again. |
 | First tender read each IST day is free | Lets a contractor test on a real NIT before paying. |
 | Company setup is free, including document reading (capped at 30 documents a day) | A complete profile is what makes the eligibility verdict useful, so setup must not cost anything. The cap bounds AI cost. |
@@ -23,6 +23,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | The 10 download credits count toward one read of the same tender (15 becomes 5). A read includes the downloads once its analysis succeeds. An incomplete set is charged only after the user agrees | Analysing never costs more for having downloaded first, and nobody pays for files they did not expect to miss |
 | A tenant that has never bought credits gets 3 lifetime imports from live tenders, then 402 `import_trial_used`. Self-uploaded PDFs keep the daily free read | An import costs real money (about Rs 6); an upload does not. A failed, refunded import gives its slot back, at most 3 times ever (6 billed imports at most). |
 | Company roles: owner, admin, member, viewer. Viewers can't spend credits or change anything; only owners and admins buy, invite, remove people and delete. `users.role` is the platform role (admin panel) and is separate | A client's staff must not be able to spend or delete by accident. |
+| The 25 welcome credits come once the owner's email is confirmed: by signing in with a code or Google, or, after a password sign-up, with a code from Billing (`/api/auth/email/confirm`) | Otherwise free credits could be farmed with made-up addresses. |
 | A person can own up to 25 companies. Added companies get no welcome credits and share the creator's free allowances | Otherwise free reads could be farmed by adding companies. |
 | Credits can move only between companies owned by the same person, keep their expiry date, and welcome credits don't move | Same reason. |
 | A payment that is refunded or disputed takes its credits back in proportion. If they were already used, the rest is recorded as credits owed and shown, not collected automatically | The balance never goes negative. |
@@ -61,7 +62,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 - Ask answers in the 11 languages and Hinglish. Except for Hindi and Hinglish the answer is written and checked in English first, then translated under the same rules.
 - Bid file: our cover letter and the declarations on blacklisting, relatives and deviations can be made in Hindi, Marathi or Gujarati (`services/bidpack/forms_local.py`, option `letter_language`, English unless chosen). The other forms stay in English and the pack says so. Papers a notice asks for in another language are found through the clause's English meaning; the tender's own words are cited.
 - App screens in Hindi, Marathi and Gujarati, chosen in Settings or the account menu and kept on the device. English text is the key: write `tx('…')` (or `msg('…')` for a constant) and add it to `src/lib/messages/{hi,mr,gu}.json`; `src/lib/i18n.test.jsx` fails for a missing or left-over line. Public pages, Billing, Company, Find, EMD tracker, Admin and all text the server writes (rejection checks, errors) are in English.
-- Open: `SARVAM_API_KEY` (and their written terms on how long they keep files; their documentation says 8 days), native speakers to check the wording of each language, the public pages.
+- Open: `SARVAM_API_KEY` (and their written terms on how long they keep files; their documentation says 8 days), native speakers to check the wording of each language, a paid language reading with the live AI.
 
 ## Phase 1: trustworthy core
 

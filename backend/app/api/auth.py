@@ -888,6 +888,48 @@ async def logout(
     return {"success": True, "message": "Signed out on all devices."}
 
 
+class EmailConfirmRequest(BaseModel):
+    otp: str = Field(..., min_length=6, max_length=6)
+
+
+async def _unconfirmed(db: AsyncSession, user_id, lock: bool = False) -> User:
+    query = select(User).where(User.id == user_id)
+    u = (await db.execute(query.with_for_update() if lock else query)).scalar_one_or_none()
+    if u is None or u.is_anonymous or not u.email:
+        raise HTTPException(status_code=400, detail={"code": "no_email", "message": "This account has no email address to confirm."})
+    if u.email_verified:
+        raise HTTPException(status_code=409, detail={"code": "already_confirmed", "message": "Your email is already confirmed."})
+    return u
+
+
+@router.post("/email/send-code", dependencies=[Depends(rate_limiter(max_requests=10, window_seconds=60, key_prefix="auth_confirm_send"))])
+async def send_confirm_code(user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Send a code to the signed-in person's own address. It confirms the email and nothing else."""
+    u = await _unconfirmed(db, user.user_id)
+    email_service = get_email_service()
+    await _otp_cooldown_or_429(email_service, u.email, "confirm")
+    result = await email_service.send_otp_email(to_email=u.email, otp_code=generate_otp_code(6), purpose="confirm")
+    if not result.get("success"):
+        raise HTTPException(status_code=503, detail={"code": "email_unavailable", "message": "Couldn't send the code. Try again in a minute."})
+    return {"email": u.email, "expires_in_seconds": email_service.settings.otp_expire_seconds}
+
+
+@router.post("/email/confirm", dependencies=[Depends(rate_limiter(max_requests=20, window_seconds=60, key_prefix="auth_confirm"))])
+async def confirm_email(body: EmailConfirmRequest, user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """
+    The person signed in and holding the code is one person, so the password and sessions stay
+    (unlike a first sign-in by code, which may come from someone other than whoever registered).
+    """
+    u = await _unconfirmed(db, user.user_id, lock=True)
+    ok, message = await get_email_service().verify_otp(email=u.email, code=body.otp, purpose="confirm")
+    if not ok:
+        raise HTTPException(status_code=400, detail={"code": "wrong_code", "message": message})
+    u.email_verified = True
+    granted = u.role == "owner" and await credits_svc.grant_signup_bonus(db, u.tenant_id)
+    await db.commit()
+    return {"credits_added": credits_svc.SIGNUP_BONUS_CREDITS if granted else 0}
+
+
 @router.get("/me")
 async def get_me(
     user: CurrentUser = Depends(get_current_user),

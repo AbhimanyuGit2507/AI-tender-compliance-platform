@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Check, AlertCircle, AlertTriangle, FileWarning, Languages, Plus, Search, Building2, MapPin, Landmark } from 'lucide-react';
+import { Check, AlertCircle, AlertTriangle, FileWarning, Gift, Languages, Plus, Search, Building2, MapPin, Landmark } from 'lucide-react';
 import { Button, Countdown, EmptyState, ErrorState, Money, SkeletonList } from '../ui';
 import { useCredits, useDiscoveryFeed, useTenders, useVault } from '../data/hooks';
 import { closingInfo, formatDate, formatINRShort, titleCaseSlug } from '../lib/format';
@@ -50,6 +50,15 @@ export default function Today() {
 
   const LETTER = { first_request: tx('Ask for it back'), reminder: tx('Send a reminder'), escalation: tx('Escalate') };
   const attention = [
+    ...(credits.data?.welcomeWaiting ? [{
+      key: 'welcome',
+      tone: 'info',
+      icon: Gift,
+      title: tx('{credits} free credits are waiting for you', { credits: credits.data.welcomeWaiting }),
+      body: tx('Confirm your email with a code to add them.'),
+      to: '/billing',
+      cta: tx('Confirm email'),
+    }] : []),
     ...(instruments.data?.stuck?.items || [])
       .filter((i) => LETTER[i.next_letter] && (i.overdue || i.days_waiting >= 30))
       .map((i) => ({

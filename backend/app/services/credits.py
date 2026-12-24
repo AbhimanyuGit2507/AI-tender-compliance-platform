@@ -47,6 +47,7 @@ from app.models import (
     Tenant,
     Tender,
     TenantEntitlement,
+    User,
 )
 from app.services.credit_lots import Lot, replay
 from app.services.memberships import allowance_scope, role_in, works_in
@@ -576,6 +577,16 @@ async def repair_ledger(db: AsyncSession, tenant_id, actor_user_id, reason: str,
 # ── Signup bonus: granted once per tenant, only after the owner's email is verified ──
 
 SIGNUP_BONUS_CREDITS = 25  # becomes runtime config pricing.signup_bonus_credits (PLAN-5 B2)
+
+
+async def welcome_credits_waiting(db: AsyncSession, user_id, tenant_id) -> int:
+    """The signup bonus this person still gets for their own first company by confirming their email, else 0."""
+    waiting = (await db.execute(select(User.id).where(
+        User.id == user_id, User.tenant_id == tenant_id, User.role == "owner", User.is_anonymous.is_(False),
+        User.email_verified.is_(False), User.email.is_not(None),
+        ~select(CreditLedgerEntry.id).where(CreditLedgerEntry.tenant_id == tenant_id,
+                                            CreditLedgerEntry.operation_type == "signup_bonus").exists()))).first()
+    return SIGNUP_BONUS_CREDITS if waiting else 0
 
 
 async def grant_signup_bonus(db: AsyncSession, tenant_id) -> bool:

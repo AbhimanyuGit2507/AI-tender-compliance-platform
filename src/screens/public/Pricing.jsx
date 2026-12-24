@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Wallet } from 'lucide-react';
 import { EmptyState, ErrorState, SkeletonList } from '../../ui';
-import { DEFAULT_COSTS, useCredits, usePlans } from '../../data/hooks';
+import { DEFAULT_COSTS, LANGUAGE_COSTS, useCredits, usePlans } from '../../data/hooks';
 import { useAuth } from '../../context/AuthContext';
 import { useTitle } from '../../lib/useTitle';
 import { formatCredits, formatINR } from '../../lib/format';
@@ -26,11 +26,11 @@ function priceNote() {
   return 'Final price · No GST';
 }
 
-function Packs() {
-  const { data, isLoading, error, refetch } = usePlans();
+function Packs({ languages = false }) {
+  const { data, isLoading, error, refetch } = usePlans({ languages: true });
   if (isLoading) return <SkeletonList rows={3} h={140} />;
   if (error) return <ErrorState title="Credit packs didn’t load." error={error} onRetry={() => refetch()} />;
-  const plans = planList(data);
+  const plans = planList(data).filter((p) => Boolean(p.language_pack) === languages);
   if (!plans.length) {
     return (
       <EmptyState icon={Wallet} title="No credit packs are listed right now.">
@@ -67,6 +67,9 @@ export default function Pricing() {
   const { isAuthenticated } = useAuth();
   const credits = useCredits({ enabled: Boolean(isAuthenticated) });
   const costs = credits.data?.costs || DEFAULT_COSTS;
+  const languageCosts = credits.data?.languageCosts || LANGUAGE_COSTS;
+  const plans = usePlans({ languages: true });
+  const languagePacks = planList(plans.data).some((p) => p.language_pack);
   const cta = isAuthenticated
     ? <Link to="/billing" className="btn btn-primary btn-lg">Buy credits</Link>
     : <Link to="/signup" className="btn btn-primary btn-lg">Create free account</Link>;
@@ -117,6 +120,19 @@ export default function Pricing() {
             Purchased credits can’t be refunded, except for duplicate or failed payments. See the <Link to="/refunds">refund policy</Link>.
           </p>
         </section>
+
+        {languagePacks && (
+          <section className="pub-block" aria-labelledby="language-title">
+            <h2 id="language-title">Tenders in Indian languages</h2>
+            <p className="muted">
+              For notices in Hindi, Marathi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Bengali, Punjabi, Odia or Assamese.
+              They cost 20% more: {languageCosts.read} credits to read, {languageCosts.eligibility} to check eligibility and {languageCosts.bid_file} for
+              the bid file. We ask you before charging the extra.
+            </p>
+            <Packs languages />
+            <p className="small muted">These packs cover the same number of such tenders as the single, 5-tender and 15-tender packs above. Any credits work for any tender.</p>
+          </section>
+        )}
 
         <section className="pub-block pub-cta-row" aria-label="Get started">
           <p className="strong">Start with a free account. Your first tender read every day costs nothing.</p>

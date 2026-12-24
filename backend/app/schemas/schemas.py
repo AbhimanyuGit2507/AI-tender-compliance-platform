@@ -407,6 +407,7 @@ class CreditBalanceResponse(BaseModel):
     expiring_credits: int = 0
     annual_pass: dict = {}  # {"active": bool, "expires_at": str | None}
     language_costs: dict[str, int] = {}  # the stages of a tender in an Indian language, "read" with its extra
+    welcome_credits_waiting: int = 0  # given once this person confirms their email
     credits_owed: int = 0  # spent credits of payments that were refunded or disputed
 
 

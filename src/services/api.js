@@ -834,6 +834,14 @@ class ApiService {
     return await this.request(languages ? '/api/plans?languages=true' : '/api/plans');
   }
 
+  async sendConfirmCode() {
+    return await this.request('/api/auth/email/send-code', { method: 'POST' });
+  }
+
+  async confirmEmail(otp) {
+    return await this.request('/api/auth/email/confirm', { method: 'POST', body: JSON.stringify({ otp }) });
+  }
+
   async getCredits() {
     return await this.request('/api/plans/credits');
   }

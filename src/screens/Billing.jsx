@@ -14,6 +14,7 @@ import { SITE } from '../lib/site';
 import { ACTION_LABELS, parseResume } from '../lib/resume';
 import { canManage } from '../data/platform';
 import { MoveCredits } from './billing/MoveCredits';
+import { WelcomeCredits } from './billing/WelcomeCredits';
 import './billing/billing.css';
 
 const SUPPORT = SITE.supportEmail;
@@ -442,6 +443,7 @@ export default function Billing() {
 
       <div className="stack">
         <Balance credits={credits} />
+        <WelcomeCredits />
         {user?.workspace_role === 'owner' && <div className="row"><MoveCredits /></div>}
 
         {resume && result?.tone !== 'pass' && (
