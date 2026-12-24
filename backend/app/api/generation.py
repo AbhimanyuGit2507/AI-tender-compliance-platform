@@ -190,6 +190,7 @@ class PackUpdate(BaseModel):
     checked: dict[str, str | None] = Field(default_factory=dict)                     # warning the user has settled -> the mark it showed; null opens it again
     jv: bool | None = None
     mse_claim: bool | None = None
+    letter_language: Literal["en", "hi", "mr", "gu"] | None = None                   # our own letters; the tender's forms stay as they are
 
 
 @router.put("/{tender_id}/pack")
@@ -246,7 +247,7 @@ async def update_bid_pack(tender_id: uuid.UUID, body: PackUpdate, db: AsyncSessi
             settled[line_id] = {k: v for k, v in {**old, **asked.get(line_id, {})}.items() if k in ("title", "text", "doc_id", "page")} | {"as": choice}
     checked = _confirmed(view, body.checked, dict(options.get("checked") or {}), signed, user)
     options |= {"signed_off": signed, "left_out": left, "needed": needed, "lines": settled, "checked": checked}
-    options |= {k: v for k in ("jv", "mse_claim") if (v := getattr(body, k)) is not None}
+    options |= {k: v for k in ("jv", "mse_claim", "letter_language") if (v := getattr(body, k)) is not None}
     row.answers_jsonb, row.options_jsonb = answers, options
     if body.answers:
         await _remember(db, user.tenant_id, bidpack.reusable({k: answers.get(k) for k in body.answers}))

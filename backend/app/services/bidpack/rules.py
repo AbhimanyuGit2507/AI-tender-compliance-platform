@@ -29,13 +29,14 @@ class Sentence:
     text: str
     lead: str = ""   # the line that opens the list this is an item of: "The bidder shall submit the following:"
     detail: bool = False   # an item inside an item that opened no list of its own: a row of an equipment table
+    original: str = ""     # the tender's own words when `text` is their meaning in English
 
     @property
     def context(self) -> str:
         return f"{self.lead} {self.text}" if self.lead else self.text
 
     def cite(self) -> dict:
-        return {"doc_id": self.doc_id, "page": self.page, "quote": self.text[:400]}
+        return {"doc_id": self.doc_id, "page": self.page, "quote": (self.original or self.text)[:400]}
 
 
 _MARK = re.compile(r"\s*(?P<m>[ivx]{1,8}(?=\s+[A-Z])|\(?(?:\d{1,2}(?:\.\d{1,2}){0,3}|[०-९]{1,2})[.)]|\(?(?:[ivx]{1,8}|[IVX]{1,8}|[a-zA-Z]|[क-ह])\)|(?:[ivx]{1,8}|[a-z]|[A-Z]|[IVX]{2,8}|[क-ह])\.|\d{1,2}(?:\.\d{1,2}){1,3}|[•●▪◦➢➤✓*–-]|\d{1,2})(?=\s)\s*")
@@ -281,6 +282,12 @@ class Corpus:
                         whole = None
                     elif whole and whole.page == pno and len(whole.text) < 400:
                         whole.text += " " + said
+
+    def add_meanings(self, requirements: Iterable[Any]) -> None:
+        """Clauses quoted in an Indian language, in English: these rules know no other Indian language than Hindi."""
+        for r in requirements:
+            if getattr(r, "meaning_en", None) and r.page_number and getattr(r, "citation_status", None) in ("verified", "relocated"):
+                self.items.append(Sentence(str(r.source_doc_id or ""), r.page_number, r.meaning_en, original=r.exact_snippet or ""))
 
     def find(self, pattern: str | re.Pattern, also: str | re.Pattern | None = None) -> Sentence | None:
         """The first sentence matching both patterns. Papers asked for are found by asking.py."""

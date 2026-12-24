@@ -96,6 +96,8 @@ def strength(s: Sentence, at: tuple[int, int]) -> str | None:
 
 def _cite(s: Sentence, at: tuple[int, int]) -> dict:
     """The clause as evidence. A long one is quoted from near the paper's name, so that the reader sees it."""
+    if s.original:
+        return s.cite()
     start = 0 if at[1] <= 380 else s.text.rfind(" ", 0, max(1, at[0] - 160)) + 1
     return {"doc_id": s.doc_id, "page": s.page, "quote": s.text[start:start + 400]}
 

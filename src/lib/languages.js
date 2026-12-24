@@ -23,3 +23,6 @@ export const SHOWN_IN = [
 
 /** The code a browser knows for speaking and listening. Hinglish is spoken Hindi. */
 export const speechCode = (code) => `${code === 'hinglish' ? 'hi' : code}-IN`;
+
+// Languages our own letters in a bid file are written in; the same list as the server's.
+export const LETTER_LANGUAGES = [SHOWN_IN[0], ...['hi', 'mr', 'gu'].map((code) => TENDER_LANGUAGES.find((l) => l.code === code))];

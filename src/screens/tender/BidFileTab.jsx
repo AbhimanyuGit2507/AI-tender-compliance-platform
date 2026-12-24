@@ -4,6 +4,7 @@ import { Button, ErrorState, Meter, Notice, SkeletonList, Working, useToast } fr
 import { useCompileBid, useGeneratedDocs, useWork } from '../../data/hooks';
 import { useBidPack, useUpdatePack } from '../../data/bidpack';
 import { formatStamp, pluralize } from '../../lib/format';
+import { LETTER_LANGUAGES } from '../../lib/languages';
 import { NOT_IN_FILE } from '../../lib/bidpack';
 import { costState } from '../../lib/costState';
 import { bidFileLabel } from '../../lib/waiting';
@@ -113,6 +114,12 @@ function Pack({ t, pack, onMake, making, working }) {
         <div className="pack-options">
           <label className="check"><input type="checkbox" checked={pack.options.jv} disabled={update.isPending} onChange={(e) => setOption('jv', e.target.checked)} />We bid as a joint venture</label>
           <label className="check"><input type="checkbox" checked={pack.options.mse_claim} disabled={update.isPending} onChange={(e) => setOption('mse_claim', e.target.checked)} />We claim the MSE fee and EMD exemption</label>
+          <label className="check" title="Covering letter and our declarations. The tender’s own forms keep their words.">
+            Our letters in
+            <select className="select stage-select" value={pack.options.letter_language || 'en'} disabled={update.isPending} onChange={(e) => setOption('letter_language', e.target.value)}>
+              {LETTER_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
+            </select>
+          </label>
         </div>
       </section>
 

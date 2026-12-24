@@ -492,7 +492,7 @@ def _corrigenda(i: pk.Inputs, sources: dict, live: list[pk.Item], stale: list[st
         text = " ".join(blocks_text(x.blocks) for x in live if x.id in ("cover_letter", "no_deviation") or x.kind == "form").lower()
         if all(n.lower() in text for n in names):
             out.append(Check("corrigendum", OK, "Corrigenda acknowledged in your covering letter"))
-        elif "corrigend" in text or "addend" in text or "शुद्धि" in text:
+        elif "corrigend" in text or "addend" in text or "शुद्धि" in text or "શુદ્ધિ" in text:
             out.append(Check("corrigendum", WARNING, "Sign and enclose the corrigenda", _list(names), "Technical part", "Your letter accepts corrigenda in general. Many departments also want each one signed and uploaded."))
         else:
             out.append(Check("corrigendum", BLOCKER, "Corrigendum not acknowledged", _list(names), "Technical part", "Press Update bid file so the covering letter names it, and enclose a signed copy."))

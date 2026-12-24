@@ -59,6 +59,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 - Eligibility rules and search work on an English meaning of each clause (`meaning_en`); the quoted clause stays in the original and is verified like every other quote.
 - Results in the reader's language (`services/translate.py`, `POST /api/tenders/{id}/localized`): free, for every tender, sentence by sentence and kept per company. A translation with a changed figure, unit (lakh, crore, %) or source mark is not used; that line stays in English. Quotes are never translated. The eligibility part needs the paid check.
 - Ask answers in the 11 languages and Hinglish. Except for Hindi and Hinglish the answer is written and checked in English first, then translated under the same rules.
+- Bid file: our cover letter and the declarations on blacklisting, relatives and deviations can be made in Hindi, Marathi or Gujarati (`services/bidpack/forms_local.py`, option `letter_language`, English unless chosen). The other forms stay in English and the pack says so. Papers a notice asks for in another language are found through the clause's English meaning; the tender's own words are cited.
 - Open: `SARVAM_API_KEY` (and their written terms on how long they keep files; their documentation says 8 days), native speakers to check the wording of each language, the public pages.
 
 ## Phase 1: trustworthy core

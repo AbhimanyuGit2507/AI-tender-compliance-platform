@@ -17,7 +17,7 @@ from typing import Any
 import structlog
 
 from app.services.bidpack import annexures as ax
-from app.services.bidpack import asking, exemption, leftovers, lists
+from app.services.bidpack import asking, exemption, forms_local, leftovers, lists
 from app.services.bidpack import rules as tr
 from app.services.bidpack.blocks import blocks_text, fields_in
 from app.services.bidpack.boq_pricing import compute, price_values
@@ -29,6 +29,7 @@ from app.services.bidpack.money import dec, group
 from app.services.bidpack.render_docx import Paper
 from app.services.bidpack.validity import amended
 from app.services.bidpack.works import last_years
+from app.services.languages import name_of
 
 logger = structlog.get_logger(__name__)
 
@@ -324,6 +325,7 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     """Everything the pack needs from the tender, as JSON. No AI."""
     tender, s = i.tender, i.tender.summary_jsonb or {}
     corpus = tr.Corpus(docs)
+    corpus.add_meanings(i.requirements)
     found = ax.find_annexures(docs)
     ax.copy_forms(found, docs)
     forms, hand, prescribed = [], [], set()
@@ -350,7 +352,8 @@ def build_sources(i: Inputs, docs: list[ax.DocPages]) -> dict:
     for spec in SPECS:
         if spec.asks and spec.id not in prescribed and (found_ask := asking.find(corpus, spec.asks, spec.strict, _PROOF_ONLY if spec.id == "similar_works" else None)):
             hit, unsure = found_ask
-            asked[spec.id] = {**hit, "unsure": unsure, "stamp_paper": "stamp_paper" in ax.needs(hit["quote"]), "notary": "notary" in ax.needs(hit["quote"])}
+            needs = ax.needs(next((x.text for x in corpus.items if x.original and x.cite() == hit), hit["quote"]))
+            asked[spec.id] = {**hit, "unsure": unsure, "stamp_paper": "stamp_paper" in needs, "notary": "notary" in needs}
     if "cover_letter" not in prescribed:
         asked["cover_letter"] = None
 
@@ -492,6 +495,14 @@ def _emd_line(i: Inputs) -> str:
     return "The Earnest Money Deposit is furnished in parts. " + " ".join(_emd_words(x, i).replace("The Earnest Money Deposit of Rs.", "Rs.") for x in rows)
 
 
+def _emd_facts(i: Inputs) -> list[dict]:
+    """The EMD as recorded, for a letter in another language; nothing while a reference is missing."""
+    rows = [x for x in emd_rows(i) if x.mode != "exempt"]
+    if not all(real(x.reference_no) for x in rows):
+        return []
+    return [{"mode": x.mode, "amount": x.amount_inr, "ref": real(x.reference_no), "date": f"{x.issued_on:%d-%m-%Y}" if x.issued_on else "", "bank": real(x.bank) or ""} for x in rows]
+
+
 def _emd_words(inst: Any, i: Inputs) -> str:
     if inst.mode == "exempt":
         return ""  # said with the claim itself, see assemble
@@ -601,6 +612,9 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         period_years=str(i.tender.contract_period_years) if i.tender.contract_period_years else None, capacity=(sources["rules"] or {}).get("capacity"),
         asks_net_worth=any(p["id"] == "doc-net_worth" and not (p["source"] or {}).get("unsure") for p in sources["papers"]), asks_solvency=False, requirements=sources.get("requirements") or [],
         mse_quote=(mse.get("quote") or {}).get("quote", "") if mse.get("sure") == "clear" else "", relief_as=mse.get("as") or "mse", startup_no=mse.get("startup_no") or "")
+    ctx.emd_claim = ctx.relief_as if claim_mse else "exempt" if inst is not None and inst.mode == "exempt" else None
+    ctx.emd_parts = _emd_facts(i)
+    letters_in = options.get("letter_language")
     if claim_mse:
         ctx.emd_line = "We claim exemption from the Earnest Money Deposit as a " + ("recognised startup. Our request and DPIIT certificate are enclosed." if ctx.relief_as == "startup" else
                                                                                    "Micro / Small Enterprise. Our request and Udyam certificate are enclosed.")
@@ -625,7 +639,12 @@ def assemble(i: Inputs, sources: dict, answers: dict, options: dict, pricing: di
         elif spec.id in _DECLARES:
             note = _DECLARES[spec.id]
         note = _own_form(cite, note)
-        blocks = spec.build(Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None, due=i.tender.closing_at, work_years=sources.get("work_years")), ctx)
+        filler = Filler(spec.id, values, answers, prof, third=spec.third if spec.third == "client" else None, due=i.tender.closing_at, work_years=sources.get("work_years"))
+        if letters_in in forms_local.LETTER_LANGUAGES and spec.id in forms_local.LETTERS:
+            blocks = forms_local.build(spec.id, letters_in, filler, ctx)
+            note = f"{note} {forms_local.WORDING_NOTE.format(language=name_of(letters_in))}".strip()
+        else:
+            blocks = spec.build(filler, ctx)
         title = "Power of attorney to sign the bid" if spec.id == "authorisation" and "stamp_paper" in formal and "notary" in formal else spec.title
         if label := ((cite or {}).get("own_form") or {}).get("label"):
             title = f"{title} ({label})"

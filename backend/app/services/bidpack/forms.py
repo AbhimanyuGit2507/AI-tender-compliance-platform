@@ -26,6 +26,8 @@ class FormContext:
     corrigenda: list[str] = field(default_factory=list)       # names of the corrigenda read with this tender
     covers: int = 0
     emd_line: str = ""                                        # how the EMD is given, from the instruments ledger
+    emd_parts: list[dict] = field(default_factory=list)       # the same as facts, for a letter in another language: mode, amount, ref, date, bank
+    emd_claim: str | None = None                              # "mse" | "startup" | "exempt" when exemption is claimed
     turnover_years: int = 3
     period_years: str | None = None
     capacity: dict | None = None                              # {"multiplier": "2"} when the tender states the formula
