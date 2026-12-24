@@ -433,7 +433,8 @@ register("daily_lifecycle", _run_daily_lifecycle)
 
 
 async def _run_guest_cleanup(payload: dict[str, Any], ctx: JobContext) -> None:
-    from app.services.guest_cleanup import remove_empty_guests
+    from app.services.guest_cleanup import remove_empty_guests, remove_unclaimed_uploads
+    await remove_unclaimed_uploads()
     await remove_empty_guests()
 
 

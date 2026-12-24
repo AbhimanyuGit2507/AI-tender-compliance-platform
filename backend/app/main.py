@@ -53,16 +53,8 @@ async def lifespan(app: FastAPI):
         storage=settings.storage_backend,
         embedding=settings.embedding_provider,
     )
-    # Pre-warm embedding model in non-blocking task so uvicorn starts instantly
-    if settings.embedding_provider == "fastembed":
-        try:
-            from app.services.embeddings import get_embedding_service
-            svc = get_embedding_service()
-            import asyncio
-            asyncio.create_task(svc.embed_query("warm up"))
-            logger.info("embedding_model_warming_up_async")
-        except Exception as e:
-            logger.warning("embedding_warmup_failed", error=str(e))
+    # The local search model (about 240 MB) is not loaded here: together with the migrations it would nearly fill a 512 MB
+    # server at every start. It loads on first use, in a second or two, and is dropped again when idle.
 
     # Schema: production runs `alembic upgrade head` (a pre-Alembic DB is stamped once, see
     # app/core/migrations.py) and refuses to start if that fails. Dev keeps create_all + schema patches.
@@ -74,6 +66,8 @@ async def lifespan(app: FastAPI):
     if settings.is_production:
         from app.core.migrations import migrate_database
         await migrate_database(engine)
+        from app.services import memory
+        logger.info("startup_memory", rss_mb=round(memory.release()))
     else:
         try:
             async with engine.begin() as conn:

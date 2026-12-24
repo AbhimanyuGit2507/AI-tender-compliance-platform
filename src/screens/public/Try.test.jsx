@@ -28,6 +28,15 @@ describe('Try', () => {
     expect(await screen.findByRole('list', { name: /how the free check works/i })).toBeInTheDocument();
   });
 
+  it('does not blame the PDF when the problem is ours', async () => {
+    api.submitGuestTrial.mockRejectedValue(Object.assign(new Error('Our AI is busy.'), { code: 'ai_unavailable' }));
+    const { container } = renderWithProviders(<Try />, { route: '/try' });
+    await userEvent.upload(container.querySelector('input[type=file]'), new File(['%PDF'], 'nit.pdf', { type: 'application/pdf' }));
+    await userEvent.click(await screen.findByRole('button', { name: /read/i }));
+    expect(await screen.findByText('We couldn’t read it just now.')).toBeInTheDocument();
+    expect(screen.queryByText('We couldn’t read this PDF.')).toBeNull();
+  });
+
   it('shows the read on screen and gates only the download', async () => {
     renderWithProviders(<Try />, { route: '/try' });
     await screen.findByText(/one free tender read/i);

@@ -44,6 +44,9 @@ function describeError(err) {
   if (err?.isTrialExhausted) {
     return { kind: 'exhausted', title: 'You’ve used the free read on this device.', text: 'With a free account, your first read every day is free.' };
   }
+  if (['ai_unavailable', 'analysis_failed'].includes(err?.code) || /^analysis failed$/i.test(raw)) {
+    return { title: 'We couldn’t read it just now.', text: 'The problem is on our side, not in your PDF. Your free read is still available. Try again in a few minutes.' };
+  }
   if (/failed to fetch|networkerror|load failed/i.test(raw)) {
     return { title: 'Couldn’t reach BidBharo.', text: 'Check your internet connection and try again.' };
   }

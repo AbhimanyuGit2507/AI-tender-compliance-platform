@@ -1,4 +1,4 @@
-"""BidBharo — Daily removal of guest sessions that were never used."""
+"""BidBharo — Daily removal of guest sessions: free-trial uploads nobody claimed, then guests with nothing in them."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -7,10 +7,43 @@ import structlog
 from sqlalchemy import delete, select
 
 from app.models import CreditLedgerEntry, Tenant, Tender, User
+from app.services.tender_delete import delete_with_files
 
 logger = structlog.get_logger(__name__)
 
+UPLOAD_DAYS = 30  # the privacy page states this
 KEEP_DAYS = 8  # longer than a guest's token lives, so nobody loses a session they could still use
+
+
+async def remove_unclaimed_uploads(limit: int = 500) -> int:
+    """
+    Free-trial tenders older than UPLOAD_DAYS that still sit with a guest. Signing up moves the tender to the new company,
+    so what is left here was never claimed. A company with a registered person or any credit entry is never touched.
+    """
+    from app.services.jobs import _session
+
+    unclaimed = select(Tender.id).where(
+        Tender.status == "trial",
+        Tender.created_at < datetime.utcnow() - timedelta(days=UPLOAD_DAYS),
+        select(User.id).where(User.tenant_id == Tender.tenant_id, User.is_anonymous.is_(True)).exists(),
+        ~select(User.id).where(User.tenant_id == Tender.tenant_id, User.is_anonymous.is_(False)).exists(),
+        ~select(CreditLedgerEntry.id).where(CreditLedgerEntry.tenant_id == Tender.tenant_id).exists(),
+    ).limit(limit)
+    async with _session() as db:
+        ids = list((await db.execute(unclaimed)).scalars())
+    removed = 0
+    for tender_id in ids:
+        try:
+            async with _session() as db:
+                # Locked and read again: it may have been claimed a moment ago.
+                tender = (await db.execute(select(Tender).where(Tender.id == tender_id, Tender.id.in_(unclaimed.limit(None))).with_for_update())).scalar_one_or_none()
+                if tender is not None:
+                    await delete_with_files(db, tender)
+                    removed += 1
+        except Exception as exc:
+            logger.error("guest_upload_not_removed", tender_id=str(tender_id), error=str(exc)[:200])
+    logger.info("guest_uploads_removed", count=removed)
+    return removed
 
 
 async def remove_empty_guests(limit: int = 5000) -> int:

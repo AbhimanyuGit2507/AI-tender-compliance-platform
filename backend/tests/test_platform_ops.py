@@ -131,6 +131,38 @@ async def test_only_old_empty_guests_are_removed():
     assert left == {with_tender, fresh, real}
 
 
+async def test_unclaimed_trial_uploads_go_after_thirty_days():
+    from app.models import TenderDocument
+    from app.services.guest_cleanup import remove_unclaimed_uploads
+    from app.services.storage import get_storage_backend
+    storage, now = get_storage_backend(), datetime.utcnow()
+    #        days old, guest, status
+    cases = {"unclaimed": (31, True, "trial"), "recent": (29, True, "trial"), "signed_up": (90, False, "trial"), "own_work": (90, True, "active")}
+    ids = {k: (uuid.uuid4(), f"test/{uuid.uuid4().hex}.pdf") for k in cases}
+    async with db_session() as db:
+        for k, (days, anon, status) in cases.items():
+            tid, key = uuid.uuid4(), ids[k][1]
+            db.add(Tenant(id=tid, name="Anonymous", created_at=now - timedelta(days=days)))
+            await db.flush()
+            db.add(User(id=uuid.uuid4(), tenant_id=tid, is_anonymous=anon, anon_session_id=uuid.uuid4().hex if anon else None))
+            db.add(Tender(id=ids[k][0], tenant_id=tid, title=k, status=status, created_at=now - timedelta(days=days)))
+            await db.flush()
+            await storage.put(key, b"%PDF-1.4", "application/pdf")
+            db.add(TenderDocument(tenant_id=tid, tender_id=ids[k][0], filename="nit.pdf", doc_category="nit", storage_key=key))
+        await db.commit()
+    assert await remove_unclaimed_uploads() >= 1
+    async with db_session() as db:
+        left = set((await db.execute(select(Tender.title).where(Tender.id.in_([i for i, _ in ids.values()])))).scalars())
+    assert left == {"recent", "signed_up", "own_work"}
+    for k, (_, key) in ids.items():
+        if k == "unclaimed":
+            with pytest.raises(Exception):
+                await storage.get(key)
+        else:
+            assert await storage.get(key)
+            await storage.delete(key)
+
+
 async def test_me_survives_two_gstin_facts():
     from app.models import CompanyFact
     tenant_id, _, token = await company()

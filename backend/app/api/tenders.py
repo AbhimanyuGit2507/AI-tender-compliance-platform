@@ -18,19 +18,20 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deadlines import closing_iso
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user, get_registered_user
-from app.models import BidPackFile, ComplianceResult, GeneratedDocument, KnowledgeChunk, ParsedArtifact, Tender, TenderDocument, TenderRequirement
+from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
 from app.services import eligibility
 from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
 from app.services.storage import get_storage_backend, make_storage_key
+from app.services.tender_delete import delete_with_files
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/tenders", tags=["tenders"])
@@ -690,24 +691,6 @@ async def process_tender(
     }
 
 
-async def _delete_with_files(db: AsyncSession, tender: Tender) -> None:
-    """Delete a tender, its rows, then its files. Commits first: a file is removed only once nothing points to it."""
-    keys = [k for column in (TenderDocument.storage_key, GeneratedDocument.docx_storage_key, BidPackFile.storage_key)
-            for k in (await db.execute(select(column).where(column.class_.tender_id == tender.id))).scalars() if k]
-    for model in (KnowledgeChunk, ComplianceResult, GeneratedDocument, TenderRequirement, TenderDocument):
-        await db.execute(delete(model).where(model.tender_id == tender.id))  # children first: foreign keys
-    await db.delete(tender)
-    await db.commit()
-
-    still_used = set((await db.execute(select(TenderDocument.storage_key).where(TenderDocument.storage_key.in_(keys)))).scalars())
-    storage = get_storage_backend()
-    for key in set(keys) - still_used:
-        try:
-            await storage.delete(key)
-        except Exception as exc:  # the tender is gone either way; the key is logged so the file can be removed
-            logger.error("storage_delete_failed", key=key, error=str(exc)[:200])
-
-
 @router.delete("/{tender_id}", status_code=status.HTTP_200_OK)
 async def delete_tender(
     tender_id: uuid.UUID,
@@ -728,7 +711,7 @@ async def delete_tender(
         if await analysis_succeeded(db, tender_id):  # the files were included in that paid read: they stay the tenant's
             await credits_svc.keep_documents(db, user.tenant_id, irn, tender.title)
 
-    await _delete_with_files(db, tender)
+    await delete_with_files(db, tender)
     return {"ok": True, "message": "Tender deleted successfully"}
 
 

@@ -71,7 +71,7 @@ export default function Explore() {
   const { filters, setFilter, reset } = useFilters();
   const [q, setQ] = useState(filters.q);
   const [items, setItems] = useState([]);
-  const [meta, setMeta] = useState({ total: 0, page: 1, hasMore: false, maxGuestPage: 5, fallback: false });
+  const [meta, setMeta] = useState({ total: 0, page: 1, hasMore: false, maxGuestPage: 5, fallback: false, connected: true });
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
@@ -107,6 +107,7 @@ export default function Explore() {
         hasMore: Boolean(res?.has_more),
         maxGuestPage: res?.max_guest_page || 5,
         fallback: Boolean(res?.cached_fallback),
+        connected: res?.feed_connected !== false,
       });
       setError(null);
     } catch (err) {
@@ -203,6 +204,10 @@ export default function Explore() {
               error={error}
               onRetry={() => fetchPage(1, false)}
             />
+          ) : items.length === 0 && !meta.connected ? (
+            <EmptyState icon={FileSearch} title="Live tenders aren’t connected yet" actions={<Button as={Link} to="/try">Read a tender PDF free</Button>}>
+              You can still upload a tender PDF and we will read it for you.
+            </EmptyState>
           ) : items.length === 0 ? (
             <EmptyState
               icon={FileSearch}

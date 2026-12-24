@@ -20,6 +20,13 @@ vi.mock('../../services/api', () => ({
 }));
 
 describe('Public Explore tender discovery', () => {
+  it('says the feed is off instead of “no matches”', async () => {
+    mockGetPublicFeed.mockResolvedValue({ total_count: 0, page: 1, has_more: false, feed: [], feed_connected: false });
+    renderWithProviders(<Explore />, { route: '/explore' });
+    expect(await screen.findByText('Live tenders aren’t connected yet')).toBeInTheDocument();
+    expect(screen.queryByText(/no open tenders match/i)).toBeNull();
+  });
+
   it('lists live tenders for guests and opens Google/email sign-in modal on Read tender', async () => {
     mockGetPublicFeed.mockResolvedValue({
       total_count: 1,

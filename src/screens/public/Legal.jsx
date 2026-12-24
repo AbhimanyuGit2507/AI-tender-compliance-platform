@@ -76,6 +76,7 @@ const PAGES = {
         body: (
           <ul>
             <li>Your documents and tender results stay while your account is open, until you delete them.</li>
+            <li>A tender you upload for the free read without an account is deleted after 30 days, unless you sign up and keep it.</li>
             <li>When you delete a document or your account, we delete the data from our systems. Copies in backups are removed as those backups expire.</li>
             <li>Invoices and payment records are kept for as long as Indian tax and accounting law requires, even after you close your account.</li>
           </ul>
