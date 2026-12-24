@@ -51,7 +51,8 @@ from app.services.money_parse import format_inr
 from app.services.nit_facts import Fact, NitFacts, amount_on_pages, date_on_pages, date_uses, find_facts, labels_of_amount, pages_worth_tables, same_amount
 from app.services.search_text import tsvector
 from app.services.extraction.schemas import ExtractionSchemaError, parse_header, parse_requirements
-from app.services import pace, progress
+from app.services import language_pages, language_read, pace, progress, tender_language
+from app.services.jobs import JobYield, let_others_first
 from app.services.progress import Progress
 from app.services.llm_router import (
     LLMRequestTooLargeError, LLMResponse, LLMTier, LLMTruncatedError, LLMUnavailableError, get_llm_router,
@@ -300,7 +301,8 @@ def reader_version() -> str:
     """Changes whenever the prompts or the answer schema change, so an old read is never reused."""
     from app.services.extraction.schemas import LegacyHeaderFacts, LegacyRequirement
     parts = [build_header_prompt([]), build_requirements_prompt([]), *LegacyHeaderFacts.model_fields,
-             *LegacyRequirement.model_fields, *TenderFacts.__dataclass_fields__, *PageIR.__dataclass_fields__]
+             *(f for f in LegacyRequirement.model_fields if f != "meaning_en"),
+             *TenderFacts.__dataclass_fields__, *PageIR.__dataclass_fields__]
     return "r2-" + hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 
@@ -364,7 +366,7 @@ def split_text(text: str, limit: int) -> list[str]:
 
 
 def _requirement_key(title: str | None, snippet: str | None, value: Any) -> str:
-    words = re.sub(r"[^0-9a-z\u0900-\u097f]+", "", normalize(snippet))
+    words = re.sub(r"[^0-9a-z\u0900-\u0dff]+", "", normalize(snippet))
     return words[:160] or f"{normalize(title)}|{value}"
 
 
@@ -400,7 +402,7 @@ def read_coverage(page_irs: list["PageIR"]) -> dict[str, Any]:
     return {
         "pages_total": len(page_irs),
         "pages_read": len(page_irs) - len(unreadable),
-        "pages_scanned": sum(1 for p in page_irs if p.needs_ocr or p.extraction_method in ("multimodal_ocr", "itr_ocr")),
+        "pages_scanned": sum(1 for p in page_irs if p.needs_ocr or p.extraction_method in ("multimodal_ocr", "itr_ocr", *language_pages.FROM_PICTURE)),
         "pages_unreadable": unreadable,
     }
 
@@ -435,6 +437,7 @@ class IngestionEngine:
     progress: Progress | None = None       # set by the caller that shows it to the user
     _answers: dict[str, list] | None = None  # AI answers of this file so far; a retry does not ask for them again
     _answers_for: str | None = None
+    language: str | None = None            # set when this file is read in an Indian language; None = the ordinary read
 
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -480,6 +483,10 @@ class IngestionEngine:
 
         # ── Step 1: Global SHA-256 cache check ──────────────────────
         wants_facts = doc_category in PRIMARY_DOC_CATEGORIES
+        tender_row = await self.db.get(Tender, tender_id)
+        if tender_row is not None:
+            await self.db.refresh(tender_row, ["language_jsonb"])
+        self.language, language_known = None, False
         cached = await self._get_cached_read(file_sha256, wants_facts)
         cache_used = cached is not None
         tender_facts: TenderFacts | None = None
@@ -517,7 +524,19 @@ class IngestionEngine:
                     + (" (legacy .doc: save it as .docx or PDF)." if fmt == "ole" else ".")
                 )
 
-            if fmt == "pdf":
+            # A notice in an Indian language is found before anything is paid for reading its pictures.
+            written = await asyncio.to_thread(language_pages.sample, page_irs, file_content, fmt == "pdf")
+            chosen_scan = written is None and wants_facts and tender_language.state_of(tender_row).get("support")
+            if written is not None or chosen_scan:
+                found = written.code if written else await asyncio.to_thread(language_pages.looks_like, file_content, page_irs)
+                if chosen_scan and language_pages.same_script(found, tender_language.state_of(tender_row).get("read_as")):
+                    found = None  # Hindi and Marathi look alike; the words will tell
+                if not await self._settle_language(tender_row, doc_id, found, wants_facts):
+                    await self._save_checkpoint(file_sha256, page_irs)
+                    return {"waiting": True, "pages": len(page_irs)}
+                language_known = True
+
+            if fmt == "pdf" and not self.language:
                 # Scanned pages are read first: only then can they be classified, chosen and quoted.
                 # After a retry only the pages still unread are tried again.
                 scanned = [p.page_number for p in page_irs if p.needs_ocr and p.extraction_method != "ocr_not_tried"]
@@ -530,6 +549,30 @@ class IngestionEngine:
                     self._require_mostly_read(page_irs, scanned)
                 await self._save_checkpoint(file_sha256, page_irs)
 
+        is_pdf = sniff_format(file_content, filename) == "pdf"
+        if not language_known:  # a scan, readable now; or a file read before
+            written = await asyncio.to_thread(language_pages.sample, page_irs, file_content, is_pdf)
+            if not await self._settle_language(tender_row, doc_id, written.code if written else None, wants_facts):
+                return {"waiting": True, "pages": len(page_irs)}
+        read_key = language_read.artifact_key(file_sha256, self.language)
+        if self.language:
+            _report("Reading the notice in its language", 40)
+            tender_facts = None
+            cached = await self._get_cached_read(read_key, wants_facts)
+            cache_used = cached is not None
+            if cached:
+                page_irs, tender_facts = cached
+            else:
+                self._answers, self._answers_for = await self._load_answers(read_key), read_key
+                page_irs = await self._read_in_language(read_key, page_irs, file_content, is_pdf, tenant_id, tender_id)
+                written = await asyncio.to_thread(language_pages.sample, page_irs, file_content, False)
+                if wants_facts and written and written.code != self.language:  # a scan of another language than the chosen one
+                    wanted = self.language
+                    if not await self._settle_language(tender_row, doc_id, written.code, wants_facts):
+                        return {"waiting": True, "pages": len(page_irs)}
+                    if self.language != wanted:
+                        raise IngestionUserError("The language of this file could not be settled. Upload it again and choose its language.")
+
         t_extracted = time.monotonic()
         # Zero-text guard (blank document, or a scan that OCR could not read)
         if sum(len((p.text or "").strip()) for p in page_irs) < 50:
@@ -538,7 +581,7 @@ class IngestionEngine:
 
         # ── Step 3: is this a tender at all? ─────────────────────────
         if wants_facts:
-            classification = classify_document("\n".join(p.text for p in page_irs[:10]), filename=filename)
+            classification = classify_document("\n".join(self._in_english(p.text) for p in page_irs[:10]), filename=filename)
             if not classification.is_tender:
                 return await self._reject_document(classification, tenant_id, tender_id, doc_id, filename, page_irs, _report)
 
@@ -548,7 +591,7 @@ class IngestionEngine:
         if wants_facts and tender_facts is None:
             _report("Lexical Sieve scoring & requirement extraction", 50)
             readable = [(p.page_number, p.text) for p in page_irs if (p.text or "").strip()]
-            key_pages, page_scores = sieve_pages(page_texts, top_n=24, always_include_first_n=5)
+            key_pages, page_scores = sieve_pages([self._in_english(t) for t in page_texts], top_n=24, always_include_first_n=5)
             scores = {s.page_number: s.score for s in page_scores}
             header_pages = [(n, page_texts[n - 1]) for n in key_pages if page_texts[n - 1].strip()]
             for again in (False, True):
@@ -563,7 +606,10 @@ class IngestionEngine:
             if left_out:
                 coverage["pages_not_analysed"] = left_out
                 coverage["pages_read"] -= len(left_out)
-            self.reconcile_facts(tender_facts, page_texts, [[t.get("rows") or [] for t in p.tables] for p in page_irs])
+            if self.language:
+                await asyncio.to_thread(language_read.settle, tender_facts, page_texts, self.language, language_pages.doubtful_figures(page_irs))
+            else:
+                self.reconcile_facts(tender_facts, page_texts, [[t.get("rows") or [] for t in p.tables] for p in page_irs])
         elif not cached:
             _, page_scores = sieve_pages(page_texts)
 
@@ -574,7 +620,7 @@ class IngestionEngine:
             complete = coverage["pages_read"] == coverage["pages_total"] and not (
                 tender_facts and (tender_facts.extraction_failed or not tender_facts.title))
             await self._save_artifact(
-                file_sha256=file_sha256,
+                file_sha256=read_key,
                 mime_type=self._mime(filename),
                 page_irs=page_irs,
                 tender_facts=tender_facts,
@@ -583,7 +629,7 @@ class IngestionEngine:
             )
 
         # ── Step 7: Link artifact to this tenant's tender_document ───
-        await self._link_artifact(doc_id, file_sha256)
+        await self._link_artifact(doc_id, read_key)
 
         # ── Step 8: Update tender metadata from extracted facts ───────
         page_index = PageIndex(page_texts)
@@ -592,7 +638,8 @@ class IngestionEngine:
         if tender_facts and tender_facts.title:
             await self._update_tender_from_facts(tender_id, tender_facts, doc_category=doc_category, doc_id=doc_id)
         else:  # nothing new to say about the tender: whatever an earlier file established stays
-            await self.db.execute(update(Tender).where(Tender.id == tender_id).values(status="ready"))
+            await self.db.execute(update(Tender).where(Tender.id == tender_id, Tender.status != tender_language.NEEDS_LANGUAGE)
+                                  .values(status="ready"))
         await self._record_coverage(tender_id, doc_id, filename, coverage)
 
         # ── Step 9: Chunk + embed + upsert knowledge_chunks ──────────
@@ -632,6 +679,9 @@ class IngestionEngine:
         elapsed = int((time.monotonic() - t_start) * 1000)
         await self._update_doc_status(doc_id, "done")
         await self._drop_checkpoint(file_sha256)
+        if self.language:
+            await self._drop_checkpoint(read_key)
+            await self._language_done(tender_id, wants_facts)
 
         _report("Analysis ready & readiness score calculation", 100, {
             "chunks": chunk_count,
@@ -650,6 +700,71 @@ class IngestionEngine:
             "requirements": req_count,
             "elapsed_ms": elapsed,
         }
+
+    # ── Notices in Indian languages ──────────────────────────────────
+
+    async def _settle_language(self, tender: Tender | None, doc_id: uuid.UUID, found: str | None, is_notice: bool) -> bool:
+        """
+        Decide how this file is read, given the language it is in; sets self.language. False when the user is asked first.
+        Only the notice asks. Another file of a tender with language support is read in its own language.
+        """
+        self.language = None
+        state = tender_language.state_of(tender)
+        if not is_notice:
+            if state.get("support") and found in language_pages.LANGUAGES:
+                self.language = found
+            return True
+        step, code = tender_language.next_step(state, found)
+        if tender is None or step == "standard":
+            if tender is not None and state and state.get("detected") != found and found:
+                tender.language_jsonb = {**state, "detected": found}
+            return True
+        if step == "ask":
+            await tender_language.ask(self.db, tender, doc_id, code)
+            return False
+        if step == "english":
+            await tender_language.was_english(self.db, tender)
+            return True
+        self.language = code
+        if found and state.get("detected") != found:
+            tender.language_jsonb = {**state, "detected": found}
+        return True
+
+    def _in_english(self, text: str) -> str:
+        """Page text with its tender words in English, for rules that look for them. An English file passes unchanged."""
+        return language_read.english_view(text, self.language).text if self.language else text
+
+    async def _read_in_language(self, key: str, page_irs: list[PageIR], content: bytes, is_pdf: bool,
+                                tenant_id: uuid.UUID, tender_id: uuid.UUID) -> list[PageIR]:
+        from app.services import credits as credits_svc
+
+        saved = await self._load_checkpoint(key)
+        if saved and len(saved) == len(page_irs):
+            page_irs = saved
+        self.embedder.release()  # reading pictures on this server needs its memory
+        billing = await credits_svc.stage_billing(self.db, tenant_id, tender_id)
+
+        async def ask_ai(pages: list[PageIR], numbers: list[int]) -> list[PageIR]:
+            pages = await self._ocr_scanned_pages(pages, numbers, content, tenant_id=tenant_id, tender_id=tender_id)
+            self._require_mostly_read(pages, numbers)
+            return pages
+
+        async def save(pages: list[PageIR]) -> None:
+            await self._save_checkpoint(key, pages)
+
+        pages = await language_pages.read(
+            page_irs, content, is_pdf, self.language, ask_ai=ask_ai, save=save, between=let_others_first,
+            start=lambda n: self._enter("scans", n), did=lambda n: self._did("scans", n),
+            paid_reader=not billing["read"]["daily_free"], bill={"tenant_id": tenant_id, "tender_id": tender_id},
+            local_limit=self.settings.language_local_pages)
+        await save(pages)
+        return pages
+
+    async def _language_done(self, tender_id: uuid.UUID, is_notice: bool) -> None:
+        tender = await self.db.get(Tender, tender_id)
+        if tender is not None and is_notice and (tender.language_jsonb or {}).get("reread"):
+            tender.language_jsonb = {**tender.language_jsonb, "reread": False}
+            await self.db.flush()
 
     async def _reject_document(self, classification, tenant_id, tender_id, doc_id, filename, page_irs, _report) -> dict[str, Any]:
         """Not a tender. The file is refused; the tender itself is only marked when no other file can stand for it."""
@@ -696,7 +811,7 @@ class IngestionEngine:
         q = select(TenderDocument.id).where(
             TenderDocument.tender_id == tender_id, TenderDocument.id != doc_id,
             TenderDocument.doc_category.in_(PRIMARY_DOC_CATEGORIES),
-            TenderDocument.processing_status.in_(("queued", "processing", "done")),
+            TenderDocument.processing_status.in_(("queued", "processing", "done", tender_language.WAITING)),
         ).limit(1)
         return (await self.db.execute(q)).first() is not None
 
@@ -1040,9 +1155,13 @@ class IngestionEngine:
         return facts
 
     async def _extract_header(self, pages, tenant_id=None, tender_id=None):
-        parts = await _all_or_none(*(self._call_split_on_length(build_header_prompt, p, tenant_id, tender_id) for p in self._header_parts(pages)))
+        build, parse = build_header_prompt, parse_header
+        if language := self.language:
+            def build(p): return build_header_prompt(p) + language_read.header_note(language)
+            def parse(raw): return parse_header(language_read.english_amounts(raw, language))
+        parts = await _all_or_none(*(self._call_split_on_length(build, p, tenant_id, tender_id) for p in self._header_parts(pages)))
         answers = [a for part in parts for a in part]
-        headers = [await self._parse_or_repair(a, parse_header, tenant_id, tender_id) for a in answers]
+        headers = [await self._parse_or_repair(a, parse, tenant_id, tender_id) for a in answers]
         merged: dict[str, Any] = {}
         for h in headers:  # first half wins; the second half only fills what the first did not state
             for k, v in h.model_dump().items():
@@ -1059,14 +1178,20 @@ class IngestionEngine:
     ) -> list[dict]:
         """Requirement list from every page: batches side by side, each split once if its answer is cut off."""
         gate = asyncio.Semaphore(self.BATCH_CONCURRENCY)
+        build, parse = build_requirements_prompt, parse_requirements
+        if language := self.language:
+            def build(p): return build_requirements_prompt(p) + language_read.requirements_note(language)
+            def parse(raw): return parse_requirements(language_read.english_amounts(raw, language))
 
         async def read_batch(batch: list[tuple[int, str]]) -> list[dict]:
             async with gate:
-                answers = await self._call_split_on_length(build_requirements_prompt, batch, tenant_id, tender_id)
+                answers = await self._call_split_on_length(build, batch, tenant_id, tender_id)
                 rows: list[dict] = []
                 for a in answers:
-                    for r in await self._parse_or_repair(a, parse_requirements, tenant_id, tender_id):
+                    for r in await self._parse_or_repair(a, parse, tenant_id, tender_id):
                         row = r.model_dump()
+                        if not self.language:
+                            row.pop("meaning_en", None)
                         # One numeric column is stored: rupees for money thresholds, else the plain number with its unit.
                         if r.numeric_value_inr is not None:
                             row["numeric_value"], row["unit"] = r.numeric_value_inr, "rupee"
@@ -1074,7 +1199,8 @@ class IngestionEngine:
                 return rows
 
         results = await _all_or_none(*(read_batch(b) for b in self._batches(pages)))
-        return dedupe_requirements([r for rows in results for r in rows])
+        found = dedupe_requirements([r for rows in results for r in rows])
+        return language_read.settle_requirements(found, self.language) if self.language else found
 
     def _header_parts(self, pages: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
         return self._batches(pages)[:self.HEADER_BATCHES] if self._small_limit() else [pages]
@@ -1340,13 +1466,15 @@ class IngestionEngine:
         """Split every page at its clauses, embed, index for full-text search, and store."""
         chunks: list[KnowledgeChunk] = []
         scores: list[float] = []
+        in_english: dict[uuid.UUID, str] = {}
         tracker = ClauseTracker()
         for page_ir in page_irs:
             if not page_ir.text.strip():
                 continue
-            page_score = score_page(page_ir.page_number, page_ir.text).score
+            page_score = score_page(page_ir.page_number, self._in_english(page_ir.text)).score
             for part in split_page(page_ir.text, tracker):
                 refs = extract_cross_refs(part.text)
+                english = language_read.searchable(part.text, self.language) if self.language else ""
                 chunks.append(KnowledgeChunk(
                     id=uuid.uuid4(),
                     tenant_id=tenant_id,
@@ -1356,7 +1484,8 @@ class IngestionEngine:
                     page_number=page_ir.page_number,
                     clause_ref=(part.clause_ref or "")[:128] or None,
                     content=part.text,
-                    search_vector=tsvector(part.text, part.headings),
+                    # a notice in another language is also found by its tender words in English
+                    search_vector=tsvector(f"{part.text}\n{english}" if english else part.text, part.headings),
                     # "Clause 4.2" as written, plus the bare "4.2" that clause_ref holds
                     cross_refs_jsonb=sorted({*refs, *(r for r in map(norm_ref, refs) if r)}),
                     bbox_jsonb=chunk_bbox(part.text, page_ir.bboxes),
@@ -1365,6 +1494,8 @@ class IngestionEngine:
                     is_superseded=False,
                 ))
                 scores.append(page_score)
+                if english:
+                    in_english[chunks[-1].id] = english
 
         if not chunks:
             return 0
@@ -1383,7 +1514,7 @@ class IngestionEngine:
         try:
             for start_idx in range(0, len(to_embed), BATCH_SIZE):
                 batch_chunks = to_embed[start_idx : start_idx + BATCH_SIZE]
-                batch_texts = [c.content for c in batch_chunks]
+                batch_texts = [f"{in_english[c.id]}\n{c.content}" if c.id in in_english else c.content for c in batch_chunks]
                 embeddings = await self.embedder.embed_texts(batch_texts)
                 for chunk, emb in zip(batch_chunks, embeddings):
                     chunk.embedding = emb
@@ -1428,6 +1559,7 @@ class IngestionEngine:
                 category=r.get("category", "other"),
                 title=str(r["title"])[:512],
                 exact_snippet=r.get("exact_snippet"),
+                meaning_en=r.get("meaning_en"),
                 comparator=r.get("comparator"),
                 numeric_value=r.get("numeric_value"),
                 unit=r.get("unit"),
@@ -1444,6 +1576,10 @@ class IngestionEngine:
 
     # ── DB helpers ────────────────────────────────────────────────────
 
+    def _reader_version(self) -> str:
+        standard = reader_version()
+        return language_read.reader_version(standard, self.language) if self.language else standard
+
     async def _get_cached_read(self, sha256: str, wants_facts: bool) -> tuple[list[PageIR], TenderFacts | None] | None:
         """
         An earlier complete read of the same file. The cache is shared by all customers, so it only ever holds what
@@ -1451,7 +1587,7 @@ class IngestionEngine:
         """
         row = (await self.db.execute(
             select(ParsedArtifact).where(ParsedArtifact.file_sha256 == sha256, ParsedArtifact.is_complete.is_(True),
-                                         ParsedArtifact.reader_version == reader_version())
+                                         ParsedArtifact.reader_version == self._reader_version())
         )).scalar_one_or_none()
         if row is None or not row.document_ir_jsonb:
             return None
@@ -1481,7 +1617,7 @@ class IngestionEngine:
             document_ir_jsonb=[vars(p) for p in page_irs] if complete else None,
             extracted_metadata_jsonb=vars(tender_facts) if complete and tender_facts else None,
             page_scores_jsonb=[vars(s) for s in page_scores] if complete else None,
-            reader_version=reader_version(),
+            reader_version=self._reader_version(),
             is_complete=complete,
         )
         stmt = pg_insert(ParsedArtifact).values(file_sha256=file_sha256, **values)
@@ -1526,6 +1662,7 @@ class IngestionEngine:
         if tender is None:
             return
         authoritative = not await self._tender_has_read(tender_id, doc_id, doc_category)
+        again = authoritative and self.language and (tender.language_jsonb or {}).get("reread")
 
         # Calculate initial readiness score based on completeness
         score = 0
@@ -1591,6 +1728,11 @@ class IngestionEngine:
         if summary_payload["citations"]:
             kept = {k: c for k, c in (summary.get("citations") or {}).items() if isinstance(c, dict) and c.get("source") == "corrigendum"}
             summary_payload["citations"] = {**summary_payload["citations"], **kept}
+        if again:  # what the first reading made of a notice it could not read well does not stay
+            for k in [*summary_payload, "localized"]:
+                summary.pop(k, None)
+            for k in columns.keys() - {"title", "authority"}:
+                setattr(tender, k, None)
         for k, v in summary_payload.items():
             if v is None:
                 summary.setdefault(k, None)
@@ -1616,7 +1758,7 @@ class IngestionEngine:
 
     async def _tender_has_read(self, tender_id: uuid.UUID, doc_id: uuid.UUID | None, doc_category: str) -> bool:
         """Another file already spoke for this tender: a notice that was read, or (for a non-notice) one still to come."""
-        states = ("done",) if doc_category == "nit" else ("done", "queued", "processing")
+        states = ("done",) if doc_category == "nit" else ("done", "queued", "processing", tender_language.WAITING)
         q = select(TenderDocument.id).where(TenderDocument.tender_id == tender_id, TenderDocument.doc_category == "nit",
                                             TenderDocument.processing_status.in_(states))
         if doc_id is not None:
@@ -1701,6 +1843,9 @@ async def fail_tender_and_refund(tenant_id: uuid.UUID, tender_id: uuid.UUID, mes
     async with db_session() as db:
         tender = await db.get(Tender, tender_id)
         if tender is None:
+            return
+        if tender_language.state_of(tender).get("reread"):  # it was read before: that read stays, only the extra goes back
+            await tender_language.reread_failed(db, tender, reason)
             return
         await db.execute(
             update(TenderDocument)
@@ -1865,12 +2010,14 @@ async def run_direct_ingestion(
     doc_category: str,
     is_corrigendum: bool = False,
     final_attempt: bool = True,
+    language: bool = False,
 ) -> dict[str, Any] | None:
     """
     Ingest one document (from the job queue, or from the Celery task).
     On failure of the tender's primary document the tender becomes `error` and the "read" charge is refunded.
     With final_attempt=False (job queue, attempts left) a transient failure resets the document to `queued`
     and re-raises so the job is retried; user errors (no text, unsupported file) never retry.
+    `language` marks a read in an Indian language for the queue, which runs ordinary reads first.
     """
     from app.core.database import db_session
     from app.services.redis_events import publish_tender_progress_sync
@@ -1928,6 +2075,11 @@ async def run_direct_ingestion(
                 external_pages=external_pages,
             )
 
+            if result.get("waiting"):  # the file is in another language and the user is asked first: nothing was read or paid
+                progress.end("read", tender_id)
+                publish_tender_progress_sync(tender_id=tender_id, step="needs_language", percent=100, extra={"done": True})
+                return result
+
             # Eligibility is a paid stage: it runs only via POST /api/compliance/{id}/check. A new document
             # on a tender whose eligibility is already paid re-runs it for free (re-running a paid stage is free).
             if not result.get("is_invalid_doc"):
@@ -1976,6 +2128,10 @@ async def run_direct_ingestion(
             )
         logger.info("direct_ingestion_success", doc_id=doc_id, tender_id=tender_id)
         return result
+    except JobYield:  # an ordinary read goes first; this one continues from the pages already read
+        async with db_session() as db:
+            await db.execute(update(TenderDocument).where(TenderDocument.id == d_uuid).values(processing_status="queued"))
+        raise
     except Exception as exc:
         import traceback
         if isinstance(exc, IngestionUserError):

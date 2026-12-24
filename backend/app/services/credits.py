@@ -7,7 +7,8 @@ Every billable action is decided here, never by the client:
   unlocked_stages() which product stages are paid for each tender
 
 Ledger idempotency keys (unique column):
-  debit:{tenant}:{tender}:{stage}   one-time tender stage debit (same format as legacy /plans/consume)
+  debit:{tenant}:{tender}:{stage}   one-time tender stage debit (same format as legacy /plans/consume); stage
+                                    language_read is the extra for a notice in an Indian language
   daily-free:{tenant}:{YYYY-MM-DD}  daily free stage1 pass marker (IST day)
   refunded:{ledger_id}              a debit row is re-keyed to this once refunded (re-opens the stage)
   refund:{ledger_id}                the refund row itself (guarantees a single refund per debit)
@@ -59,9 +60,15 @@ STAGE_CREDIT_COSTS: dict[str, int] = {
     "audit_review": 5,
     "boq_export": 5,
     "documents_unlock": 10,  # download a live tender's files; counts toward its read
+    "language_read": 3,  # reading a notice in an Indian language: 20% of the read
     "mock_committee": 25,  # optional experimental AI upsell readout (gated by ENABLE_EXPERIMENTAL_AI)
 }
-ONE_TIME_TENDER_STAGES = {"stage1_screening", "stage2_eligibility", "stage3_compile"}
+ONE_TIME_TENDER_STAGES = {"stage1_screening", "stage2_eligibility", "stage3_compile", "language_read"}
+
+# A tender read in an Indian language costs this much more in each of its paid stages. The read's part is a charge of
+# its own (language_read): it is agreed to by itself, and it is what tells the later stages to add theirs.
+LANGUAGE_EXTRA_PERCENT = 20
+LANGUAGE_PRICED_STAGES = {"stage2_eligibility", "stage3_compile"}
 
 # Product-facing names used by the frontend.
 PRODUCT_STAGES: dict[str, str] = {
@@ -70,6 +77,7 @@ PRODUCT_STAGES: dict[str, str] = {
     "bid_file": "stage3_compile",
     "question": "rag_query",
     "documents": "documents_unlock",
+    "language": "language_read",
 }
 STAGE_TO_PRODUCT = {v: k for k, v in PRODUCT_STAGES.items()}
 PRODUCT_COSTS = {name: STAGE_CREDIT_COSTS[stage] for name, stage in PRODUCT_STAGES.items()}
@@ -121,6 +129,29 @@ async def _ledger_by_key(db: AsyncSession, key: str) -> CreditLedgerEntry | None
     return res.scalar_one_or_none()
 
 
+def with_language(cost: int) -> int:
+    """A price with the language extra, rounded up to a whole credit."""
+    return cost + -(-cost * LANGUAGE_EXTRA_PERCENT // 100)
+
+
+def language_costs() -> dict[str, int]:
+    """The three stages of a tender in an Indian language as the user pays them, and the read's extra by itself."""
+    return {"language": PRODUCT_COSTS["language"], "read": PRODUCT_COSTS["read"] + PRODUCT_COSTS["language"], **{
+        p: with_language(PRODUCT_COSTS[p]) for p in ("eligibility", "bid_file")}}
+
+
+async def has_language(db: AsyncSession, tenant_id, tender_id) -> bool:
+    """Whether language support is paid for this tender."""
+    return tender_id is not None and await _ledger_by_key(db, _debit_key(tenant_id, tender_id, "language_read")) is not None
+
+
+async def tender_costs(db: AsyncSession, tenant_id, tender_id) -> dict[str, int]:
+    """What each stage of this tender costs."""
+    extra = await has_language(db, tenant_id, tender_id)
+    return {name: with_language(cost) if extra and PRODUCT_STAGES[name] in LANGUAGE_PRICED_STAGES else cost
+            for name, cost in PRODUCT_COSTS.items()}
+
+
 async def _already_paid(db: AsyncSession, tenant_id, tender_id, stage: str) -> bool:
     if await _ledger_by_key(db, _debit_key(tenant_id, tender_id, stage)):
         return True
@@ -151,7 +182,7 @@ async def daily_free_available(db: AsyncSession, tenant_id) -> bool:
 
 
 def insufficient(stage: str, required: int, available: int) -> HTTPException:
-    product = STAGE_TO_PRODUCT.get(stage, stage)
+    product = {"language_read": "language support"}.get(stage) or STAGE_TO_PRODUCT.get(stage, stage)
     return HTTPException(
         status_code=402,
         detail={
@@ -192,6 +223,8 @@ async def charge(
         return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
 
     await require_spender(db, tenant_id, user_id)
+    if stage in LANGUAGE_PRICED_STAGES and await has_language(db, tenant_id, tender_id):
+        cost = with_language(cost)
     daily_key, discounted_irn = None, None
     if stage == "stage1_screening" and tender_id is not None:
         await lock_tenant(db, tenant_id)
@@ -356,6 +389,8 @@ async def refund(
         return 0  # already refunded concurrently
     logger.info("credits_refunded", tenant_id=str(tenant_id), tender_id=str(tender_id), stage=stage,
                 amount=amount, reason=reason)
+    if stage == "stage1_screening" and debit.tender_id is not None:  # no read, no reading in a language
+        amount += await refund(db, tenant_id, debit.tender_id, "language", reason)
     return amount
 
 
@@ -365,6 +400,7 @@ async def unlocked_stages(db: AsyncSession, tenant_id, tender_ids) -> dict[uuid.
     out: dict[uuid.UUID, list[str]] = {t: [] for t in ids}
     if not ids:
         return out
+    order = ["read", "eligibility", "bid_file"]
     res = await db.execute(
         select(CreditLedgerEntry.tender_id, CreditLedgerEntry.operation_type, CreditLedgerEntry.idempotency_key)
         .where(CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.tender_id.in_(ids))
@@ -378,9 +414,8 @@ async def unlocked_stages(db: AsyncSession, tenant_id, tender_ids) -> dict[uuid.
         else:
             continue
         product = STAGE_TO_PRODUCT.get(stage)
-        if product and product != "question" and product not in out[tid]:
+        if product in order and product not in out[tid]:
             out[tid].append(product)
-    order = ["read", "eligibility", "bid_file"]
     return {t: sorted(v, key=order.index) for t, v in out.items()}
 
 
@@ -1113,14 +1148,14 @@ STAGE_LOCKED_MESSAGES = {
 }
 
 
-def stage_locked(product: str) -> HTTPException:
+def stage_locked(product: str, cost: int | None = None) -> HTTPException:
     return HTTPException(
         status_code=402,
         detail={
             "code": "stage_locked",
             "stage": product,
             "message": STAGE_LOCKED_MESSAGES.get(product, "Unlock this stage to see this."),
-            "required": PRODUCT_COSTS[product],
+            "required": PRODUCT_COSTS[product] if cost is None else cost,
         },
     )
 
@@ -1135,7 +1170,7 @@ async def require_stage(db: AsyncSession, tenant_id, tender_id, product: str) ->
         raise HTTPException(status_code=404, detail="Tender not found")
     unlocked = await unlocked_stages(db, tenant_id, [tender_id])
     if product not in unlocked.get(tender_id, []):
-        raise stage_locked(product)
+        raise stage_locked(product, (await tender_costs(db, tenant_id, tender_id))[product])
 
 
 # ── Company document reads: free, but capped per tenant per IST day ──

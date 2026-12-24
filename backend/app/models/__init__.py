@@ -6,6 +6,7 @@ from app.models.models import (
     Tender,
     TenderDocument,
     TenderRequirement,
+    TextTranslation,
     CorrigendumChange,
     BOQItem,
     KnowledgeChunk,

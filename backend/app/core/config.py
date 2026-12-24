@@ -103,6 +103,12 @@ class Settings(BaseSettings):
     model_multimodal_ocr: str = "gemini-3.5-flash-lite"
     model_ocr_groq: str = "qwen/qwen3.8-27b"  # Groq vision: reads scanned (incl. Hindi) pages with the key prod already has
     ocr_max_pages: int = 80                    # per document; pages beyond it are listed as unread (cost cap, about Rs 0.30 a page)
+    # Reads scanned pages in Indian languages (paid, about Rs 0.59 a page). Empty: this server reads them with Tesseract.
+    sarvam_api_key: str = ""
+    sarvam_page_cost_inr: float = 0.59
+    sarvam_max_pages: int = 30            # a longer scan is read on this server
+    sarvam_timeout_seconds: float = 300.0
+    language_local_pages: int = 40        # read on this server per file; the AI for ordinary scans takes the rest
     gemini_api_key: str = ""
     # Direct-Gemini model used when every reasoning provider before it failed.
     model_fallback_gemini: str = "gemini-3.5-flash-lite"

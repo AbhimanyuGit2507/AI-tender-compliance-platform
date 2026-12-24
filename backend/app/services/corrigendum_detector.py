@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CorrigendumChange, KnowledgeChunk, Tender, TenderRequirement
 from app.services import citations, corrigendum_apply, eligibility
+from app.services.money_parse import fold_digits
 from app.services.llm_router import LLMRequestTooLargeError, LLMTier, get_llm_router
 
 logger = structlog.get_logger(__name__)
@@ -28,7 +29,7 @@ MAX_CORRIGENDUM_CHARS = 40_000
 
 
 def _norm_words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", (text or "").lower())
+    return re.findall(r"[a-z0-9\u0900-\u0963\u0970-\u0dff]+", fold_digits(text or "").lower())
 
 
 def _grounded(updated_text: str, source_words: set[str]) -> bool:

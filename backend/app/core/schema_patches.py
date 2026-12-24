@@ -259,6 +259,10 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "CREATE INDEX IF NOT EXISTS ix_bid_pack_files_tender_id ON bid_pack_files (tender_id)",
     "ALTER TABLE company_documents ADD COLUMN IF NOT EXISTS storage_key VARCHAR(1024)",
     "ALTER TABLE conversations_and_messages ADD COLUMN IF NOT EXISTS confidence VARCHAR(8)",
+    "ALTER TABLE tenders ADD COLUMN IF NOT EXISTS language_jsonb JSONB",  # 0019
+    "ALTER TABLE tender_requirements ADD COLUMN IF NOT EXISTS meaning_en TEXT",
+    "CREATE TABLE IF NOT EXISTS text_translations (text_hash VARCHAR(64) NOT NULL, language VARCHAR(12) NOT NULL, "
+    "text TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now(), PRIMARY KEY (text_hash, language))",
 ]
 
 

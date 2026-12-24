@@ -390,6 +390,7 @@ class PlanTier(BaseModel):
     effective_per_tender: int | None = None
     is_popular: bool = False
     validity_days: int | None = None
+    language_pack: bool = False  # sized for tenders in Indian languages, whose stages cost 20% more
     features: list[str]
 
 
@@ -405,6 +406,7 @@ class CreditBalanceResponse(BaseModel):
     expires_at: str | None = None  # when the first credits run out, and how many of them are unused
     expiring_credits: int = 0
     annual_pass: dict = {}  # {"active": bool, "expires_at": str | None}
+    language_costs: dict[str, int] = {}  # the stages of a tender in an Indian language, "read" with its extra
     credits_owed: int = 0  # spent credits of payments that were refunded or disputed
 
 

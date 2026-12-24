@@ -179,6 +179,8 @@ class LegacyRequirement(BaseModel):
     unit: str | None = None
     is_mandatory: bool = True
     clause_ref: str | None = None
+    # The clause in English, when the notice is in another language (services/language_read.py)
+    meaning_en: str | None = None
 
     @field_validator("category", mode="before")
     @classmethod
@@ -192,7 +194,7 @@ class LegacyRequirement(BaseModel):
             raise ValueError("required")
         return str(v).strip()
 
-    @field_validator("clause_ref", "amount_text", "unit", mode="before")
+    @field_validator("clause_ref", "amount_text", "unit", "meaning_en", mode="before")
     @classmethod
     def _opt_text(cls, v: Any) -> str | None:
         return None if _blank(v) or isinstance(v, (dict, list)) else str(v).strip()

@@ -30,6 +30,9 @@ _FOLD = str.maketrans({
     "“": '"', "”": '"', "„": '"', "″": '"',
     "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "−": "-",
     " ": " ", "­": "",  # no-break space, soft hyphen
+    # The same Malayalam letter has an old and a new spelling; joiners inside an Indian word are invisible.
+    "\u200b": "", "\u200c": "", "\u200d": "",
+    "\u0d7a": "\u0d23\u0d4d", "\u0d7b": "\u0d28\u0d4d", "\u0d7c": "\u0d30\u0d4d", "\u0d7d": "\u0d32\u0d4d", "\u0d7e": "\u0d33\u0d4d",
 })
 _LINE_HYPHEN = re.compile(r"(\w)-[ \t]*\r?\n[ \t]*(\w)")  # "word-\nbreak" -> "wordbreak"
 _SPACE = re.compile(r"\s+")

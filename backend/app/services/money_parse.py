@@ -13,7 +13,8 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+# Every Indian script's digits. The name is older than the other scripts.
+DEVANAGARI_DIGITS = {base + 0x66 + i: str(i) for base in range(0x0900, 0x0D80, 0x80) for i in range(10)}
 
 _CRORE_HI = r"करोड(?:़)?|करोड़"  # with or without the nukta, composed or not
 _SCALE_PATTERNS = [

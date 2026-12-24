@@ -50,6 +50,9 @@ _PLAN_ALIAS_MAP: dict[str, str] = {
     "topup_1500": "pro_contractor",
     "annual": "annual_alerts",
     "annual_alerts": "annual_alerts",
+    "language_single": "language_single",
+    "language_growth": "language_growth",
+    "language_pro": "language_pro",
 }
 
 
@@ -121,9 +124,41 @@ PLANS: list[PlanTier] = [
 ]
 
 
+def _language_pack(tier_id: str, base: PlanTier, name: str) -> PlanTier:
+    """A pack for the same number of tenders in Indian languages: 20% more credits, 20% more to pay."""
+    percent = credits_svc.LANGUAGE_EXTRA_PERCENT
+    price, amount = -(-base.price_inr * (100 + percent) // 100), base.credits * (100 + percent) // 100
+    count = base.tender_credits
+    return PlanTier(
+        tier_id=tier_id, name=name, price_inr=price, tender_credits=count, credits=amount, badge="Indian languages",
+        effective_per_tender=round(price / count), validity_days=CREDIT_VALIDITY_DAYS, language_pack=True,
+        features=[
+            f"{amount:,} credits: {'one tender' if count == 1 else f'about {count} tenders'} in Hindi, Marathi, Gujarati or 8 more languages, end to end",
+            "The same credits work for English tenders too",
+            VALIDITY_COPY,
+        ])
+
+
+LANGUAGE_PLANS: list[PlanTier] = [
+    _language_pack("language_single", PLANS[0], "Language Single Tender Pass"),
+    _language_pack("language_growth", PLANS[1], "Language 5-Tender Pack"),
+    _language_pack("language_pro", PLANS[2], "Language 15-Tender Pack"),
+]
+LANGUAGE_PLAN_IDS = {p.tier_id for p in LANGUAGE_PLANS}
+
+
+async def _language_plans(db: AsyncSession) -> list[PlanTier]:
+    """The built-in language packs, except those an admin took over with a row of the same id (active or switched off)."""
+    known = set((await db.execute(select(SubscriptionPlan.id).where(SubscriptionPlan.id.in_(LANGUAGE_PLAN_IDS)))).scalars().all())
+    return [p for p in LANGUAGE_PLANS if p.tier_id not in known]
+
+
 @router.get("", response_model=list[PlanTier])
-async def list_plans(db: AsyncSession = Depends(get_db)):
-    """List all available outcome-oriented tender packs (dynamically backed by database)."""
+async def list_plans(languages: bool = Query(False), db: AsyncSession = Depends(get_db)):
+    """
+    List all available outcome-oriented tender packs (dynamically backed by database). `languages=true` adds the packs for
+    tenders in Indian languages; the public pricing page does not ask for them.
+    """
     res = await db.execute(
         select(SubscriptionPlan)
         .where(SubscriptionPlan.is_active == True)
@@ -146,11 +181,15 @@ async def list_plans(db: AsyncSession = Depends(get_db)):
                     effective_per_tender=int(round(p.price_inr / t_count)),
                     is_popular=bool(p.is_popular),
                     validity_days=CREDIT_VALIDITY_DAYS,
+                    language_pack=p.id in LANGUAGE_PLAN_IDS,
                     features=p.features or [],
                 )
             )
-        return out
-    return PLANS
+    else:
+        out = list(PLANS)
+    if languages:
+        return out + await _language_plans(db)
+    return [p for p in out if not p.language_pack]
 
 
 @router.get("/credits", response_model=CreditBalanceResponse)
@@ -179,7 +218,8 @@ async def get_credit_balance(
         plan_tier=tenant.plan_tier,
         available_credits=tenant.credit_balance,
         total_ai_spend_inr=round(float(total_spend), 4),
-        costs=dict(credits_svc.PRODUCT_COSTS),
+        costs={k: v for k, v in credits_svc.PRODUCT_COSTS.items() if k != "language"},
+        language_costs=credits_svc.language_costs(),
         daily_free_available=await credits_svc.daily_free_available(db, user.tenant_id),
         company_doc_reads_used=await credits_svc.company_doc_reads_used(db, user.tenant_id),
         company_doc_reads_limit=get_settings().company_doc_reads_per_day,
@@ -222,7 +262,7 @@ async def consume_credits():
 PACK_CONFIG: dict[str, dict] = {
     alias: {"title": p.name, "plan_tier": p.tier_id, "price_inr": float(p.price_inr), "credits": p.credits,
             "validity_days": p.validity_days}
-    for p in PLANS for alias, tier_id in _PLAN_ALIAS_MAP.items() if tier_id == p.tier_id
+    for p in [*PLANS, *LANGUAGE_PLANS] for alias, tier_id in _PLAN_ALIAS_MAP.items() if tier_id == p.tier_id
 }
 
 
@@ -245,6 +285,8 @@ async def _resolve_plan_pack(db: AsyncSession, raw_plan_id: str) -> dict | None:
                 "credits": int(db_plan.credits),
                 "validity_days": CREDIT_VALIDITY_DAYS,
             }
+    if canonical_id in LANGUAGE_PLAN_IDS:
+        return PACK_CONFIG[canonical_id]  # built in until an admin saves a row with this id
     active_db_packs = (await db.execute(
         select(func.count()).select_from(SubscriptionPlan).where(SubscriptionPlan.is_active == True)  # noqa: E712
     )).scalar_one()

@@ -46,6 +46,10 @@ DEFAULT_MAX_ATTEMPTS = 3
 MAX_RETRY_WAIT_SECONDS = 900
 
 
+class JobYield(Exception):
+    """Raised by long work that can wait: back in the queue without spending an attempt, behind what is waiting."""
+
+
 class JobHandledFailure(Exception):
     """Raised by a handler that already recorded a permanent failure: mark the job failed, no retry, no hook."""
 
@@ -127,6 +131,19 @@ async def has_pending_jobs(db: AsyncSession, tender_ids: list[uuid.UUID]) -> set
     return {uuid.UUID(v) for v in res.scalars().all() if v}
 
 
+async def let_others_first() -> None:
+    """
+    Called between pages by a read in an Indian language, which may take many minutes on this server: when an ordinary
+    read is waiting for the only place, that one goes first.
+    """
+    async with _session() as db:
+        waiting = (await db.execute(select(func.count(Job.id)).where(
+            Job.kind == KIND_INGEST_DOCUMENT, func.coalesce(Job.payload["language"].astext, "false") != "true",
+            (Job.status == "running") | ((Job.status == "queued") & (Job.run_after <= func.now()))))).scalar() or 0
+    if waiting >= max(1, get_settings().ingest_concurrency):
+        raise JobYield()
+
+
 async def reads_ahead(db: AsyncSession, tender_id: uuid.UUID) -> int:
     """Files of other tenders that will be read before this one's first file (one is read at a time)."""
     mine = select(func.min(Job.created_at)).where(
@@ -144,7 +161,7 @@ UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_at = now(), 
 WHERE id = (
     SELECT id FROM jobs
     WHERE status = 'queued' AND run_after <= now() {extra}
-    ORDER BY CASE WHEN kind IN ('daily_digest', 'daily_reminders', 'ledger_reconcile', 'guest_cleanup', 'verdict_refresh', 'weekly_summary') THEN 1 ELSE 0 END,
+    ORDER BY CASE WHEN payload->>'language' = 'true' THEN 1 WHEN kind IN ('daily_digest', 'daily_reminders', 'ledger_reconcile', 'guest_cleanup', 'verdict_refresh', 'weekly_summary') THEN 1 ELSE 0 END,
              run_after, created_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -242,6 +259,10 @@ async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
             job_id, worker_id, "UPDATE jobs SET status='queued', attempts=GREATEST(attempts-1,0), locked_at=NULL, "
                     "locked_by=NULL, updated_at=now() WHERE id=:id AND locked_by=:w"))
         raise
+    except JobYield:
+        await _finish(job_id, worker_id, "UPDATE jobs SET status='queued', attempts=GREATEST(attempts-1,0), run_after=now(), "
+                              "locked_at=NULL, locked_by=NULL, updated_at=now() WHERE id=:id AND locked_by=:w")
+        log.info("job_yielded")
     except JobHandledFailure as exc:
         await _finish(job_id, worker_id, "UPDATE jobs SET status='failed', last_error=:err, locked_at=NULL, "
                               "updated_at=now() WHERE id=:id AND locked_by=:w", err=str(exc)[:2000] or "failed")

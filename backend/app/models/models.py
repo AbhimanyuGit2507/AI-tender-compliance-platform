@@ -181,6 +181,8 @@ class Tender(Base):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # {"rank": "L1", "our_quote_inr": ..., "winning_quote_inr": ...}
     outcome_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # The language the notice is read in, and the question about it (services/tender_language.py); NULL = English
+    language_jsonb: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     assigned_to_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     review_status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="draft", default="draft")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
@@ -243,6 +245,16 @@ class TenderDocument(Base):
 # TABLE 6 — tender_requirements
 # ════════════════════════════════════════════════════════════════════
 
+class TextTranslation(Base):
+    """One sentence shown in another language. Shared: the same sentence is translated once."""
+    __tablename__ = "text_translations"
+
+    text_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    language: Mapped[str] = mapped_column(String(12), primary_key=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 class TenderRequirement(Base):
     __tablename__ = "tender_requirements"
 
@@ -268,6 +280,8 @@ class TenderRequirement(Base):
     clause_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # Deterministic snippet-on-page check (services/citations.py): verified | relocated | unverified; NULL = legacy
     citation_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # A clause quoted in an Indian language, in English; the eligibility rules read this. NULL for an English clause
+    meaning_en: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Outgoing cross-references extracted during chunking
     cross_refs_jsonb: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     is_superseded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")

@@ -41,7 +41,14 @@ _READ = ("id", "title", "category", "exact_snippet", "numeric_value", "unit", "i
 
 def _detached(ctx: Context) -> Context:
     """The context without database objects, so that another thread can work on it: those may reach for the session."""
-    return replace(ctx, requirements=[SimpleNamespace(**{k: getattr(r, k) for k in _READ}) for r in ctx.requirements])
+    return replace(ctx, requirements=[_plain(r) for r in ctx.requirements])
+
+
+def _plain(r: Any) -> SimpleNamespace:
+    """A clause quoted in an Indian language is judged by its meaning in English; the quote itself is what the user sees."""
+    row = SimpleNamespace(**{k: getattr(r, k) for k in _READ})
+    row.exact_snippet = getattr(r, "meaning_en", None) or row.exact_snippet
+    return row
 
 
 @dataclass
@@ -105,7 +112,10 @@ async def load(db: AsyncSession, tender_id: uuid.UUID, tenant_id: uuid.UUID) -> 
                                                               ComplianceResult.tenant_id == tenant_id))).scalars().all()
     pending = (await db.execute(select(func.count(CorrigendumChange.id)).where(
         CorrigendumChange.tender_id == tender_id, CorrigendumChange.tenant_id == tenant_id, CorrigendumChange.status == "pending"))).scalar() or 0
-    ctx, everything = verdict.make_context(tender, list(reqs), list(facts), list(docs), await _passages(db, tenant_id, tender_id))
+    passages = await _passages(db, tenant_id, tender_id)
+    said = {p.text for p in passages}  # clauses in another language, which the search for English words did not find
+    passages += [Passage(r.meaning_en[:1200], r.page_number) for r in reqs if r.meaning_en and _TERM_RE.search(r.meaning_en) and r.meaning_en not in said]
+    ctx, everything = verdict.make_context(tender, list(reqs), list(facts), list(docs), passages)
     return Loaded(tender, list(reqs), list(facts), list(docs), {r.requirement_id: r for r in stored}, int(pending), ctx, everything)
 
 

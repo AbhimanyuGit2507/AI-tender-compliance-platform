@@ -27,7 +27,7 @@ from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
-from app.services import progress
+from app.services import progress, tender_language
 from app.services import eligibility
 from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
@@ -86,6 +86,8 @@ def _tender_item(t: Tender, requirements_count: int, unlocked: list[str]) -> dic
         "unlocked_stages": unlocked,
         # What a read in progress is doing and how long is left; None when nothing is known (waiting, or a restart).
         "progress": progress.snapshot("read", t.id),
+        # The language the notice is read in, and the question about it; None for an ordinary tender.
+        "language": tender_language.describe(t),
     }
 
 
@@ -172,7 +174,7 @@ async def _store_documents(
 
 
 async def _dispatch_ingestion(
-    db: AsyncSession, tenant_id: uuid.UUID, tender_id: uuid.UUID, docs: list[dict[str, Any]]
+    db: AsyncSession, tenant_id: uuid.UUID, tender_id: uuid.UUID, docs: list[dict[str, Any]], language: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Queue ingestion for each stored document in the caller's transaction: a durable `ingest_document` job
@@ -193,6 +195,7 @@ async def _dispatch_ingestion(
             "filename": item["filename"] or "document",
             "doc_category": item["category"],
             "is_corrigendum": item["is_corrigendum"],
+            **({"language": True} if language else {}),  # read after ordinary tenders
         }
         task_id = None
         if use_celery:
@@ -218,6 +221,7 @@ async def upload_tender(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
     tender_title: str = Form(default="Untitled Tender"),
+    language: str = Form(default="auto"),
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_registered_user),
 ):
@@ -225,9 +229,12 @@ async def upload_tender(
     Upload one or more files of ONE tender (PDF, DOCX, XLSX, XLS). Requires a registered user
     (guests use /api/trial/*). Charges the "read" stage once for the whole upload before
     ingestion starts (402 when short; refunded automatically if ingestion fails).
+    `language`: "auto" (found from the file; the user is asked before a notice in an Indian language is read) or the code
+    of an Indian language, which adds the language charge now.
     Returns immediately; poll GET /api/tenders/{id} or the SSE status endpoint for progress.
     """
     tenant_id = user.tenant_id
+    code = tender_language.check_code(language)
     payloads = await _read_and_validate(files)
 
     tender = Tender(
@@ -241,10 +248,11 @@ async def upload_tender(
 
     # Server-side metering: one "read" charge per uploaded tender (raises 402 and rolls back).
     charge = await credits_svc.charge(db, tenant_id, user.user_id, "read", tender.id)
+    extra = await tender_language.choose(db, tender, user.user_id, code) if code else None
 
     stored = await _store_documents(db, tenant_id, tender.id, payloads)
     # Documents, charge and jobs commit together: a crash after this point cannot lose the work.
-    results_docs = await _dispatch_ingestion(db, tenant_id, tender.id, stored)
+    results_docs = await _dispatch_ingestion(db, tenant_id, tender.id, stored, language=bool(code))
     await db.commit()
     jobs_svc.wake()
     logger.info("upload_complete", tender_id=str(tender.id), docs=len(results_docs))
@@ -254,9 +262,9 @@ async def upload_tender(
         "tenant_id": str(tenant_id),
         "documents": results_docs,
         "status": "processing",
-        "credits_charged": charge.cost,
+        "credits_charged": charge.cost + (extra.cost if extra else 0),
         "daily_pass_used": charge.daily_pass_used,
-        "available_credits": charge.balance,
+        "available_credits": extra.balance if extra else charge.balance,
         "message": f"Uploaded {len(results_docs)} document(s). Processing in background.",
     }
 
@@ -465,6 +473,7 @@ async def get_tender(
         **(item := _tender_item(tender, len(reqs), unlocked.get(tender.id, []))),
         "reads_ahead": await jobs_svc.reads_ahead(db, tender.id) if tender.status == "pending" and not item["progress"] else 0,
         "stage_billing": await credits_svc.stage_billing(db, user.tenant_id, tender.id),
+        "costs": await credits_svc.tender_costs(db, user.tenant_id, tender.id),
         "page_count": total_pages,
         "documents": [
             {
@@ -490,6 +499,7 @@ async def get_tender(
                 "page_number": r.page_number,
                 "citation_status": r.citation_status,
                 "exact_snippet": r.exact_snippet,
+                "meaning_en": r.meaning_en,
                 "numeric_value": float(r.numeric_value) if r.numeric_value else None,
                 "unit": r.unit,
                 "is_superseded": r.is_superseded,
@@ -676,6 +686,8 @@ async def process_tender(
 
     # Re-analysis is a "read": free if this tender's read is still paid, charged again if it was refunded.
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "read", tender_id)
+    if (lang := tender_language.state_of(tender)).get("support") and not await credits_svc.has_language(db, user.tenant_id, tender_id):
+        await credits_svc.charge(db, user.tenant_id, user.user_id, "language", tender_id)  # it went back with the failed read
     tender.status = "pending"
     progress.end("read", tender_id)  # a new read has its own clock
 
@@ -689,6 +701,7 @@ async def process_tender(
             "filename": d.filename,
             "doc_category": d.doc_category,
             "is_corrigendum": d.is_corrigendum,
+            **({"language": True} if lang.get("support") else {}),
         }, dedupe_key=str(d.id))
         triggered.append(str(d.id))
     await db.commit()
@@ -701,6 +714,31 @@ async def process_tender(
         "credits_charged": charge.cost,
         "message": f"Triggered analysis for {len(triggered)} document(s).",
     }
+
+
+class LanguageAnswer(BaseModel):
+    action: Literal["add", "switch", "decline"]
+    language: str | None = None
+
+
+@router.post("/{tender_id}/language")
+async def answer_language(
+    tender_id: uuid.UUID,
+    body: LanguageAnswer,
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(get_registered_user),
+):
+    """
+    The user's answer to "this notice is in Gujarati", or a later change of mind. "add" and "switch" read the notice in
+    `language` (the one found, when left out) and charge the language extra once per tender; "decline" costs nothing.
+    """
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "read")
+    tender = (await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
+                               .with_for_update())).scalar_one()
+    result = await tender_language.answer(db, tender, user.user_id, body.action, body.language)
+    await db.commit()
+    jobs_svc.wake()
+    return {**result, "language": tender_language.describe(tender), "status": tender.status}
 
 
 @router.delete("/{tender_id}", status_code=status.HTTP_200_OK)
