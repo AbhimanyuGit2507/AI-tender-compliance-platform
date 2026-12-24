@@ -42,6 +42,8 @@ export function toTender(t) {
     readiness: t.readiness_score ?? 0,
     status,
     processing,
+    progress: t.progress || null, // live, while a file of this tender is being read
+    readsAhead: t.reads_ahead || 0,
     failed,
     failureReason: s.error || s.reason || s.import_error || null,
     isInvalidDoc: Boolean(s.is_invalid_doc),

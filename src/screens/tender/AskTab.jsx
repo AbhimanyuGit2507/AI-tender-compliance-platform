@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, FileText, MessageSquareText, Square, Trash2, X } from 'lucide-react';
-import { Button, Dialog, ErrorState, IconButton, Skeleton, SkeletonList, useToast } from '../../ui';
+import { Button, Dialog, ErrorState, IconButton, Skeleton, SkeletonList, useToast, Thinking } from '../../ui';
 import { useCredits } from '../../data/hooks';
 import { useAskMessages, useAskStream, useAskSuggestions, useClearAsk } from '../../data/ask';
 import { costState, creditsText } from '../../lib/costState';
@@ -118,7 +118,7 @@ export function AskTab({ t }) {
                       </div>
                     </div>
                   ) : (
-                    <p className="ask-stage"><span className="spinner" aria-hidden="true" />{STAGE_TEXT[live.stage] || STAGE_TEXT.searching}</p>
+                    <p className="ask-stage"><span className="spinner" aria-hidden="true" /><Thinking label={STAGE_TEXT[live.stage] || STAGE_TEXT.searching} /></p>
                   )}
                 </li>
               )}

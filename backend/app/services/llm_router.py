@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from enum import Enum
 from typing import Any
 
@@ -26,6 +27,7 @@ import structlog
 
 from app.core.config import get_settings
 from app.core.model_rates import estimate_cost_inr
+from app.services import pace
 
 logger = structlog.get_logger(__name__)
 
@@ -42,10 +44,25 @@ class LLMUnavailableError(RuntimeError):
     def __init__(self, tier: "LLMTier | str", message: str = "All AI providers are unavailable"):
         super().__init__(message)
         self.tier = tier
+        self.retry_after: float | None = None  # seconds, when the provider said when it will answer again
+
+
+class LLMRequestTooLargeError(LLMUnavailableError):
+    """The prompt is larger than every configured provider accepts per minute. Send less text at a time."""
 
 
 class LLMTruncatedError(RuntimeError):
     """The model stopped at its output-token limit (finish_reason == "length"): the answer is incomplete."""
+
+
+async def with_less_text(ask: Callable[[float], Awaitable[Any]]) -> Any:
+    """`ask(share)` sends that share of a long text; less is sent only when no provider accepts the whole of it."""
+    for share in (1.0, 0.6):
+        try:
+            return await ask(share)
+        except LLMRequestTooLargeError:
+            logger.info("llm_sending_less_text", share=share)
+    return await ask(0.35)
 
 
 class LLMTier(str, Enum):
@@ -94,6 +111,26 @@ def _is_down(exc: Exception) -> bool:
         code = exc.response.status_code
         return code >= 500 or code in (401, 403)
     return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
+
+
+SMALL_CALL_TOKENS = 5_000  # a typical call, for choosing the model that is free soonest
+_THINKING = "<think>"
+
+
+def _without_thinking(text: str) -> str:
+    """Some models write their reasoning before the answer."""
+    if not text.lstrip().startswith(_THINKING):
+        return text
+    _, closed, answer = text.partition("</think>")
+    return answer.lstrip() if closed else ""
+
+
+def _after_thinking(text: str) -> str | None:
+    """The start of an answer without the model's reasoning; None while that cannot be told yet."""
+    start = text.lstrip()
+    if start.startswith(_THINKING):
+        return _without_thinking(text) if "</think>" in text else None
+    return None if _THINKING.startswith(start) else text
 
 
 class LLMRouter:
@@ -276,6 +313,7 @@ class LLMRouter:
         Priority determined by settings.llm_provider ("openrouter" | "multi_direct" | "ollama").
         """
         settings = self._settings
+        refused: Exception | None = None  # why Groq did not answer: decides what the caller is told in the end
 
         if tier == LLMTier.DETERMINISTIC:
             raise ValueError("Tier 0 is deterministic — no LLM call needed.")
@@ -323,38 +361,14 @@ class LLMRouter:
 
             # Option B / Circuit Breaker Step: Direct Groq (Fast Text)
             if settings.groq_api_key:
-                groq_model = settings.model_fast_text or settings.model_fallback_groq
                 try:
-                    return await self._call_openai_compatible(
-                        client=self._groq(),
-                        model=groq_model,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        response_format=response_format,
-                        tier=tier,
-                        provider_name="groq",
+                    return await self._call_groq(
+                        settings.model_fast_text, provider_name="groq", messages=messages, max_tokens=max_tokens,
+                        temperature=temperature, response_format=response_format, tier=tier,
                     )
-                except httpx.HTTPStatusError as e:
-                    if e.response.status_code in (400, 404) and groq_model != settings.model_fallback_groq:
-                        logger.warning("groq_model_fallback_to_qwen", from_model=groq_model)
-                        try:
-                            return await self._call_openai_compatible(
-                                client=self._groq(),
-                                model=settings.model_fallback_groq,
-                                messages=messages,
-                                max_tokens=max_tokens,
-                                temperature=temperature,
-                                response_format=response_format,
-                                tier=tier,
-                                provider_name="groq_qwen_fallback",
-                            )
-                        except Exception as e2:
-                            logger.warning("tier1_groq_fallback_failed", error=str(e2))
-                    else:
-                        logger.warning("tier1_groq_failed_cascading", error=str(e))
                 except Exception as e:
-                    logger.warning("tier1_groq_failed_cascading", error=str(e))
+                    refused = e
+                    logger.warning("tier1_groq_failed_cascading", error=str(e)[:300])
 
             # Circuit Breaker Step: Gemini Flash Direct
             if settings.gemini_api_key:
@@ -387,7 +401,7 @@ class LLMRouter:
                     logger.warning("tier1_fallback_openrouter_failed", error=str(e))
 
             # Circuit Breaker Step: Local Free LLM (Ollama)
-            if settings.llm_provider != "ollama" and getattr(settings, "model_reasoning_provider", "") != "ollama":
+            if self._local_model_expected() and settings.llm_provider != "ollama" and getattr(settings, "model_reasoning_provider", "") != "ollama":
                 try:
                     return await self._call_openai_compatible(
                         client=self._ollama(),
@@ -403,7 +417,7 @@ class LLMRouter:
                     pass
 
             # If no API keys set or all failed:
-            return self._stub_response(tier, settings.model_fast_text)
+            return self._stub_response(tier, settings.model_fast_text, refused)
 
         # ── TIER 2: MULTIMODAL OCR ───────────────────────────────────
         elif tier == LLMTier.MULTIMODAL_OCR:
@@ -535,38 +549,14 @@ class LLMRouter:
 
             # Groq Reasoning (Tier 3)
             if settings.groq_api_key:
-                groq_reasoning_model = settings.model_reasoning or settings.model_fallback_groq
                 try:
-                    return await self._call_openai_compatible(
-                        client=self._groq(),
-                        model=groq_reasoning_model,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        response_format=response_format,
-                        tier=tier,
-                        provider_name="groq_reasoning",
+                    return await self._call_groq(
+                        settings.model_reasoning, provider_name="groq_reasoning", messages=messages, max_tokens=max_tokens,
+                        temperature=temperature, response_format=response_format, tier=tier,
                     )
-                except httpx.HTTPStatusError as e:
-                    if e.response.status_code in (400, 404) and groq_reasoning_model != settings.model_fallback_groq:
-                        logger.warning("groq_reasoning_fallback_to_qwen", from_model=groq_reasoning_model)
-                        try:
-                            return await self._call_openai_compatible(
-                                client=self._groq(),
-                                model=settings.model_fallback_groq,
-                                messages=messages,
-                                max_tokens=max_tokens,
-                                temperature=temperature,
-                                response_format=response_format,
-                                tier=tier,
-                                provider_name="groq_qwen_fallback",
-                            )
-                        except Exception as e2:
-                            logger.warning("tier3_groq_fallback_failed", error=str(e2))
-                    else:
-                        logger.warning("tier3_groq_failed_cascading", error=str(e))
                 except Exception as e:
-                    logger.warning("tier3_groq_failed_cascading", error=str(e))
+                    refused = e
+                    logger.warning("tier3_groq_failed_cascading", error=str(e)[:300])
 
             # Gemini Pro Fallback
             if settings.gemini_api_key:
@@ -599,7 +589,7 @@ class LLMRouter:
                     logger.warning("tier3_fallback_openrouter_failed", error=str(e))
 
             # Fallback to Local Free LLM (Ollama)
-            if provider != "ollama" and settings.llm_provider != "ollama":
+            if self._local_model_expected() and provider != "ollama" and settings.llm_provider != "ollama":
                 try:
                     return await self._call_openai_compatible(
                         client=self._ollama(),
@@ -614,9 +604,53 @@ class LLMRouter:
                 except Exception:
                     pass
 
-            return self._stub_response(tier, settings.model_reasoning)
+            return self._stub_response(tier, settings.model_reasoning, refused)
 
         raise ValueError(f"Unknown tier: {tier}")
+
+    # ── Groq: one key, several models, each with its own limits ──────
+
+    def _local_model_expected(self) -> bool:
+        """A local model as the last resort is for a developer's machine; a server has none unless it was set up."""
+        return not (self._settings.is_production and "localhost" in (self._settings.ollama_base_url or ""))
+
+    def _groq_models(self, primary: str | None) -> list[str]:
+        """The primary model, then the others this key can use. On a small account the one that is free soonest comes first."""
+        s = self._settings
+        models = list(dict.fromkeys(m for m in (primary, s.model_fallback_groq, getattr(s, "model_overflow_groq", "")) if m))
+        if pace.is_small(models[0]):
+            waits = {m: pace.wait_for(m, SMALL_CALL_TOKENS) for m in models}
+            models.sort(key=lambda m: 0.0 if waits[m] <= 4 else waits[m])
+        return models
+
+    def _groq_name(self, model: str, primary: str | None, name: str) -> str:
+        return name if model == primary else "groq_qwen_fallback" if model == self._settings.model_fallback_groq else "groq_overflow"
+
+    async def _call_groq(self, primary: str | None, *, provider_name: str, **call: Any) -> LLMResponse:
+        """Ask Groq. A model that rejects the call, is too small for it or has used up its limit gives way to the next."""
+        problem: Exception | None = None
+        for model in self._groq_models(primary):
+            try:
+                return await self._call_openai_compatible(
+                    client=self._groq(), model=model, provider_name=self._groq_name(model, primary, provider_name), **call)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code not in (400, 404, 413, 429):
+                    raise
+                problem = problem or e
+            except pace.ModelExhausted as e:
+                problem = e
+            except pace.RequestTooLarge as e:
+                problem = e if not isinstance(problem, pace.ModelExhausted) else problem
+            logger.warning("groq_next_model", from_model=model, error=str(problem)[:200])
+        raise problem or RuntimeError("no Groq model is configured")
+
+    def tokens_per_request(self) -> int | None:
+        """What one request may use (prompt and answer) when only a small Groq account can answer; None = no small limit."""
+        s = self._settings
+        if s.openrouter_api_key or s.gemini_api_key or not s.groq_api_key or s.llm_provider == "ollama":
+            return None
+        model = s.model_fast_text or s.model_fallback_groq
+        return pace.limit_of(model) if pace.is_small(model) else None
 
     # ── Streaming ────────────────────────────────────────────────────
 
@@ -645,9 +679,9 @@ class LLMRouter:
         if s.openrouter_api_key:
             providers.append((self._openrouter, s.openrouter_model_fast_text, "openrouter_fast_text"))
         if s.groq_api_key:
-            providers.append((self._groq, s.model_fast_text or s.model_fallback_groq, "groq"))
-            if s.llm_provider != "openrouter":
-                providers.reverse()  # Groq first, as in `complete`
+            fast = s.model_fast_text or s.model_fallback_groq
+            groq = [(self._groq, m, self._groq_name(m, fast, "groq")) for m in self._groq_models(fast)]
+            providers = [*providers, *groq] if s.llm_provider == "openrouter" else [*groq, *providers]  # as in `complete`
         if s.llm_provider == "ollama":
             providers = [(self._ollama, s.ollama_model, "ollama_local")]
 
@@ -667,7 +701,7 @@ class LLMRouter:
                     started = True
                     yield item
                 return
-            except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as e:
+            except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as e:  # RuntimeError: also no room at this model
                 logger.warning("llm_stream_failed", provider=name, started=started, error=str(e)[:200])
                 if _is_down(e):
                     _cooldowns[name] = time.monotonic() + COOLDOWN_SECONDS
@@ -688,9 +722,20 @@ class LLMRouter:
         parts: list[str] = []
         usage: dict[str, Any] = {}
         finish = None
+        paced = name.startswith("groq")
+        held: str | None = ""  # the first words are held back until it is clear they are not the model thinking aloud
+        if paced:
+            prompt_tokens = pace.message_tokens(messages)
+            payload["max_tokens"] = pace.fit(model, prompt_tokens, max_tokens)
+            if pace.is_small(model) and model.startswith("openai/gpt-oss"):
+                payload["reasoning_effort"] = "low"
+            await pace.take(model, prompt_tokens + payload["max_tokens"])
         async with client.stream("POST", "/chat/completions", json=payload) as resp:
             if resp.status_code >= 400:
                 await resp.aread()
+            if paced:
+                pace.learn(model, resp.status_code, resp.headers, resp.text if resp.status_code >= 400 else "")
+                pace.done(model)
             resp.raise_for_status()
             async for line in resp.aiter_lines():
                 if not line.startswith("data:"):
@@ -705,8 +750,18 @@ class LLMRouter:
                 for choice in event.get("choices") or []:
                     finish = choice.get("finish_reason") or finish
                     if piece := (choice.get("delta") or {}).get("content"):
+                        if held is not None:
+                            held += piece
+                            if (piece := _after_thinking(held)) is None:
+                                continue
+                            held = None
+                            if not piece:
+                                continue
                         parts.append(piece)
                         yield piece
+        if held and (rest := _without_thinking(held)):  # an answer shorter than the marker
+            parts.append(rest)
+            yield rest
         if finish is None or not parts:
             raise RuntimeError("the stream ended without finishing" if parts else "the stream was empty")
         text = "".join(parts)
@@ -921,28 +976,41 @@ class LLMRouter:
         until = _cooldowns.get(provider_name, 0.0)
         if until > time.monotonic():
             raise RuntimeError(f"{provider_name} skipped: it failed a moment ago")
+        paced = provider_name.startswith("groq")  # each Groq model has a per-minute token limit (services/pace.py)
+        prompt_tokens = pace.message_tokens(messages) if paced else 0
         t0 = time.monotonic()
         max_attempts = 5
         resp = None
         for attempt in range(max_attempts):
+            if paced:
+                payload["max_tokens"] = pace.fit(model, prompt_tokens, max_tokens)
+                if pace.is_small(model) and model.startswith("openai/gpt-oss"):
+                    payload["reasoning_effort"] = "low"  # reasoning is paid from the same small allowance
+                await pace.take(model, prompt_tokens + payload["max_tokens"])
             try:
-                resp = await client.post("/chat/completions", json=payload)
+                try:
+                    resp = await client.post("/chat/completions", json=payload)
+                finally:
+                    if paced:
+                        pace.done(model)
+                if paced:
+                    measured = pace.learn(model, resp.status_code, resp.headers, resp.text if resp.status_code >= 400 else "")
+                    if resp.status_code == 413 and measured and attempt < max_attempts - 1:
+                        # Now the limit is known: ask again with an answer that fits, or tell the caller to send less.
+                        prompt_tokens = max(prompt_tokens, measured - payload["max_tokens"])
+                        continue
+                    if resp.status_code == 429 and (away := pace.blocked_for(model)) > 0:
+                        raise pace.ModelExhausted(model, away)
                 if resp.status_code == 429 and attempt < max_attempts - 1:
                     retry_header = resp.headers.get("retry-after")
                     wait_sec = float(retry_header) if retry_header else (3.0 * (attempt + 1))
-                    wait_sec = min(max(wait_sec, 6.0), 20.0)
+                    wait_sec = min(max(wait_sec, 6.0), 60.0)
                     logger.warning("llm_call_rate_limited_retrying", provider=provider_name, model=model, wait_sec=wait_sec, attempt=attempt + 1)
                     await asyncio.sleep(wait_sec)
                     continue
                 resp.raise_for_status()
                 break
             except httpx.HTTPStatusError as e:
-                if e.response.status_code == 429 and attempt < max_attempts - 1:
-                    wait_sec = float(e.response.headers.get("retry-after", 6.0))
-                    wait_sec = min(max(wait_sec, 6.0), 20.0)
-                    logger.warning("llm_call_rate_limited_retrying", provider=provider_name, model=model, wait_sec=wait_sec, attempt=attempt + 1)
-                    await asyncio.sleep(wait_sec)
-                    continue
                 logger.error("llm_call_failed", tier=tier.value, model=model,
                              provider=provider_name, status=e.response.status_code,
                              body=e.response.text[:500])
@@ -950,9 +1018,6 @@ class LLMRouter:
                     _cooldowns[provider_name] = time.monotonic() + COOLDOWN_SECONDS
                 raise
             except Exception as e:
-                if attempt < max_attempts - 1 and "429" in str(e):
-                    await asyncio.sleep(3.0 * (attempt + 1))
-                    continue
                 if _is_down(e):
                     logger.warning("llm_provider_cooling_down", provider=provider_name, error=str(e)[:200])
                     _cooldowns[provider_name] = time.monotonic() + COOLDOWN_SECONDS
@@ -966,7 +1031,7 @@ class LLMRouter:
         cached_tok = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
         cost = 0.0 if provider_name == "ollama_local" else estimate_cost_inr(model, input_tok, output_tok, cached_tok)
         choice = data["choices"][0]
-        content = choice["message"]["content"]
+        content = _without_thinking(choice["message"].get("content") or "")
         finish_reason = choice.get("finish_reason")
 
         logger.info("llm_call_ok", tier=tier.value, model=model, provider=provider_name,
@@ -1063,10 +1128,15 @@ class LLMRouter:
     # ── Helpers ──────────────────────────────────────────────────────
 
     @staticmethod
-    def _stub_response(tier: LLMTier, model: str) -> LLMResponse:
+    def _stub_response(tier: LLMTier, model: str, refused: Exception | None = None) -> LLMResponse:
         """Never fabricate output: every provider failed, so fail loudly."""
+        if isinstance(refused, pace.RequestTooLarge):
+            raise LLMRequestTooLargeError(tier, str(refused))
         logger.error("llm_all_providers_failed", tier=str(tier), model=model)
-        raise LLMUnavailableError(tier)
+        error = LLMUnavailableError(tier)
+        if isinstance(refused, pace.ModelExhausted):
+            error.retry_after = refused.seconds
+        raise error
 
     async def close(self):
         if self._groq_client:

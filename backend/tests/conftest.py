@@ -61,8 +61,9 @@ def _db_schema():
 def _fresh_llm_router():
     """The LLM router caches httpx clients; a client bound to a previous test's (closed) event loop
     fails with 'Event loop is closed'. Give every test a fresh router."""
-    from app.services import llm_router
+    from app.services import llm_router, pace
     llm_router._router = None
+    pace.reset()  # limits learned from another test's provider
     yield
     llm_router._router = None
 

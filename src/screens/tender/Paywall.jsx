@@ -1,11 +1,11 @@
 import { Link } from 'react-router-dom';
-import { Button, useToast } from '../../ui';
+import { Button, Working, useToast } from '../../ui';
 import { useCredits } from '../../data/hooks';
 import { formatCredits } from '../../lib/format';
 import { costState } from '../../lib/costState';
 
 /** What you get, what it costs, one button. Used by Eligibility and Bid file tabs. */
-export function Paywall({ title, points, costKey, action, label, pending, icon }) {
+export function Paywall({ title, points, costKey, action, label, pending, icon, working }) {
   const credits = useCredits();
   const { toast } = useToast();
   // Shown only for a stage that isn't paid yet, so this is always "N credits, refunded if it fails".
@@ -18,20 +18,20 @@ export function Paywall({ title, points, costKey, action, label, pending, icon }
       <h2>{title}</h2>
       <ul>{points.map((p) => <li key={p}>{p}</li>)}</ul>
       <div className="row">
-        <Button
+        {!pending && <Button
           variant="primary"
           size="lg"
           icon={icon}
           cost={cost}
-          loading={pending}
           onClick={() => action().catch((e) => e?.status !== 402 && toast(e.message, 'error'))}
         >
           {label}
-        </Button>
+        </Button>}
         {typeof balance === 'number' && (
           <span className="small muted">You have {formatCredits(balance)}.{short && <> <Link to="/billing">Buy credits</Link></>}</span>
         )}
       </div>
+      {pending && <div className="mt-4"><Working {...working} note="Keep this page open. If it fails, your credits come back." /></div>}
     </section>
   );
 }

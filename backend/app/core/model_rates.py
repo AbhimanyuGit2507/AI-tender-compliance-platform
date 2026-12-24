@@ -11,6 +11,7 @@ logger = structlog.get_logger(__name__)
 # Add the model here when a default in core/config.py changes (tests enforce it).
 MODEL_RATES_USD: dict[str, tuple[float, float, float]] = {
     "openai/gpt-oss-120b": (0.33, 0.17, 0.71),        # Groq
+    "openai/gpt-oss-20b": (0.17, 0.17, 0.36),         # Groq, when the larger model has no room left
     "qwen/qwen3.8-27b": (0.80, 0.80, 4.00),           # Groq vision
     "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),      # Gemini API
     "google/gemini-3.5-flash-lite": (0.30, 0.03, 2.50),  # OpenRouter, Google's standard rate

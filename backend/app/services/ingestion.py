@@ -47,10 +47,14 @@ from app.services.docx_text import read_docx
 from app.services.lexical_sieve import score_page, sieve_pages
 from app.services.office_files import OfficeFileTooLarge
 from app.services.money_parse import format_inr
-from app.services.nit_facts import Fact, NitFacts, amount_on_pages, date_on_pages, date_uses, find_facts, labels_of_amount, same_amount
+from app.services.nit_facts import Fact, NitFacts, amount_on_pages, date_on_pages, date_uses, find_facts, labels_of_amount, pages_worth_tables, same_amount
 from app.services.search_text import tsvector
 from app.services.extraction.schemas import ExtractionSchemaError, parse_header, parse_requirements
-from app.services.llm_router import LLMTier, LLMTruncatedError, LLMUnavailableError, get_llm_router
+from app.services import pace, progress
+from app.services.progress import Progress
+from app.services.llm_router import (
+    LLMRequestTooLargeError, LLMResponse, LLMTier, LLMTruncatedError, LLMUnavailableError, get_llm_router,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -112,6 +116,8 @@ BOQ_EMPTY_MSG = "No bill of quantities was found in this file. Check that it is 
 # run through the "is this a tender?" classifier (it would mark the whole tender invalid).
 PRIMARY_DOC_CATEGORIES = ("nit", "tender", "technical", "financial")
 AI_UNAVAILABLE_MSG = "AI service unavailable while analysing this document. Your credits were refunded; please retry later."
+AI_BUSY_MSG = ("Our AI service has reached its limit for the moment, so this tender could not be read. "
+               "Your credits were refunded. Press Read again in a while: we continue from where it stopped.")
 AI_INCOMPLETE_MSG = ("The AI could not read this document completely, so nothing was saved. "
                      "Your credits were refunded; please retry later.")
 
@@ -402,6 +408,15 @@ def checkpoint_key(sha256: str) -> str:
     return f"ingest-checkpoint/{sha256}.json"
 
 
+def answers_key(sha256: str) -> str:
+    return f"ingest-checkpoint/{sha256}.answers.json"
+
+
+# Added to a prompt when the AI account is small: the answer then takes about a third less room.
+_COMPACT = "\nWrite the JSON on one line, without line breaks or extra spaces, and leave out every key whose value is null."
+_INSTRUCTION_TOKENS = 1_100  # the longest extraction prompt without any page text
+
+
 class IngestionEngine:
     """
     Called by Celery worker-fast after upload. Fully async except PyMuPDF
@@ -412,7 +427,13 @@ class IngestionEngine:
     BATCH_OVERLAP_CHARS = 700  # end of the previous batch repeated, so a clause cut by a page break is still whole
     BATCH_CONCURRENCY = 3
     MAX_BATCHES = 40           # about 1.6 million characters; beyond it the least relevant pages are left out and listed
+    MAX_SMALL_BATCHES = 24     # on an AI account with a small per-minute limit, so one long file ends within minutes
+    HEADER_BATCHES = 3         # the same account: the pages most likely to state dates and amounts
     MAX_EMBEDDED_CHUNKS = 600  # the rest stay searchable by words (embedding is slow on a small server)
+
+    progress: Progress | None = None       # set by the caller that shows it to the user
+    _answers: dict[str, list] | None = None  # AI answers of this file so far; a retry does not ask for them again
+    _answers_for: str | None = None
 
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -470,6 +491,7 @@ class IngestionEngine:
             page_irs = await self._load_checkpoint(file_sha256)
             # ── Step 2: page text ────────────────────────────────────
             _report("PyMuPDF text & page geometry extraction", 30)
+            self._answers, self._answers_for = await self._load_answers(file_sha256), file_sha256
             ext = Path(filename).suffix.lower()
             fmt = sniff_format(file_content, filename)
             zip_kind = self._zip_kind(file_content) if fmt == "zip" else None
@@ -500,6 +522,7 @@ class IngestionEngine:
                 scanned = [p.page_number for p in page_irs if p.needs_ocr and p.extraction_method != "ocr_not_tried"]
                 if scanned:
                     _report("Reading scanned pages", 40)
+                    self._enter("scans", min(len(scanned), self.settings.ocr_max_pages))
                     page_irs = await self._ocr_scanned_pages(
                         page_irs, scanned, file_content, tenant_id=tenant_id, tender_id=tender_id,
                     )
@@ -525,10 +548,17 @@ class IngestionEngine:
             _report("Lexical Sieve scoring & requirement extraction", 50)
             readable = [(p.page_number, p.text) for p in page_irs if (p.text or "").strip()]
             key_pages, page_scores = sieve_pages(page_texts, top_n=24, always_include_first_n=5)
-            readable, left_out = self._fit_budget(readable, {s.page_number: s.score for s in page_scores})
-            tender_facts = await self._extract_tender_facts(
-                readable, tenant_id, tender_id, header_pages=[(n, page_texts[n - 1]) for n in key_pages if page_texts[n - 1].strip()],
-            )
+            scores = {s.page_number: s.score for s in page_scores}
+            header_pages = [(n, page_texts[n - 1]) for n in key_pages if page_texts[n - 1].strip()]
+            for again in (False, True):
+                chosen, left_out = self._fit_budget(readable, scores)
+                try:
+                    tender_facts = await self._extract_tender_facts(chosen, tenant_id, tender_id, header_pages=header_pages)
+                    break
+                except LLMRequestTooLargeError:
+                    if again or not self._small_limit():
+                        raise
+                    logger.info("extraction_in_smaller_parts", doc_id=str(doc_id), tokens_per_minute=self._small_limit())
             if left_out:
                 coverage["pages_not_analysed"] = left_out
                 coverage["pages_read"] -= len(left_out)
@@ -567,6 +597,7 @@ class IngestionEngine:
         # ── Step 9: Chunk + embed + upsert knowledge_chunks ──────────
         _report("FastEmbed embedding generation & PostgreSQL pgvector insertion", 75)
         t_embed = time.monotonic()
+        self._enter("index")
         await self._clear_earlier_attempt(doc_id)
         chunk_count = await self._chunk_and_embed(
             page_irs=page_irs,
@@ -580,7 +611,10 @@ class IngestionEngine:
         if chunk_count == 0:
             raise IngestionUserError(NO_READABLE_TEXT_MSG)
         if doc_category == "boq":  # a BOQ sent as a PDF or Word file
-            tables = [(f"Page {p.page_number}", t.get("rows") or []) for p in page_irs for t in p.tables]
+            page_tables = [p.tables for p in page_irs]
+            if sniff_format(file_content, filename) == "pdf":  # reading the text looked for tables on a few pages only
+                page_tables = await asyncio.to_thread(self._pdf_tables, file_content)
+            tables = [(f"Page {n}", t.get("rows") or []) for n, found in enumerate(page_tables, start=1) for t in found]
             await self._store_boq(parse_workbook(tables), tenant_id, tender_id, doc_id)
 
         # ── Step 10: Persist requirements ────────────────────────────
@@ -712,11 +746,70 @@ class IngestionEngine:
             return None
 
     async def _drop_checkpoint(self, sha256: str) -> None:
+        from app.services.storage import get_storage_backend
+        for key in (checkpoint_key(sha256), *([answers_key(sha256)] if self._answers is not None else [])):
+            try:
+                await get_storage_backend().delete(key)
+            except Exception:
+                pass
+
+    async def _load_answers(self, sha256: str) -> dict[str, list]:
         try:
             from app.services.storage import get_storage_backend
-            await get_storage_backend().delete(checkpoint_key(sha256))
+            saved = json.loads(await get_storage_backend().get(answers_key(sha256)))
+            return saved if isinstance(saved, dict) else {}
         except Exception:
-            pass
+            return {}
+
+    async def _keep_answer(self, prompt_key: str, resp: Any) -> None:
+        if self._answers is None or not self._answers_for:
+            return
+        self._answers[prompt_key] = [resp.content, resp.finish_reason]
+        await self._save_answers()
+
+    async def _forget_answer(self, raw: str) -> None:
+        """A bad answer must not come back on the next attempt."""
+        bad = [k for k, saved in (self._answers or {}).items() if saved[0] == raw]
+        for key in bad:
+            del self._answers[key]
+        if bad and self._answers_for:
+            await self._save_answers()
+
+    async def _save_answers(self) -> None:
+        try:
+            from app.services.storage import get_storage_backend
+            await get_storage_backend().put(answers_key(self._answers_for), json.dumps(self._answers).encode(), "application/json")
+        except Exception as exc:  # an optimisation, never a failure
+            logger.warning("ingest_answers_save_failed", error=str(exc)[:200])
+
+    # ── Progress shown to the user ───────────────────────────────────
+
+    def _plan(self, **totals: int) -> None:
+        if self.progress:
+            self.progress.plan(**totals)
+
+    def _enter(self, stage: str, total: int | None = None) -> None:
+        if self.progress:
+            self.progress.start(stage, total)
+
+    def _did(self, stage: str, n: int = 1) -> None:
+        if self.progress:
+            self.progress.step(stage, n)
+
+    def _small_limit(self) -> int | None:
+        """Tokens a minute the only AI account accepts, when that is little; None otherwise."""
+        ask = getattr(getattr(self, "llm", None), "tokens_per_request", None)
+        limit = ask() if callable(ask) else None
+        return limit if isinstance(limit, int) else None
+
+    def _batch_chars(self, pages: list[tuple[int, str]]) -> int:
+        """Page text per AI call. On a small account the text takes under half, the answer needs the rest."""
+        limit = self._small_limit()
+        if not limit:
+            return self.BATCH_CHARS
+        chars = sum(len(t) for _, t in pages) or 1
+        per_token = chars / max(1, sum(pace.tokens_of(t) for _, t in pages if t))
+        return max(1_500, min(self.BATCH_CHARS, int((limit * 0.5 - _INSTRUCTION_TOKENS) * per_token)))
 
     def _extract_pdf(self, content: bytes) -> list[PageIR]:
         try:
@@ -726,23 +819,15 @@ class IngestionEngine:
 
         doc = fitz.open(stream=content, filetype="pdf")
         total_pages = len(doc)
-        # Keep memory bounded on 512MB containers when parsing large tender packs
-        extract_tables_limit = 15 if total_pages > 25 else total_pages
         extract_bboxes_limit = 300
+        self._plan(pages=total_pages, tables=min(4, total_pages), scans=0, facts=max(2, total_pages // 6), index=max(1, total_pages // 6))
+        self._enter("pages", total_pages)
 
         pages: list[PageIR] = []
         for page in doc:
             text = clean_text(page.get_text("text"))
             w = page.rect.width or 595.0
             h = page.rect.height or 842.0
-            tables = []
-            if page.number < extract_tables_limit:
-                try:
-                    for tbl in page.find_tables():
-                        tables.append({"rows": [[clean_text(c) if c else None for c in row] for row in tbl.extract()]})
-                except Exception:
-                    pass
-
             # Extract normalized bounding boxes [x0, y0, x1, y1] (0.0 to 1.0)
             bboxes = []
             if page.number < extract_bboxes_limit:
@@ -765,14 +850,39 @@ class IngestionEngine:
                 page_number=page.number + 1,
                 text=text,
                 char_count=len(text),
-                tables=tables,
                 extraction_method="pymupdf",
                 bboxes=bboxes,
                 needs_ocr=page_needs_ocr(page, text),
             ))
+            self._did("pages")
+        wanted = sorted(pages_worth_tables([p.text for p in pages]) & set(range(self._table_pages(total_pages))))
+        self._plan(scans=sum(p.needs_ocr for p in pages))
+        self._enter("tables", len(wanted))
+        for i in wanted:
+            pages[i].tables = self._tables_of(doc[i])
+            self._did("tables")
         doc.close()
         gc.collect()
         return pages
+
+    @staticmethod
+    def _table_pages(total: int) -> int:
+        """Keeps time and memory bounded on a 512 MB server when the file is a large tender pack."""
+        return 15 if total > 25 else total
+
+    @staticmethod
+    def _tables_of(page) -> list[dict]:
+        try:
+            return [{"rows": [[clean_text(c) if c else None for c in row] for row in t.extract()]} for t in page.find_tables()]
+        except Exception:
+            return []
+
+    def _pdf_tables(self, content: bytes) -> list[list[dict]]:
+        """Every table of a bill of quantities sent as a PDF."""
+        import pymupdf
+        with pymupdf.open(stream=content, filetype="pdf") as doc:
+            limit = self._table_pages(len(doc))
+            return [self._tables_of(page) if page.number < limit else [] for page in doc]
 
 
     # ── DOCX extraction ───────────────────────────────────────────────
@@ -880,6 +990,7 @@ class IngestionEngine:
                         )
                 except Exception as e:
                     logger.warning("ocr_failed", page=pn, error=str(e))
+                self._did("scans")
 
         await asyncio.gather(*(read_page(i, pn) for i, pn in enumerate(scanned_page_numbers, start=1)))
         doc.close()
@@ -910,10 +1021,10 @@ class IngestionEngine:
     ) -> TenderFacts:
         """`pages`: every page, for the requirement list. `header_pages`: the ones that carry dates and amounts."""
         # Independent questions about the same pages: ask them together.
-        header, requirements = await asyncio.gather(
-            self._extract_header(self._cap_pages(header_pages or pages), tenant_id, tender_id),
-            self._extract_requirements(pages, tenant_id, tender_id),
-        )
+        head = self._cap_pages(header_pages or pages)
+        self._enter("facts", len(self._batches(pages)) + len(self._header_parts(head)))
+        header, requirements = await _all_or_none(
+            self._extract_header(head, tenant_id, tender_id), self._extract_requirements(pages, tenant_id, tender_id))
 
         data = header.model_dump()
         data["category"] = None  # not a TenderFacts field
@@ -925,13 +1036,18 @@ class IngestionEngine:
         return facts
 
     async def _extract_header(self, pages, tenant_id=None, tender_id=None):
-        answers = await self._call_split_on_length(build_header_prompt, pages, tenant_id, tender_id)
+        parts = await _all_or_none(*(self._call_split_on_length(build_header_prompt, p, tenant_id, tender_id) for p in self._header_parts(pages)))
+        answers = [a for part in parts for a in part]
         headers = [await self._parse_or_repair(a, parse_header, tenant_id, tender_id) for a in answers]
         merged: dict[str, Any] = {}
         for h in headers:  # first half wins; the second half only fills what the first did not state
             for k, v in h.model_dump().items():
                 if merged.get(k) is None and v is not None:
                     merged[k] = v
+                elif isinstance(v, list) and isinstance(merged.get(k), list):
+                    merged[k] = [*merged[k], *(x for x in v if x not in merged[k])]
+                elif isinstance(v, dict) and isinstance(merged.get(k), dict):
+                    merged[k] = {**{x: y for x, y in v.items() if y}, **{x: y for x, y in merged[k].items() if y}}
         return type(headers[0]).model_validate(merged)
 
     async def _extract_requirements(
@@ -953,24 +1069,20 @@ class IngestionEngine:
                         rows.append(row)
                 return rows
 
-        tasks = [asyncio.create_task(read_batch(b)) for b in self._batches(pages)]
-        try:
-            results = await asyncio.gather(*tasks)
-        except BaseException:
-            for t in tasks:  # one failed batch fails the read: do not pay for the others
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+        results = await _all_or_none(*(read_batch(b) for b in self._batches(pages)))
         return dedupe_requirements([r for rows in results for r in rows])
+
+    def _header_parts(self, pages: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
+        return self._batches(pages)[:self.HEADER_BATCHES] if self._small_limit() else [pages]
 
     def _batches(self, pages: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
         """Pages grouped to BATCH_CHARS. A page longer than that (a Word file) is cut at line ends, keeping its number."""
         batches: list[list[tuple[int, str]]] = []
         current: list[tuple[int, str]] = []
-        size = 0
+        size, most = 0, self._batch_chars(pages)
         for n, text in pages:
-            for part in split_text(text or "", self.BATCH_CHARS):
-                if current and size + len(part) > self.BATCH_CHARS:
+            for part in split_text(text or "", most):
+                if current and size + len(part) > most:
                     batches.append(current)
                     last_n, last_text = current[-1]
                     tail = last_text[-self.BATCH_OVERLAP_CHARS:]
@@ -983,7 +1095,8 @@ class IngestionEngine:
 
     def _fit_budget(self, pages: list[tuple[int, str]], scores: dict[int, float]) -> tuple[list[tuple[int, str]], list[int]]:
         """Every page, unless the file is beyond MAX_BATCHES: then the least relevant pages are left out and named."""
-        budget = self.MAX_BATCHES * (self.BATCH_CHARS - self.BATCH_OVERLAP_CHARS)
+        most = self.MAX_SMALL_BATCHES if self._small_limit() else self.MAX_BATCHES
+        budget = most * (self._batch_chars(pages) - self.BATCH_OVERLAP_CHARS)
         total = sum(len(t) for _, t in pages)
         left_out: list[int] = []
         for n, text in sorted(pages, key=lambda p: (scores.get(p[0], 0.0), -p[0])):
@@ -1148,7 +1261,14 @@ class IngestionEngine:
         return out
 
     async def _llm_json(self, prompt: str, tenant_id, tender_id):
-        return await self.llm.complete(
+        key = hashlib.sha256(prompt.encode()).hexdigest()
+        if self._answers and key in self._answers:
+            content, finish = self._answers[key]
+            return LLMResponse(content=content, model_id="saved", tier=LLMTier.FAST_TEXT, input_tokens=0, output_tokens=0,
+                               latency_ms=0, cost_inr=0.0, provider="saved", finish_reason=finish)
+        if self._small_limit():
+            prompt += _COMPACT
+        resp = await self.llm.complete(
             tier=LLMTier.FAST_TEXT,
             messages=[{"role": "user", "content": prompt}],
             tenant_id=tenant_id,
@@ -1157,11 +1277,17 @@ class IngestionEngine:
             max_tokens=8192,
             temperature=0.0,
         )
+        if resp.finish_reason != "length":
+            await self._keep_answer(key, resp)
+        return resp
 
-    async def _call_split_on_length(self, build_prompt, pages, tenant_id, tender_id) -> list[str]:
+    async def _call_split_on_length(self, build_prompt, pages, tenant_id, tender_id, depth: int = 0) -> list[str]:
         resp = await self._llm_json(build_prompt(pages), tenant_id, tender_id)
+        self._did("facts")
         if resp.finish_reason != "length":
             return [resp.content]
+        if depth >= (3 if self._small_limit() else 1):  # a small account leaves less room for each answer
+            raise LLMTruncatedError(f"extraction answer truncated {'twice' if depth == 1 else 'again'} (finish_reason=length)")
         if len(pages) < 2:  # one long page (a Word file): halve its text
             n, text = pages[0]
             halves = split_text(text, max(1, len(text) // 2 + 1))
@@ -1170,12 +1296,11 @@ class IngestionEngine:
             pages = [(n, half) for half in halves]
         mid = len(pages) // 2
         logger.warning("extraction_truncated_splitting", pages=len(pages))
+        if self.progress:
+            self.progress.add("facts", 2)
         answers: list[str] = []
         for half in (pages[:mid], pages[mid:]):
-            r = await self._llm_json(build_prompt(half), tenant_id, tender_id)
-            if r.finish_reason == "length":
-                raise LLMTruncatedError("extraction answer truncated twice (finish_reason=length)")
-            answers.append(r.content)
+            answers += await self._call_split_on_length(build_prompt, half, tenant_id, tender_id, depth + 1)
         return answers
 
     async def _parse_or_repair(self, raw: str, parse, tenant_id, tender_id):
@@ -1183,6 +1308,7 @@ class IngestionEngine:
             return parse(raw)
         except ExtractionSchemaError as first:
             logger.warning("extraction_schema_error_repairing", error=str(first)[:300])
+            await self._forget_answer(raw)
             repair = (
                 f"Your previous answer could not be parsed: {first}.\n"
                 "Return the same content as ONE valid JSON object only (no prose, no code fences).\n\n"
@@ -1191,7 +1317,11 @@ class IngestionEngine:
             resp = await self._llm_json(repair, tenant_id, tender_id)
             if resp.finish_reason == "length":
                 raise LLMTruncatedError("repair answer truncated (finish_reason=length)")
-            return parse(resp.content)  # a second failure raises ExtractionSchemaError
+            try:
+                return parse(resp.content)
+            except ExtractionSchemaError:  # a second failure fails this attempt
+                await self._forget_answer(resp.content)
+                raise
 
     # ── Chunking with cross-references ───────────────────────────────
 
@@ -1245,6 +1375,7 @@ class IngestionEngine:
 
         # Micro-batch embed to keep RAM well under 512MB container limits
         BATCH_SIZE = 16
+        self._enter("index", -(-len(to_embed) // BATCH_SIZE))
         try:
             for start_idx in range(0, len(to_embed), BATCH_SIZE):
                 batch_chunks = to_embed[start_idx : start_idx + BATCH_SIZE]
@@ -1253,6 +1384,7 @@ class IngestionEngine:
                 for chunk, emb in zip(batch_chunks, embeddings):
                     chunk.embedding = emb
                 gc.collect()
+                self._did("index")
         except Exception as e:
             logger.warning("embedding_failed_proceeding_without", error=str(e))
 
@@ -1507,6 +1639,20 @@ class IngestionEngine:
         }.get(ext, "application/octet-stream")
 
 
+async def _all_or_none(*jobs) -> list:
+    """Run these side by side. One failure fails the read, so the others are stopped: nobody pays for them."""
+    if len(jobs) == 1:
+        return [await jobs[0]]
+    tasks = [asyncio.ensure_future(j) for j in jobs]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 async def _primary_doc_id(db: AsyncSession, tender_id: uuid.UUID) -> uuid.UUID | None:
     """Primary = earliest NIT/tender-type document of the tender (else the earliest document)."""
     res = await db.execute(
@@ -1547,6 +1693,7 @@ async def fail_tender_and_refund(tenant_id: uuid.UUID, tender_id: uuid.UUID, mes
     from app.core.database import db_session
     from app.services import credits as credits_svc
 
+    progress.end("read", tender_id)
     async with db_session() as db:
         tender = await db.get(Tender, tender_id)
         if tender is None:
@@ -1737,8 +1884,13 @@ async def run_direct_ingestion(
         )
 
     # Mark as processing so the UI reflects active status (never downgrade a finished tender)
+    live = progress.begin("read", tender_id)
     try:
         async with db_session() as db:
+            statuses = (await db.execute(select(TenderDocument.processing_status).where(
+                TenderDocument.tender_id == t_uuid, TenderDocument.id != d_uuid))).scalars().all()
+            waiting = sum(s in ("queued", "processing") for s in statuses)
+            live = progress.begin("read", tender_id, files_done=len(statuses) - waiting, files_total=len(statuses) + 1)
             await db.execute(
                 update(TenderDocument)
                 .where(TenderDocument.id == d_uuid)
@@ -1759,6 +1911,7 @@ async def run_direct_ingestion(
 
         async with db_session() as db:
             engine = IngestionEngine(db)
+            engine.progress = live
             result = await engine.ingest_document(
                 tenant_id=tenant_uuid,
                 tender_id=t_uuid,
@@ -1804,6 +1957,9 @@ async def run_direct_ingestion(
         if is_corrigendum and not result.get("is_invalid_doc"):
             await _run_corrigendum_detection(tenant_uuid, t_uuid, d_uuid, engine.last_text)
 
+        if live.files_done + 1 >= live.files_total:
+            progress.end("read", tender_id)
+
         # Broadcast final completion if not invalid doc
         if not result.get("is_invalid_doc"):
             if primary:
@@ -1821,7 +1977,7 @@ async def run_direct_ingestion(
         if isinstance(exc, IngestionUserError):
             user_msg, reason = str(exc), "ingestion_no_text" if str(exc) == NO_READABLE_TEXT_MSG else "ingestion_unsupported"
         elif isinstance(exc, LLMUnavailableError):
-            user_msg, reason = AI_UNAVAILABLE_MSG, "ai_unavailable"
+            user_msg, reason = AI_BUSY_MSG if exc.retry_after else AI_UNAVAILABLE_MSG, "ai_unavailable"
         elif isinstance(exc, LLMTruncatedError):
             user_msg, reason = AI_INCOMPLETE_MSG, "ai_truncated"
         elif isinstance(exc, ExtractionSchemaError):
@@ -1837,7 +1993,9 @@ async def run_direct_ingestion(
                     update(TenderDocument).where(TenderDocument.id == d_uuid)
                     .values(processing_status="queued", processing_error=None)
                 )
+            live.start("retry", 0)
             raise
+        progress.end("read", tender_id)
         publish_tender_progress_sync(
             tender_id=tender_id,
             step="failed",

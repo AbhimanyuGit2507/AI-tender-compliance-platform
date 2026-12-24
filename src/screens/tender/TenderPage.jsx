@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, MoreHorizontal, Trash2, ExternalLink } from 'lucide-react';
-import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, useOpenTabInView, useToast } from '../../ui';
-import { useDeleteTender, useTender } from '../../data/hooks';
+import { ArrowLeft, MoreHorizontal, RotateCcw, Trash2, ExternalLink } from 'lucide-react';
+import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, Thinking, Working, useOpenTabInView, useToast } from '../../ui';
+import { useElapsed } from '../../ui/Working';
+import { useCredits, useDeleteTender, useReadAgain, useTender } from '../../data/hooks';
+import { costState } from '../../lib/costState';
+import { readLabel, readStep } from '../../lib/waiting';
 import { formatDateTime, formatINRShort } from '../../lib/format';
 import { useTitle } from '../../lib/useTitle';
 import { ACTION_LABELS } from '../../lib/resume';
@@ -77,6 +80,7 @@ export default function TenderPage() {
         )}
         {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : (
           <>
+            <ReadingMore t={t} />
             {['won', 'lost'].includes(t.stage) && t.unlocked.includes('eligibility') && <VerdictQuestion tenderId={t.id} />}
             <active.C t={t} />
             {tab !== 'ask' && <TeamStrip tenderId={t.id} />}
@@ -97,6 +101,9 @@ function Header({ t, tab, showTabs }) {
   const strip = useOpenTabInView(`${tab}${showTabs}`);
   const sub = [t.authority, t.refNo && `Ref. ${t.refNo}`, t.portal].filter(Boolean).join(' · ');
   const emdNote = s.emd_exemption_note || (t.emd && s.msme_emd_exempt ? 'MSE may be exempt' : null);
+  // Before the read is done nothing is "not found" yet.
+  const unread = t.processing || t.failed;
+  const missing = t.processing ? 'Reading…' : 'Not found';
 
   return (
     <header className="tp-head">
@@ -126,21 +133,21 @@ function Header({ t, tab, showTabs }) {
 
         <StageRail t={t} />
 
-        <dl className="facts">
+        {(!unread || t.closingAt || t.value || t.emd) && <dl className="facts">
           <div className="fact fact-closes">
             <dt>Closes</dt>
-            <dd><Countdown at={t.closingAt} /> {t.closingAt && <span className="faint small">{formatDateTime(t.closingAt)}</span>}</dd>
+            <dd>{t.closingAt || !unread ? <Countdown at={t.closingAt} /> : <span className="faint">{missing}</span>} {t.closingAt && <span className="faint small">{formatDateTime(t.closingAt)}</span>}</dd>
           </div>
-          <div className="fact"><dt>Value</dt><dd><Money value={t.value} fallback="Not found" /></dd></div>
+          <div className="fact"><dt>Value</dt><dd><Money value={t.value} fallback={missing} /></dd></div>
           <div className="fact">
             <dt>EMD</dt>
-            <dd>{t.emd ? formatINRShort(t.emd) : <span className="faint">Not found</span>}{emdNote && <span className="faint small"> · {emdNote}</span>}</dd>
+            <dd>{t.emd ? formatINRShort(t.emd) : <span className="faint">{missing}</span>}{emdNote && <span className="faint small"> · {emdNote}</span>}</dd>
           </div>
           <div className="fact">
             <dt>Tender fee</dt>
-            <dd>{s.tender_fee_display || (s.tender_fee_inr ? formatINRShort(s.tender_fee_inr) : <span className="faint">Not found</span>)}</dd>
+            <dd>{s.tender_fee_display || (s.tender_fee_inr ? formatINRShort(s.tender_fee_inr) : <span className="faint">{missing}</span>)}</dd>
           </div>
-        </dl>
+        </dl>}
 
         {showTabs && <nav ref={strip} className="tabs" aria-label="Tender sections">
           {TABS.map((x) => (
@@ -181,35 +188,49 @@ const PROC_STEPS = ['Uploaded', 'Reading pages', 'Finding requirements', 'Ready'
 
 // What the user is told as a read takes longer: slow reads are usually a restart on our side, which self-heals.
 export function waitNote(seconds) {
-  if (seconds < 180) return 'Most tenders take 1–3 minutes. You can leave this page. We keep working.';
+  if (seconds < 180) return 'Most tenders take 1–3 minutes, long ones more. You can leave this page. We keep working.';
   if (seconds < 480) return 'Taking longer than usual. If our server restarted, the read is picked up again within a couple of minutes.';
   return 'Still working. If it cannot finish, the read stops by itself and your credits or free read come back.';
 }
 
 function Processing({ t }) {
-  const s = t.summary;
-  const p = (s.progress_stage || s.stage || '').toLowerCase();
-  const idx = /require|extract|llm|analy/.test(p) ? 2 : 1;
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const started = Date.now();
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 10000);
-    return () => clearInterval(timer);
-  }, []);
+  const p = t.progress;
+  const idx = readStep(p?.stage);
+  const spent = useElapsed(true, p?.elapsed_seconds || 0);
+  const label = readLabel(p, t.readsAhead);
   return (
-    <div className="panel panel-pad processing" aria-live="polite">
+    <div className="panel panel-pad processing">
       <h2>Reading this tender</h2>
-      <p className="muted">{waitNote(seconds)}</p>
+      <p className="muted">{waitNote(spent)}</p>
+      <div className="mt-5">{p ? <Working label={label} kind="read" progress={p} /> : <p className="working-label"><Thinking label={label} /></p>}</div>
       <div className="mt-5">
-        <Steps steps={PROC_STEPS.map((label, i) => ({ label, state: i < idx ? 'done' : i === idx ? 'active' : undefined }))} />
+        <Steps steps={PROC_STEPS.map((step, i) => ({ label: step, state: i < idx ? 'done' : i === idx ? 'active' : undefined }))} />
       </div>
+    </div>
+  );
+}
+
+/** A file added later is read while the rest of the tender stays usable. */
+function ReadingMore({ t }) {
+  const waiting = t.documents.filter((d) => ['queued', 'processing'].includes(d.status));
+  if (!waiting.length) return null;
+  const now = waiting.find((d) => d.status === 'processing') || waiting[0];
+  return (
+    <div className="panel panel-pad mb-4">
+      <Working label={`${now.filename}: ${readLabel(t.progress && { ...t.progress, files: 1 })}`} kind="read_more" progress={t.progress} />
     </div>
   );
 }
 
 function Failed({ t }) {
   const { openAddTender } = useShell();
+  const { toast } = useToast();
+  const again = useReadAgain(t.id);
+  const credits = useCredits();
   const refunded = t.summary.credits_refunded;
+  // The files are still here after a failure on our side, so the user need not find and upload them again.
+  const canReadAgain = t.status === 'error' && t.documents.length > 0;
+  const cost = costState('read', { costs: credits.data?.costs, unlocked: t.unlocked, dailyFree: credits.data?.dailyFreeAvailable });
   return (
     <div className="panel panel-pad processing">
       <Notice tone="fail">
@@ -223,7 +244,12 @@ function Failed({ t }) {
       ) : null}
       {!t.failureReason && <p className="muted mt-3">Upload the PDF or Word file downloaded from the tender portal, not a scan or photo.</p>}
       <div className="row mt-4">
-        <Button variant="primary" onClick={openAddTender}>Upload again</Button>
+        {canReadAgain && (
+          <Button variant="primary" icon={RotateCcw} cost={cost} loading={again.isPending} busyLabel="Starting…" onClick={() => again.mutate(undefined, { onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
+            Read again
+          </Button>
+        )}
+        <Button variant={canReadAgain ? 'secondary' : 'primary'} onClick={openAddTender}>{canReadAgain ? 'Upload another file' : 'Upload again'}</Button>
       </div>
     </div>
   );

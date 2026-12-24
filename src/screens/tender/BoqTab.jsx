@@ -239,7 +239,7 @@ function Items({ t, data }) {
         <h2>{pluralize(rows.length, 'item')}</h2>
         <div className="row">
           <AddFilesButton tenderId={t.id} unlocked={t.unlocked} category="boq" accept=".xls,.xlsx,.pdf" label="Replace BOQ" variant="ghost" />
-          <Button icon={Download} loading={busy} disabled={save.isPending || Object.keys(draft).length > 0} onClick={download}>Excel</Button>
+          <Button icon={Download} loading={busy} busyLabel="Making the sheet…" disabled={save.isPending || Object.keys(draft).length > 0} onClick={download}>Excel</Button>
         </div>
       </div>
       {byItem && (

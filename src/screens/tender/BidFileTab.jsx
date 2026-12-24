@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Download, FileStack, RefreshCw } from 'lucide-react';
-import { Button, ErrorState, Meter, Notice, SkeletonList, useToast } from '../../ui';
-import { useCompileBid, useGeneratedDocs } from '../../data/hooks';
+import { Button, ErrorState, Meter, Notice, SkeletonList, Working, useToast } from '../../ui';
+import { useCompileBid, useGeneratedDocs, useWork } from '../../data/hooks';
 import { useBidPack, useUpdatePack } from '../../data/bidpack';
 import { formatStamp, pluralize } from '../../lib/format';
 import { NOT_IN_FILE } from '../../lib/bidpack';
 import { costState } from '../../lib/costState';
+import { bidFileLabel } from '../../lib/waiting';
 import api from '../../services/api';
 import { Paywall } from './Paywall';
 import { PackItem, PreviewSheet, UploadButton } from './bidfile/PackItem';
@@ -20,6 +21,8 @@ export function BidFileTab({ t }) {
   const unlocked = t.unlocked.includes('bid_file');
   const compile = useCompileBid(t.id);
   const pack = useBidPack(t.id, unlocked);
+  const live = useWork(t.id, compile.isPending).data?.bid_file;
+  const working = { kind: 'bid_file', label: bidFileLabel(live), progress: live };
   const { toast } = useToast();
   const make = () => compile.mutateAsync().then((r) => toast(
     r?.drafts_failed ? 'Bid file made. One written section could not be drafted. Update it again in a few minutes, free.' : 'Bid file made', r?.drafts_failed ? 'info' : 'success',
@@ -42,6 +45,7 @@ export function BidFileTab({ t }) {
           costKey="bid_file"
           label="Make bid file"
           pending={compile.isPending}
+          working={working}
           action={make}
         />
       </div>
@@ -58,16 +62,17 @@ export function BidFileTab({ t }) {
         <section className="panel panel-pad paywall">
           <h2>Make your bid file</h2>
           <p className="muted">You have already paid for this tender’s bid file. Make it in the new layout: one checklist per cover, with every blank marked.</p>
-          <p className="mt-4"><Button variant="primary" icon={FileStack} cost={costState('bid_file', { unlocked: t.unlocked })} loading={compile.isPending} onClick={onMake}>Make bid file</Button></p>
+          <p className="mt-4"><Button variant="primary" icon={FileStack} cost={costState('bid_file', { unlocked: t.unlocked })} loading={compile.isPending} busyLabel="Making bid file…" onClick={onMake}>Make bid file</Button></p>
+          {compile.isPending && <div className="mt-4"><Working {...working} /></div>}
         </section>
         <EarlierVersions t={t} />
       </div>
     );
   }
-  return <Pack t={t} pack={pack.data} onMake={onMake} making={compile.isPending} />;
+  return <Pack t={t} pack={pack.data} onMake={onMake} making={compile.isPending} working={working} />;
 }
 
-function Pack({ t, pack, onMake, making }) {
+function Pack({ t, pack, onMake, making, working }) {
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(null);
   const { toast } = useToast();
@@ -87,7 +92,8 @@ function Pack({ t, pack, onMake, making }) {
 
   return (
     <div className="stack">
-      {pack.stale.length > 0 && (
+      {making && <section className="panel panel-pad"><Working {...working} note="Your answers and uploads stay." /></section>}
+      {pack.stale.length > 0 && !making && (
         <Notice tone="warn" action={<Button size="sm" loading={making} onClick={onMake}>Update free</Button>}>
           {pack.stale.join('. ')}. Update the bid file so it matches. Your answers and uploads stay.
         </Notice>
@@ -100,8 +106,8 @@ function Pack({ t, pack, onMake, making }) {
           <p className="xsmall faint">Made {formatStamp(pack.compiled_at)}. Read, sign and stamp every paper before you upload it to the portal.</p>
         </div>
         <div className="pack-buttons">
-          <Button variant="primary" icon={Download} loading={busy === 'zip'} onClick={() => download('zip', { format: 'zip' }, `${fileName(t)}.zip`)}>Download bid file</Button>
-          <Button icon={RefreshCw} loading={making} onClick={onMake}>Update free</Button>
+          <Button variant="primary" icon={Download} loading={busy === 'zip'} busyLabel="Packing the files…" onClick={() => download('zip', { format: 'zip' }, `${fileName(t)}.zip`)}>Download bid file</Button>
+          <Button icon={RefreshCw} loading={making} busyLabel="Updating…" onClick={onMake}>Update free</Button>
         </div>
         <div className="pack-options">
           <label className="check"><input type="checkbox" checked={pack.options.jv} disabled={update.isPending} onChange={(e) => setOption('jv', e.target.checked)} />We bid as a joint venture</label>
@@ -126,7 +132,7 @@ function Pack({ t, pack, onMake, making }) {
                 <h2>Cover {c.no}: {c.name}</h2>
                 <p className="xsmall muted row">{live.filter((x) => x.state === 'ready').length} of {live.length} ready{n === 0 && pack.covers_source && <Source cite={pack.covers_source} />}</p>
               </div>
-              <Button size="sm" icon={Download} loading={busy === c.no} disabled={!filled} onClick={() => download(c.no, { format: 'pdf', cover: c.no }, `${fileName(t)}_${c.folder}${done ? '' : '_NOT_COMPLETE'}.pdf`)}>One PDF</Button>
+              <Button size="sm" icon={Download} loading={busy === c.no} busyLabel="Making PDF…" disabled={!filled} onClick={() => download(c.no, { format: 'pdf', cover: c.no }, `${fileName(t)}_${c.folder}${done ? '' : '_NOT_COMPLETE'}.pdf`)}>One PDF</Button>
             </div>
             {items.length === 0 ? <p className="panel-body small muted">Nothing found for this cover. Add what the portal asks for.</p>
               : <ul className="pack-list">{items.map((x) => <PackItem key={x.id} tenderId={t.id} item={x} onPreview={setPreview} />)}</ul>}

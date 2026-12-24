@@ -14,7 +14,7 @@ export function AddFilesButton({ tenderId, unlocked = [], category, accept, labe
   const cost = costState('read', { costs: credits.data?.costs, unlocked, dailyFree: credits.data?.dailyFreeAvailable });
   return (
     <>
-      <Button variant={variant} icon={Upload} loading={add.isPending} cost={cost} costNote={false} title={costText(cost)} onClick={() => ref.current?.click()}>{label}</Button>
+      <Button variant={variant} icon={Upload} loading={add.isPending} busyLabel="Uploading…" cost={cost} costNote={false} title={costText(cost)} onClick={() => ref.current?.click()}>{label}</Button>
       <input
         ref={ref}
         type="file"

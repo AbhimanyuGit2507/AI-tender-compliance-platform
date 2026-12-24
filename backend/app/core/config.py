@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     # Groq model tried when the primary Groq model is rejected (HTTP 400/404).
     model_fallback_groq: str = "qwen/qwen3.8-27b"
 
+    # Groq model used when the two above have no room left this minute or today (each model has its own limit).
+    model_overflow_groq: str = "openai/gpt-oss-20b"
+
     model_multimodal_ocr: str = "gemini-3.5-flash-lite"
     model_ocr_groq: str = "qwen/qwen3.8-27b"  # Groq vision: reads scanned (incl. Hindi) pages with the key prod already has
     ocr_max_pages: int = 80                    # per document; pages beyond it are listed as unread (cost cap, about Rs 0.30 a page)

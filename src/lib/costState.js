@@ -25,6 +25,8 @@ export const costText = (c) => {
 /** Paid/free state of one stage. Paid comes from the server's unlocked_stages, so it matches the paywall. */
 export function stageState(key, t, { costs = {}, dailyFree = false } = {}) {
   if (key === 'estimate') return { done: true, text: 'Free' };
+  if (key === 'read' && t.processing) return { done: false, text: 'Reading now' };
+  if (key === 'read' && t.failed) return { done: false, text: 'Not read' };
   if (t.unlocked.includes(key)) {
     const b = t.stageBilling?.[key];
     if (b?.daily_free) return { done: true, text: 'Free daily read, re-run free' };

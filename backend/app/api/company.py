@@ -37,7 +37,7 @@ from app.services import credits as credits_svc
 from app.services.clause_text import fmt_inr
 from app.services.company_profile import PENDING, is_unconfirmed
 from app.services.compliance_rules import company_msme_activity, company_msme_category
-from app.services.llm_router import LLMTier, get_llm_router
+from app.services.llm_router import LLMTier, get_llm_router, with_less_text
 from app.services.storage import get_storage_backend, make_storage_key
 
 logger = structlog.get_logger(__name__)
@@ -927,10 +927,10 @@ def _extract_company_text_from_bytes(content: bytes, filename: str) -> str:
 
 async def _read_company_text(text: str, doc_type: str, tenant_id: uuid.UUID) -> dict[str, Any]:
     """The model's reading of a company document. Its values are checked against the text before they are proposed."""
-    resp = await get_llm_router().complete(
+    resp = await with_less_text(lambda share: get_llm_router().complete(
         tier=LLMTier.FAST_TEXT,
-        messages=[{"role": "user", "content": company_facts.DOC_PROMPT.format(doc_type=doc_type.replace("_", " "), text=text)}],
-        tenant_id=tenant_id, operation_type="company_doc_extraction", max_tokens=1500, temperature=0.0)
+        messages=[{"role": "user", "content": company_facts.DOC_PROMPT.format(doc_type=doc_type.replace("_", " "), text=text[:int(len(text) * share)])}],
+        tenant_id=tenant_id, operation_type="company_doc_extraction", max_tokens=1500, temperature=0.0))
     raw = (resp.content or "").strip()
     parsed = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
     return parsed if isinstance(parsed, dict) else {}

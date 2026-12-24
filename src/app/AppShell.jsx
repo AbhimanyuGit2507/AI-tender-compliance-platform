@@ -20,7 +20,7 @@ import {
   Landmark,
   Award,
 } from 'lucide-react';
-import { Button, CostNote, Dialog, Field, Menu, MenuItem, Notice, cx, useToast } from '../ui';
+import { Button, CostNote, Dialog, Field, Menu, MenuItem, Notice, Working, cx, useToast } from '../ui';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useCredits, useTenders, useUploadTender } from '../data/hooks';
@@ -284,7 +284,7 @@ export function AddTenderDialog({ open, onClose }) {
         <>
           <CostNote cost={cost} className="dialog-foot-note" />
           <Button variant="ghost" onClick={close}>Cancel</Button>
-          <Button variant="primary" onClick={submit} loading={upload.isPending} cost={cost} costNote={false} disabled={!files.length}>
+          <Button variant="primary" onClick={submit} loading={upload.isPending} busyLabel="Uploading…" cost={cost} costNote={false} disabled={!files.length}>
             Read tender
           </Button>
         </>
@@ -326,6 +326,7 @@ export function AddTenderDialog({ open, onClose }) {
           </Field>
         )}
 
+        {upload.isPending && <Working kind="upload" label={files.length > 1 ? `Uploading ${files.length} files` : `Uploading ${files[0]?.name || 'the file'}`} />}
         {error && <Notice tone="fail">{error}</Notice>}
 
         <p className="small muted">

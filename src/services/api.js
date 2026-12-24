@@ -547,6 +547,14 @@ class ApiService {
     return await this.request(`/api/tenders/${tenderId}`);
   }
 
+  async getTenderWork(tenderId) {
+    return await this.request(`/api/tenders/${tenderId}/work`);
+  }
+
+  async readTenderAgain(tenderId) {
+    return await this.request(`/api/tenders/${tenderId}/process`, { method: 'POST' });
+  }
+
   async getTenderDetail(tenderId) {
     return await this.getTender(tenderId);
   }

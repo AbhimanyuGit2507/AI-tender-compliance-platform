@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Upload, FileText, X, Circle } from 'lucide-react';
-import { Button, Countdown, IconButton, Money, Notice, Steps } from '../../ui';
+import { Button, Countdown, IconButton, Money, Notice, Steps, Working } from '../../ui';
 import api from '../../services/api';
 import { useTitle } from '../../lib/useTitle';
 import { WELCOME_COPY } from '../../lib/site';
@@ -282,7 +282,7 @@ export default function Try() {
                   </ul>
                   {phase !== 'pick' && <Steps steps={steps} />}
                   {phase === 'reading' && (
-                    <p className="small muted">Long tenders can take a minute. Keep this tab open.</p>
+                    <Working kind="trial" label="Reading the tender and listing its requirements" note="Long tenders can take a minute or two. Keep this tab open." />
                   )}
                   {phase === 'pick' && (
                     <div className="row">

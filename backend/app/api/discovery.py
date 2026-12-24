@@ -41,6 +41,7 @@ from app.services.procurement_math import Project, check_msme_exemption, check_s
 from app.services.storage import get_storage_backend, make_storage_key
 from app.services.compliance_rules import UNCONFIRMED
 from app.services import credits as credits_svc
+from app.services import progress
 from app.services import jobs as jobs_svc
 from app.services import tender_library
 from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
@@ -796,7 +797,11 @@ async def import_documents_job(payload: dict[str, Any]) -> None:
     storage = get_storage_backend()
     session_factory = get_session_factory()
     queued = 0
-    for d in docs:
+    live = progress.begin("read", tender_id)
+    live.plan(download=len(docs), pages=12, tables=3, facts=4, index=2)
+    live.start("download", len(docs))
+    for i, d in enumerate(docs):
+        live.step("download", int(i > 0))
         name = d.get("name") or f"document_{d.get('id')}"
         doc_id = uuid.uuid5(tender_id, f"itr-doc:{d.get('id')}")
         async with session_factory() as db:

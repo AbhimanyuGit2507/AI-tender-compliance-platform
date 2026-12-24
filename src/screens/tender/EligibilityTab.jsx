@@ -82,6 +82,7 @@ export function EligibilityTab({ t }) {
         costKey="eligibility"
         label="Check eligibility"
         pending={run.isPending}
+        working={{ kind: 'eligibility', label: 'Checking every clause against your company papers' }}
         action={() => run.mutateAsync()}
       />
     );
@@ -93,14 +94,14 @@ export function EligibilityTab({ t }) {
   const total = (m.items || []).length;
   if (!total) {
     return (
-      <EmptyState title="No eligibility clauses found" actions={<Button loading={run.isPending} cost={rerun} onClick={recheck}>Check again</Button>}>
+      <EmptyState title="No eligibility clauses found" actions={<Button loading={run.isPending} busyLabel="Checking again…" cost={rerun} onClick={recheck}>Check again</Button>}>
         We didn’t find eligibility conditions in this tender. Read the NIT’s eligibility section yourself before you bid.
       </EmptyState>
     );
   }
 
   const recheckBtn = (size) => (
-    <Button size={size} icon={RefreshCw} loading={run.isPending} cost={rerun} onClick={recheck}>Re-check</Button>
+    <Button size={size} icon={RefreshCw} loading={run.isPending} busyLabel="Checking again…" cost={rerun} onClick={recheck}>Re-check</Button>
   );
 
   return (
@@ -155,7 +156,7 @@ export function EligibilityTab({ t }) {
               </div>
               {b.id === 'missing' && (
                 <span className="cta-stack">
-                  <Button size="sm" variant="primary" icon={RefreshCw} loading={run.isPending} cost={rerun} costNote={false} onClick={recheck}>Re-check</Button>
+                  <Button size="sm" variant="primary" icon={RefreshCw} loading={run.isPending} busyLabel="Checking again…" cost={rerun} costNote={false} onClick={recheck}>Re-check</Button>
                   <CostNote cost={rerun} />
                 </span>
               )}

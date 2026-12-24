@@ -798,3 +798,11 @@ svg {
 /* Shared by list screens and the lazy TenderPage chunk, so they live in the entry CSS. */
 .stage-select { width: auto; min-height: 32px; padding: 4px 28px 4px 10px; font-size: var(--t-sm); background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s-4); }
+
+/* ── Waiting: words, bar, time ────────────────────────── */
+.working { display: flex; flex-direction: column; gap: var(--s-2); }
+.working-label { font-weight: 600; font-size: var(--t-sm); }
+.working-time { display: flex; justify-content: space-between; gap: var(--s-3); }
+.working .meter > span { transition: width 1s linear; }
+.thinking { display: inline-flex; align-items: baseline; gap: var(--s-2); }
+.thinking-time { opacity: 0.75; white-space: nowrap; }

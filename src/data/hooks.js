@@ -37,12 +37,32 @@ export function useTenders() {
   });
 }
 
+const isBeingRead = (d) => ['queued', 'processing'].includes(d.status);
+
+/** Live progress of long work the page waits for: { read, bid_file }, each null when it is not running. */
+export function useWork(id, enabled) {
+  return useQuery({ queryKey: ['work', id], queryFn: () => api.getTenderWork(id), enabled: Boolean(id) && enabled, refetchInterval: 2000, gcTime: 0, retry: false });
+}
+
+/** Read the stored files again after a read that failed. */
+export function useReadAgain(id) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.readTenderAgain(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.tender(id) });
+      qc.invalidateQueries({ queryKey: qk.tenders });
+    },
+    onSettled: () => invalidateBilling(qc),
+  });
+}
+
 export function useTender(id) {
   return useQuery({
     queryKey: qk.tender(id),
     queryFn: async () => toTender(await api.getTender(id)),
     enabled: Boolean(id),
-    refetchInterval: (q) => (q.state.data?.processing ? 4000 : false),
+    refetchInterval: (q) => (q.state.data?.processing || q.state.data?.progress || q.state.data?.documents.some(isBeingRead) ? 3000 : false),
   });
 }
 

@@ -9,7 +9,7 @@ import { useShell } from '../../app/shellContext';
 
 /** Verdict or processing state for a tender. */
 export function TenderStatus({ tender, size = 'sm' }) {
-  if (tender.processing) return <Badge icon={Loader2} tone="navy"><span>Reading…</span></Badge>;
+  if (tender.processing) return <Badge icon={Loader2} tone="navy"><span className="num">Reading…{tender.progress ? ` ${tender.progress.percent}%` : ''}</span></Badge>;
   if (tender.failed) return <Badge icon={AlertCircle} tone="fail">Couldn’t read</Badge>;
   if (!tender.unlocked.includes('eligibility')) return <span title="Eligibility not verified yet. Check eligibility to read every clause against your papers."><Badge>Not checked</Badge></span>;
   return <span title="Verified · full NIT + your papers"><VerdictStamp verdict={tender.verdict || 'NOT_CHECKED'} size={size} /></span>;
@@ -147,6 +147,7 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
         icon={ShieldCheck}
         {...costFor('eligibility')}
         loading={eligibility.isPending}
+        busyLabel="Checking eligibility…"
         onClick={(e) => {
           e.stopPropagation();
           eligibility.mutate(undefined, {
@@ -170,6 +171,7 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
         icon={FileStack}
         {...costFor('bid_file')}
         loading={compile.isPending}
+        busyLabel="Making bid file…"
         onClick={(e) => {
           e.stopPropagation();
           compile.mutate(undefined, {

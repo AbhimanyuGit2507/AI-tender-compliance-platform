@@ -731,6 +731,24 @@ def damaged_hindi(page: str) -> bool:
     return len(words) >= 40 and len(re.findall(r"[\u0900-\u097f]", page)) > len(re.findall(r"[A-Za-z]", page)) and sum(bool(_DAMAGED.search(w)) for w in words) >= 0.1 * len(words)
 
 
+def pages_worth_tables(pages: list[str]) -> set[int]:
+    """
+    Indexes of pages where a table could still settle a fact the plain text leaves open. Finding tables is by far the
+    slowest part of reading a page, and most pages of a tender have nothing left to settle.
+    """
+    found = find_facts(pages)
+    missing = {key for key, fact in (("estimated", found.estimated_value_inr), ("emd", found.emd_inr), ("fee", found.tender_fee_inr)) if fact is None}
+    missing |= {key for key, fact in (("closing", found.closing_at), ("opening", found.opening_at), ("pre_bid", found.pre_bid_at))
+                if fact is None or not (fact.value.hour or fact.value.minute)}
+    turnover = found.turnover_inr is None and found.turnover_percent is None
+    out = set()
+    for i, page in enumerate(pages):
+        text = fold_digits(page or "")
+        if {k for _, _, k in _labels(text, (*_MONEY_KEYS, *_DATE_KEYS))} & missing or (turnover and _TURNOVER.search(text)):
+            out.add(i)
+    return out
+
+
 def find_facts(pages: list[str], tables: list[list[Rows]] | None = None) -> NitFacts:
     """Facts of a document given its page texts (index 0 = page 1) and, when the reader found them, the tables of each page."""
     pages = [fold_digits(p or "") for p in pages]

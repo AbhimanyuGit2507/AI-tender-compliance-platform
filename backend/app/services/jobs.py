@@ -43,6 +43,7 @@ STALE_RUNNING_SECONDS = 90  # a live job refreshes its lock every HEARTBEAT_SECO
 HEARTBEAT_SECONDS = 20
 MAINTENANCE_SECONDS = 30
 DEFAULT_MAX_ATTEMPTS = 3
+MAX_RETRY_WAIT_SECONDS = 900
 
 
 class JobHandledFailure(Exception):
@@ -124,6 +125,15 @@ async def has_pending_jobs(db: AsyncSession, tender_ids: list[uuid.UUID]) -> set
         )
     )
     return {uuid.UUID(v) for v in res.scalars().all() if v}
+
+
+async def reads_ahead(db: AsyncSession, tender_id: uuid.UUID) -> int:
+    """Files of other tenders that will be read before this one's first file (one is read at a time)."""
+    mine = select(func.min(Job.created_at)).where(
+        Job.kind == KIND_INGEST_DOCUMENT, Job.status == "queued", Job.payload["tender_id"].astext == str(tender_id)).scalar_subquery()
+    return (await db.execute(select(func.count(Job.id)).where(
+        Job.kind == KIND_INGEST_DOCUMENT, Job.payload["tender_id"].astext != str(tender_id),
+        (Job.status == "running") | ((Job.status == "queued") & (Job.run_after <= func.now()) & (Job.created_at < mine))))).scalar() or 0
 
 
 # ── Claim / run ─────────────────────────────────────────────────────
@@ -240,6 +250,8 @@ async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
         error = f"{type(exc).__name__}: {exc}"[:2000]
         if attempt < max_attempts:
             delay = retry_delay(attempt, get_settings().job_backoff_base_seconds)
+            if wait := getattr(exc, "retry_after", None):  # the AI provider said when it will answer again
+                delay = max(delay, min(float(wait), MAX_RETRY_WAIT_SECONDS) + 5)
             await _finish(
                 job_id, worker_id,
                 "UPDATE jobs SET status='queued', run_after=now() + make_interval(secs => :delay), "

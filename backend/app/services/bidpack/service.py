@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.office_files import open_xlsx
 from app.models import (BidPack, BidPackFile, BOQItem, CompanyDocument, CompanyFact, CorrigendumChange, Instrument, ParsedArtifact, Tenant, Tender, TenderDocument,
                         TenderRequirement)
-from app.services import credits
+from app.services import credits, progress
 from app.services.bidpack import boq_export, files, narratives, pack, render_docx, render_pdf, rules, shield
 from app.services.bidpack.annexures import DocPages, read_docx_lines
 from app.services.bidpack.blocks import blocks_text
@@ -94,6 +94,8 @@ async def make(db: AsyncSession, i: pack.Inputs, row: BidPack, router: Any, fiel
     Returns the errors of written sections that could not be drafted; the rest of the pack is still good.
     `only`: a written section to draft even when the tender does not ask for it.
     """
+    live = progress.current("bid_file", i.tender.id) or progress.Progress()  # shown to the user while they wait
+    live.start("forms", 1)
     docs = await load_pages(db, i.documents)
     old = row.sources_jsonb or {}
     sources = await asyncio.to_thread(pack.build_sources, i, docs)
@@ -103,10 +105,12 @@ async def make(db: AsyncSession, i: pack.Inputs, row: BidPack, router: Any, fiel
     unchanged = bool(old) and all(old["basis"].get(k) == sources["basis"][k] for k in ("documents", "corrigenda"))
     changes = [f"{c.field_name}: {c.updated_text}" for c in i.changes if c.updated_text]
     errors: list[Exception] = []
-    for kind in ("methodology", "quality_safety"):
-        if kind not in sources["asked"]:
-            continue
-        kept = (old.get("narratives") or {}).get(kind)
+    earlier = old.get("narratives") or {}
+    kinds = [k for k in ("methodology", "quality_safety") if k in sources["asked"]]
+    live.step("forms")
+    live.start("sections", sum(not (earlier.get(k) and unchanged and only != k) for k in kinds))
+    for kind in kinds:
+        kept = earlier.get(kind)
         if kept and unchanged and only != kind:
             sources["narratives"][kind] = kept
             continue
@@ -117,6 +121,8 @@ async def make(db: AsyncSession, i: pack.Inputs, row: BidPack, router: Any, fiel
             errors.append(exc)
             if kept:
                 sources["narratives"][kind] = kept
+        live.step("sections")
+    live.start("papers", 1)
     answers = {**{k: v for k, v in pack.saved_company_answers(i.facts).items() if k not in sources["profile"]["values"]}, **(row.answers_jsonb or {})}
     for k, v in (fields or {}).items():
         k = _OLD_FIELDS.get(k, k)

@@ -123,7 +123,7 @@ function Analyse({ irn, t }) {
         {t.tender_id ? (
           <Button as={Link} to={`/tenders/${t.tender_id}/overview`} variant="primary" icon={FileSearch}>Open in My tenders</Button>
         ) : (
-          <Button variant="primary" icon={FileSearch} loading={imp.isPending} onClick={analyse}>Analyse with AI · {cost}</Button>
+          <Button variant="primary" icon={FileSearch} loading={imp.isPending} busyLabel="Adding it to your tenders…" onClick={analyse}>Analyse with AI · {cost}</Button>
         )}
         {!t.tender_id && t.documents_unlocked && t.read_cost > 0 && <span className="small muted">What you paid for the documents is taken off.</span>}
         {!t.tender_id && !t.documents_unlocked && <span className="small muted">Includes the document download.</span>}
@@ -160,7 +160,7 @@ function Documents({ irn, t }) {
           <p className="muted">We are reading this tender now. Downloads open when that finishes, at no extra cost.</p>
         ) : (
           <div className="row">
-            <Button icon={Download} loading={busy(null)} disabled={get.isPending} onClick={() => download(null, zipName)}>
+            <Button icon={Download} loading={busy(null)} busyLabel="Getting the files…" disabled={get.isPending} onClick={() => download(null, zipName)}>
               {t.documents_unlocked ? 'Download all' : `Download all · ${formatCredits(t.documents_cost)}`}
             </Button>
             <span className="small muted">

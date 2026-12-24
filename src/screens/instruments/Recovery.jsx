@@ -30,7 +30,7 @@ export function Recovery({ stuck, onOpen, canEdit = true }) {
             </span>
             <Button size="sm" icon={History} onClick={() => onOpen(i.id)}>History</Button>
             {canEdit && i.next_letter && i.tender_id && (
-              <Button size="sm" variant="primary" icon={FileDown} loading={make.isPending && make.variables?.id === i.id}
+              <Button size="sm" variant="primary" icon={FileDown} loading={make.isPending && make.variables?.id === i.id} busyLabel="Writing the letter…"
                 onClick={() => make.mutate({ id: i.id, letter: i.next_letter }, {
                   onSuccess: () => toast('Letter downloaded. Fill the marked places, sign and send it.'),
                   onError: (e) => toast(e.message, 'error'),
@@ -75,7 +75,7 @@ export function HistorySheet({ record, onClose, canEdit = true }) {
               {letters.map((l, n) => (
                 <Button key={l} size="sm" icon={FileDown} variant={t.data?.next_letter === l ? 'primary' : 'secondary'}
                   disabled={t.isLoading || (n > 0 && !sent.includes(letters[n - 1]))}
-                  loading={make.isPending && make.variables?.letter === l}
+                  loading={make.isPending && make.variables?.letter === l} busyLabel="Writing the letter…"
                   onClick={() => { setError(''); make.mutate({ id: record.id, letter: l }, { onError: (e) => setError(e.message) }); }}>
                   {LETTER[l]}
                 </Button>

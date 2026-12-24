@@ -42,6 +42,12 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | Buy ITR key (₹500 top-up), set `ITR_API_KEY`; email ITR for a written licence | Open |
 | Expect one forced re-login: the `APP_SECRET_KEY` rename rotates the JWT key | Note |
 
+## AI limits and waiting (24 December 2026)
+- The free Groq plan allows about 8,000 tokens a minute and 200,000 a day **per model**, and counts the space reserved for the answer. `services/pace.py` learns the limit from the provider's answers; on a small account a tender is read in parts, spread over three models, and a retry continues from the answers already received. A larger plan is noticed by itself and long files go in big parts again.
+- Reads on the free plan are slower (a 14-page notice with dense text takes about 3 minutes) and only a limited number fit in a day. A paid Groq plan, or a Gemini or OpenRouter key, removes both limits.
+- Long work reports stage, share done and time left (`services/progress.py`, `GET /api/tenders/{id}/work`). It is kept in memory, so it starts again after a restart. In the UI use `Working` when there is a bar and `Thinking` when the length is unknown; never a bare spinner for AI work.
+- A read that failed on our side can be started again from the tender page, without uploading the file.
+
 ## Phase 1: trustworthy core
 
 | Item | Status |

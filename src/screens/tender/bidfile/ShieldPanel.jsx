@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, ShieldCheck, Undo2 } from 'lucide-react';
-import { Badge, Button, Notice, useToast } from '../../../ui';
+import { Badge, Button, Notice, Working, useToast } from '../../../ui';
 import { useFinalCheck } from '../../../data/hooks';
 import { useUpdatePack } from '../../../data/bidpack';
 import { packStatus } from '../../../lib/bidpack';
@@ -84,10 +84,10 @@ export function ShieldPanel({ tenderId, pack }) {
       )}
       {drafted && (
         <div className="shield-foot">
-          <p className="small muted">{deep.data && !extra.length ? 'Compared with the tender. No suggestions.' : 'AI can compare your written sections with what the tender asks.'}</p>
-          <Button size="sm" loading={deep.isPending} onClick={() => deep.mutate(undefined, { onError: (e) => toast(e.message, 'error') })}>
+          {deep.isPending ? <Working className="grow" kind="final_check" label="Comparing your written sections with the tender" /> : <><p className="small muted">{deep.data && !extra.length ? 'Compared with the tender. No suggestions.' : 'AI can compare your written sections with what the tender asks.'}</p>
+          <Button size="sm" onClick={() => deep.mutate(undefined, { onError: (e) => toast(e.message, 'error') })}>
             {deep.data ? 'Compare again' : 'Compare written sections'}
-          </Button>
+          </Button></>}
         </div>
       )}
     </section>

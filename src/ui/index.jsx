@@ -16,6 +16,9 @@ import {
 import { closingInfo, formatINRShort } from '../lib/format';
 import { GLOSSARY } from '../lib/glossary';
 import { creditsText } from '../lib/costState';
+import { Thinking } from './Working';
+
+export { Thinking, Working } from './Working';
 
 const cx = (...c) => c.filter(Boolean).join(' ');
 
@@ -25,6 +28,7 @@ export function Button({
   size,
   block,
   loading,
+  busyLabel, // what the button is doing while `loading`, shown with the time spent
   cost,
   costNote = true,
   icon: Icon,
@@ -43,11 +47,11 @@ export function Button({
       {...props}
     >
       {loading ? <span className="spinner" aria-hidden="true" /> : Icon ? <Icon aria-hidden="true" /> : null}
-      {children}
-      {typeof cost === 'number' && (
+      {loading && busyLabel ? <Thinking label={busyLabel} /> : children}
+      {!(loading && busyLabel) && typeof cost === 'number' && (
         <span className="btn-cost">· {cost === 0 ? 'free' : creditsText(cost)}</span>
       )}
-      {cost && typeof cost === 'object' && (
+      {!(loading && busyLabel) && cost && typeof cost === 'object' && (
         <span className="btn-cost">
           {cost.credits != null && <>· {creditsText(cost.credits)}</>}
           {costNote && cost.note && <> · {cost.note}</>}

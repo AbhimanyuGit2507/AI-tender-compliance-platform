@@ -27,6 +27,7 @@ from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
+from app.services import progress
 from app.services import eligibility
 from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
@@ -83,6 +84,8 @@ def _tender_item(t: Tender, requirements_count: int, unlocked: list[str]) -> dic
         "notes": t.notes,
         "outcome": t.outcome_jsonb,
         "unlocked_stages": unlocked,
+        # What a read in progress is doing and how long is left; None when nothing is known (waiting, or a restart).
+        "progress": progress.snapshot("read", t.id),
     }
 
 
@@ -459,7 +462,8 @@ async def get_tender(
         )
         comp_records = comp_result.scalars().all()
     return {
-        **_tender_item(tender, len(reqs), unlocked.get(tender.id, [])),
+        **(item := _tender_item(tender, len(reqs), unlocked.get(tender.id, []))),
+        "reads_ahead": await jobs_svc.reads_ahead(db, tender.id) if tender.status == "pending" and not item["progress"] else 0,
         "stage_billing": await credits_svc.stage_billing(db, user.tenant_id, tender.id),
         "page_count": total_pages,
         "documents": [
@@ -639,6 +643,13 @@ async def tender_status_sse(
     )
 
 
+@router.get("/{tender_id}/work")
+async def work_in_progress(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Live progress of long work on this tender, for a page that waits for it. A part is null when it is not running."""
+    await _owned_tender(db, tender_id, user)
+    return {"read": progress.snapshot("read", tender_id), "bid_file": progress.snapshot("bid_file", tender_id)}
+
+
 @router.post("/{tender_id}/process")
 async def process_tender(
     tender_id: uuid.UUID,
@@ -666,6 +677,7 @@ async def process_tender(
     # Re-analysis is a "read": free if this tender's read is still paid, charged again if it was refunded.
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "read", tender_id)
     tender.status = "pending"
+    progress.end("read", tender_id)  # a new read has its own clock
 
     # One job per document; a document whose job is still queued/running is not queued twice.
     for d in docs:

@@ -39,6 +39,7 @@ from app.models import BidPack, BidPackFile, CompanyFact, CorrigendumChange, Gen
 from app.schemas.schemas import DocumentGenerateRequest
 from app.services.compliance_rules import UNCONFIRMED
 from app.services import credits as credits_svc
+from app.services import progress
 from app.services.bid_compiler import BidCompilerService
 from app.services.bidpack import pack as bidpack
 from app.services.bidpack import service, shield
@@ -90,6 +91,8 @@ async def compile_bid_documents(
     # Server-side metering: the "bid_file" stage is charged once per tender (402 when short).
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "bid_file", tender_id)
     await db.commit()
+    live = progress.begin("bid_file", tender_id)
+    live.plan(forms=1, sections=0, papers=1)
     try:
         return await _compile(tender, body, db, user)
     except BaseException as exc:
@@ -100,6 +103,8 @@ async def compile_bid_documents(
         if isinstance(exc, LLMUnavailableError):
             raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
         raise
+    finally:
+        progress.end("bid_file", tender_id)
 
 
 async def _compile(tender: Tender, body: DocumentGenerateRequest, db: AsyncSession, user: CurrentUser) -> dict:

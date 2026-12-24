@@ -29,7 +29,8 @@ from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
 from app.services.clause_split import clause_at, norm_ref, refs_in
 from app.services.compliance_rules import UNCONFIRMED
-from app.services.llm_router import LLMResponse, LLMTier, LLMUnavailableError, get_llm_router
+from app.services import pace
+from app.services.llm_router import LLMRequestTooLargeError, LLMResponse, LLMTier, LLMUnavailableError, get_llm_router
 from app.services.money_parse import format_inr
 from app.services.rag_hybrid import HybridRAGService, RetrievedChunk
 from app.services.search_text import STOPWORDS, tokens
@@ -66,6 +67,7 @@ UNREAD_NOTE = {
     "hinglish": "Tender ke {n} page padhe nahi ja sake ({pages}). Jawab wahan ho sakta hai.",
 }
 MAX_BOQ_ROWS = 8
+ANSWER_ROOM = 1500  # tokens kept for the answer on an AI account with a small limit
 _BOQ = re.compile(r"\b(boq|quantit|rate|item|schedule)|मात्रा|दर", re.I)
 _BOQ_WORDS = frozenset("boq quantity item rate schedule price amount total cost unit work supply providing bid emd submit deadline date day page".split())
 _LANGUAGE_RULE = {
@@ -637,13 +639,30 @@ async def answer_question(
         return _not_found(language, unread, None)
 
     await tell("status", {"stage": "writing"})
-    messages = build_messages(question, sources, notes, history, language, about_eligibility, paid)
-    stream, response = AnswerStream(len(sources)), None
-    async for item in llm.stream(messages, tenant_id=tender.tenant_id, tender_id=tender.id, operation_type="rag_query", max_tokens=2500):
-        if isinstance(item, LLMResponse):
-            response = item
-        elif shown := stream.feed(item):
-            await tell("delta", {"text": shown})
+    def compose(limit: int | None) -> list[dict]:
+        """The least relevant passages are left out until the question fits what the AI account accepts at once."""
+        nonlocal sources
+        while True:
+            messages = build_messages(question, sources, notes, history, language, about_eligibility, paid)
+            passages = [s for s in sources if s.chunk]
+            if not limit or len(passages) <= 2 or pace.message_tokens(messages) <= limit * 0.97 - ANSWER_ROOM:
+                return messages
+            sources = [s for s in sources if s is not passages[-1]]
+
+    small = getattr(llm, "tokens_per_request", lambda: None)
+    for again in (False, True):
+        messages = compose(small())
+        stream, response = AnswerStream(len(sources)), None
+        try:
+            async for item in llm.stream(messages, tenant_id=tender.tenant_id, tender_id=tender.id, operation_type="rag_query", max_tokens=2500):
+                if isinstance(item, LLMResponse):
+                    response = item
+                elif shown := stream.feed(item):
+                    await tell("delta", {"text": shown})
+            break
+        except LLMRequestTooLargeError:  # raised before the first word, and now the limit is known
+            if again or not small():
+                raise
     draft = read_reply(stream.raw, sources, notes, question)
     verdicts = {}
     in_time = time.monotonic() - started + get_settings().ask_second_reader_timeout_seconds + 5 < ANSWER_SECONDS  # never lose a written answer

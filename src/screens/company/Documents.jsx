@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { FileText, RefreshCw, Trash2, Upload } from 'lucide-react';
-import { Badge, Button, Dialog, EmptyState, ErrorState, Notice, SkeletonList, useToast } from '../../ui';
+import { Badge, Button, Dialog, EmptyState, ErrorState, Notice, SkeletonList, useToast, Thinking, Working } from '../../ui';
 import { useCompanyDocuments, useCredits } from '../../data/hooks';
 import { Certificates } from './Certificates';
 import { useDeleteCompanyDoc, useUploadCompanyDoc } from '../../data/company';
@@ -66,7 +66,7 @@ function ReadResult({ doc }) {
       .filter(Boolean),
   )];
   if (['pending', 'processing', 'queued'].includes(doc.analysis_status)) {
-    return <span className="xsmall faint">Reading the file…</span>;
+    return <span className="xsmall faint"><Thinking label="Reading the file…" /></span>;
   }
   if (['failed', 'error'].includes(doc.analysis_status)) {
     return <span className="xsmall faint">Stored. We couldn’t read the text, so nothing was filled in.</span>;
@@ -167,9 +167,9 @@ export default function Documents({ vault }) {
       <DailyReads used={credits.data?.docReadsUsed} limit={credits.data?.docReadsLimit} />
       {error && <Notice tone="fail">{error}</Notice>}
       {upload.isPending && (
-        <Notice>
-          <span role="status">Uploading and reading “{upload.variables?.file?.name}”. This can take up to a minute.</span>
-        </Notice>
+        <div className="panel panel-pad">
+          <Working kind="company_doc" label={`Uploading and reading “${upload.variables?.file?.name}”`} />
+        </div>
       )}
 
       {checklist.length === 0 && docs.length === 0 && (

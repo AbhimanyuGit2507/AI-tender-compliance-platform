@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CorrigendumChange, KnowledgeChunk, Tender, TenderRequirement
 from app.services import citations, corrigendum_apply, eligibility
-from app.services.llm_router import LLMTier, get_llm_router
+from app.services.llm_router import LLMRequestTooLargeError, LLMTier, get_llm_router
 
 logger = structlog.get_logger(__name__)
 
@@ -87,25 +87,27 @@ async def detect_corrigendum_changes(
             TenderRequirement.source_doc_id.is_distinct_from(doc_id),   # the corrigendum's own text is not the original
         ).order_by(TenderRequirement.page_number.nulls_last(), TenderRequirement.created_at).limit(60)
     )).scalars().all()
-    req_lines = "\n".join(
-        f"[{i}] {r.clause_ref or 'N/A'} | {r.title} | {(r.exact_snippet or '')[:200]}" for i, r in enumerate(reqs)
-    ) or "(none extracted)"
+    def req_lines(quote: int) -> str:
+        return "\n".join(f"[{i}] {r.clause_ref or 'N/A'} | {r.title} | {(r.exact_snippet or '')[:quote]}"
+                         for i, r in enumerate(reqs)) or "(none extracted)"
+
     facts = (
         f"Closing date: {tender.closing_at.isoformat() if tender and tender.closing_at else 'unknown'}; "
         f"Estimated value INR: {tender.estimated_value_inr if tender else 'unknown'}; "
         f"EMD INR: {tender.emd_inr if tender else 'unknown'}"
     )
 
-    prompt = f"""You compare an Indian government tender corrigendum/addendum against the original tender.
+    def build_prompt(part: str, quote: int) -> str:
+        return f"""You compare an Indian government tender corrigendum/addendum against the original tender.
 List ONLY changes the corrigendum explicitly makes. Quote "updated_text" verbatim from the corrigendum.
 Do not invent changes. If nothing changes, return {{"changes": []}}.
 
 ORIGINAL TENDER FACTS: {facts}
 ORIGINAL REQUIREMENTS (index | clause | title | text):
-{req_lines}
+{req_lines(quote)}
 
 <corrigendum>
-{text}
+{part}
 </corrigendum>
 
 Return ONLY JSON:
@@ -116,16 +118,24 @@ Return ONLY JSON:
   "impact_summary": "one sentence on what this means for a bidder",
   "requirement_index": integer index from the list above or null}}]}}"""
 
-    resp = await get_llm_router().complete(
-        tier=LLMTier.FAST_TEXT,
-        messages=[{"role": "user", "content": prompt}],
-        tenant_id=tenant_id,
-        tender_id=tender_id,
-        operation_type="corrigendum_detection",
-        max_tokens=2500,
-        temperature=0.0,
-    )
-    data = _parse_json(resp.content) or {}
+    async def read(part: str, quote: int = 200) -> list:
+        """The changes in this text. A text no AI provider accepts at once is read in halves: nothing is left out."""
+        try:
+            resp = await get_llm_router().complete(
+                tier=LLMTier.FAST_TEXT, messages=[{"role": "user", "content": build_prompt(part, quote)}], tenant_id=tenant_id,
+                tender_id=tender_id, operation_type="corrigendum_detection", max_tokens=2500, temperature=0.0)
+        except LLMRequestTooLargeError:
+            if quote > 60:
+                return await read(part, 60)
+            if len(part) < 1500:
+                raise
+            cut = part.rfind("\n", len(part) // 3, len(part) // 2 + 1)
+            cut = cut if cut > 0 else len(part) // 2
+            return [*await read(part[:cut], quote), *await read(part[cut:], quote)]
+        found = (_parse_json(resp.content) or {}).get("changes")
+        return found if isinstance(found, list) else []
+
+    data = {"changes": await read(text)}
     source_words = set(_norm_words(text))
 
     await db.execute(delete(CorrigendumChange).where(
