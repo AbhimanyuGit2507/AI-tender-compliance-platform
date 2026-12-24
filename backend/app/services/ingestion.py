@@ -44,6 +44,7 @@ from app.models import (
 from app.services.document_classifier import classify_document
 from app.services.embeddings import get_embedding_service
 from app.services.docx_text import read_docx
+from app.services.layout_model import tables_model
 from app.services.lexical_sieve import score_page, sieve_pages
 from app.services.office_files import OfficeFileTooLarge
 from app.services.money_parse import format_inr
@@ -858,9 +859,12 @@ class IngestionEngine:
         wanted = sorted(pages_worth_tables([p.text for p in pages]) & set(range(self._table_pages(total_pages))))
         self._plan(scans=sum(p.needs_ocr for p in pages))
         self._enter("tables", len(wanted))
-        for i in wanted:
-            pages[i].tables = self._tables_of(doc[i])
-            self._did("tables")
+        if wanted:
+            with tables_model():
+                for i in wanted:
+                    pages[i].tables = self._tables_of(doc[i])
+                    fitz.TOOLS.store_shrink(100)
+                    self._did("tables")
         doc.close()
         gc.collect()
         return pages
@@ -880,7 +884,7 @@ class IngestionEngine:
     def _pdf_tables(self, content: bytes) -> list[list[dict]]:
         """Every table of a bill of quantities sent as a PDF."""
         import pymupdf
-        with pymupdf.open(stream=content, filetype="pdf") as doc:
+        with pymupdf.open(stream=content, filetype="pdf") as doc, tables_model():
             limit = self._table_pages(len(doc))
             return [self._tables_of(page) if page.number < limit else [] for page in doc]
 

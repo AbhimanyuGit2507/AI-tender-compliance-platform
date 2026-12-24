@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.services.office_files import open_docx
 from app.services.bidpack.blocks import blocks_text, calm, para, run, table
 from app.services.citations import normalize
+from app.services.layout_model import tables_model
 
 MAX_FORM_PAGES = 12
 
@@ -661,6 +663,12 @@ def fidelity(copy: str, original: str) -> float:
 
 def copy_forms(annexures: list[Annexure], docs: list[DocPages]) -> None:
     """Fill `blocks` for every fillable form from the original file; mark copies that need comparing."""
+    pdfs = {d.doc_id for d in docs if d.is_pdf}
+    with tables_model() if any(a.fillable and a.doc_id in pdfs for a in annexures) else nullcontext():
+        _copy_forms(annexures, docs)
+
+
+def _copy_forms(annexures: list[Annexure], docs: list[DocPages]) -> None:
     by_id = {d.doc_id: d for d in docs}
     for doc_id in {a.doc_id for a in annexures}:
         d = by_id[doc_id]

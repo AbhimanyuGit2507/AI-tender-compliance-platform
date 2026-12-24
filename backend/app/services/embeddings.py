@@ -40,6 +40,7 @@ class EmbeddingService:
                 model_name=self._settings.embedding_model,
                 threads=1,
                 cache_dir=cache_dir,
+                enable_cpu_mem_arena=False,  # the arena keeps ~100 MB after a batch
             )
             logger.info("fastembed_ready")
         return self._fastembed_model
@@ -65,13 +66,18 @@ class EmbeddingService:
     def _embed_fastembed(self, texts: list[str]) -> list[list[float]]:
         model = self._load_fastembed()
         self._last_used = time.monotonic()
-        embeddings = list(model.embed(texts, batch_size=8))
+        embeddings = list(model.embed(texts, batch_size=2))
         self._last_used = time.monotonic()
         return [e.tolist() for e in embeddings]
 
     def release_if_idle(self, idle_seconds: float = 300) -> bool:
         """Drop the local model after `idle_seconds` unused (frees ~180 MB of the 512 MB); it reloads on next use."""
-        if self._fastembed_model is None or time.monotonic() - self._last_used < idle_seconds:
+        if time.monotonic() - self._last_used < idle_seconds:
+            return False
+        return self.release()
+
+    def release(self) -> bool:
+        if self._fastembed_model is None:
             return False
         self._fastembed_model = None
         from app.services import memory

@@ -104,6 +104,13 @@ async def test_calls_spread_over_the_models_and_wait_for_room(groq):
     assert 429 not in server.refused
 
 
+@pytest.mark.parametrize("kind,limit", [("input tokens per minute (ITPM)", 7000), ("output tokens per minute (OTPM)", 1000)])
+def test_separate_limits_for_text_sent_or_written_are_not_the_size_of_a_request(kind, limit):
+    pace.learn("qwen", 200, {"x-ratelimit-limit-tokens": "8000"})
+    pace.learn("qwen", 429, {"retry-after": "6"}, f"Rate limit reached for model `qwen` in organization `org_abc` on {kind}: Limit {limit}, Used 900, Requested 400.")
+    assert pace.limit_of("qwen") == 8000
+
+
 @pytest.mark.asyncio
 async def test_a_used_up_day_moves_to_the_next_model_and_the_last_one_says_when_to_come_back(groq):
     s = get_settings()

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 # Seconds one unit of each stage takes, until this server has measured its own.
 _seconds: dict[str, float] = {
-    "download": 4.0, "pages": 1.0, "tables": 6.0, "scans": 12.0, "facts": 14.0, "index": 1.5,
+    "download": 4.0, "pages": 0.5, "tables": 9.0, "scans": 12.0, "facts": 18.0, "index": 15.0,
     "forms": 10.0, "sections": 25.0, "papers": 6.0,
 }
 _FORGET_AFTER = 2 * 3600.0

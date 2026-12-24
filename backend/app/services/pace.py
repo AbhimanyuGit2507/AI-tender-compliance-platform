@@ -155,8 +155,12 @@ def learn(model: str, status: int, headers: Mapping[str, str], body: str = "") -
     limit = _number(headers.get("x-ratelimit-limit-tokens"))
     requested = None
     per_minute = "per minute" in body or "TPM" in body
-    if status in (413, 429) and per_minute and (said := re.search(r"Limit\s+(\d+)", body)):
+    # Some accounts also have separate limits for text sent and text written. Those are not the size of a request.
+    split = bool(re.search(r"\b(input|output) tokens|ITPM|OTPM", body, re.I))
+    if status in (413, 429) and per_minute and not split and (said := re.search(r"Limit\s+(\d+)", body)):
         limit = int(said.group(1))
+    if status in (413, 429):
+        logger.info("llm_refusal", model=model, status=status, said=re.sub(r"\borg_\w+", "org", body)[:260])
     if status == 413 and (asked := re.search(r"Requested\s+(\d+)", body)):
         requested = int(asked.group(1))
     if limit and limit != m.limit:
