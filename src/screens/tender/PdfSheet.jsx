@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button, ErrorState, Sheet, Skeleton } from '../../ui';
 import api from '../../services/api';
+import { tx } from '../../lib/i18n';
 
 /** Load one tender page as an image, with the cited text highlighted. */
 export function usePageImage(tenderId, page, highlight, enabled = true, docId) {
@@ -49,18 +50,18 @@ export function PdfSheet({ tenderId, pageCount, state, onClose, onPage }) {
   }, [open, page, pageCount, onPage]);
 
   return (
-    <Sheet open={open} onClose={onClose} title={`Page ${page}${pageCount ? ` of ${pageCount}` : ''}`}>
+    <Sheet open={open} onClose={onClose} title={pageCount ? tx('Page {page} of {total}', { page, total: pageCount }) : tx('Page {page}', { page })}>
       <div className="stack">
         <div className="pdf-nav">
-          <Button size="sm" icon={ChevronLeft} disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</Button>
-          {highlight && <span className="small muted">Cited text is highlighted</span>}
+          <Button size="sm" icon={ChevronLeft} disabled={page <= 1} onClick={() => onPage(page - 1)}>{tx('Previous')}</Button>
+          {highlight && <span className="small muted">{tx('Cited text is highlighted')}</span>}
           <Button size="sm" disabled={Boolean(pageCount) && page >= pageCount} onClick={() => onPage(page + 1)}>
-            Next <ChevronRight aria-hidden="true" />
+            {tx('Next')} <ChevronRight aria-hidden="true" />
           </Button>
         </div>
         {img.loading && <Skeleton h={720} />}
-        {img.error && <ErrorState title="This page didn’t load." error={img.error} onRetry={retry} />}
-        {img.url && <img className="pdf-page" src={img.url} alt={`Tender page ${page}`} />}
+        {img.error && <ErrorState title={tx('This page didn’t load.')} error={img.error} onRetry={retry} />}
+        {img.url && <img className="pdf-page" src={img.url} alt={tx('Tender page {page}', { page })} />}
       </div>
     </Sheet>
   );

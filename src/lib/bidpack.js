@@ -1,16 +1,17 @@
 // Small rules of the bid file, BOQ and Documents screens. No server calls.
+import { msg, tx } from './i18n';
 
-const WHO = { 'your CA': 'Needs your CA', 'a notary': 'Needs a notary', 'your bank': 'Needs your bank', 'your client': 'Needs your client' };
+const WHO = { 'your CA': msg('Needs your CA'), 'a notary': msg('Needs a notary'), 'your bank': msg('Needs your bank'), 'your client': msg('Needs your client') };
 
 /** Badge for one paper: {tone, label}. "Sign and stamp" is said, because we never sign anything. */
 export function itemStatus(it) {
-  if (it.state === 'after_award') return { tone: null, label: 'Only if you win' };
-  if (it.state === 'left_out') return { tone: null, label: 'Not needed' };
-  if (it.state === 'check_need') return { tone: 'warn', label: 'Check if needed' };
-  if (it.state === 'needs_other') return { tone: 'navy', label: WHO[it.who] || 'Needs someone else' };
-  if (it.state === 'needs_you') return { tone: 'warn', label: it.blank_count ? `${it.blank_count} to fill` : 'Needs you' };
-  if (it.files?.length || it.signed_off) return { tone: 'pass', label: 'Done' };
-  return { tone: 'pass', label: it.has_document ? 'Ready to sign' : 'Ready' };
+  if (it.state === 'after_award') return { tone: null, label: tx('Only if you win') };
+  if (it.state === 'left_out') return { tone: null, label: tx('Not needed') };
+  if (it.state === 'check_need') return { tone: 'warn', label: tx('Check if needed') };
+  if (it.state === 'needs_other') return { tone: 'navy', label: tx(WHO[it.who] || 'Needs someone else') };
+  if (it.state === 'needs_you') return { tone: 'warn', label: it.blank_count ? tx('{count} to fill', { count: it.blank_count }) : tx('Needs you') };
+  if (it.files?.length || it.signed_off) return { tone: 'pass', label: tx('Done') };
+  return { tone: 'pass', label: it.has_document ? tx('Ready to sign') : tx('Ready') };
 }
 
 /** States that do not count in the bid file. */
@@ -20,16 +21,16 @@ export const NOT_IN_FILE = ['after_award', 'left_out', 'check_need'];
 export function coverOf(pack, itemId) {
   const no = pack?.items?.find((x) => x.id === itemId)?.cover;
   const cover = pack?.covers?.find((c) => c.no === no);
-  return cover ? `Cover ${cover.no}, ${cover.name}` : null;
+  return cover ? tx('Cover {no}, {name}', { no: cover.no, name: cover.name }) : null;
 }
 
 /** The one line that says where the bid stands: {tone, label}. "Ready to submit" only when nothing is open. */
 export function packStatus(pack) {
   const blockers = pack.checks.filter((c) => c.severity === 'blocker').length;
-  if (blockers) return { tone: 'fail', label: `${blockers} to fix` };
+  if (blockers) return { tone: 'fail', label: tx('{n} to fix', { n: blockers }) };
   const held = pack.checks.filter((c) => c.holds);
-  if (pack.ready && pack.reviewed !== false && !held.length) return { tone: 'pass', label: 'Ready to submit' };
-  return held.some((c) => !['lines', 'unread_pages'].includes(c.id)) ? { tone: 'warn', label: `${held.length} to check` } : { tone: 'warn', label: 'Read the lines below' };
+  if (pack.ready && pack.reviewed !== false && !held.length) return { tone: 'pass', label: tx('Ready to submit') };
+  return held.some((c) => !['lines', 'unread_pages'].includes(c.id)) ? { tone: 'warn', label: tx('{n} to check', { n: held.length }) } : { tone: 'warn', label: tx('Read the lines below') };
 }
 
 /** Lines in reading order as [key, "Page 4", lines]; the file is named when they come from more than one. */
@@ -38,16 +39,16 @@ export function byPage(lines) {
   const out = new Map();
   for (const x of lines) {
     const key = `${x.source?.filename}-${x.source?.page}`;
-    if (!out.has(key)) out.set(key, [key, `${many && x.source?.filename ? `${x.source.filename}, page` : 'Page'} ${x.source?.page}`, []]);
+    if (!out.has(key)) out.set(key, [key, many && x.source?.filename ? `${x.source.filename}, ${tx('page {page}', { page: x.source.page })}` : tx('Page {page}', { page: x.source?.page }), []]);
     out.get(key)[2].push(x);
   }
   return [...out.values()];
 }
 
-const NEEDS = { stamp_paper: 'stamp paper', notary: 'a notary', ca: 'your CA' };
+const NEEDS = { stamp_paper: msg('stamp paper'), notary: msg('a notary'), ca: msg('your CA') };
 export const needsText = (needs = []) => {
-  const names = needs.map((n) => NEEDS[n]).filter(Boolean);
-  return names.length ? `This paper needs ${names.join(' and ')}.` : '';
+  const names = needs.map((n) => NEEDS[n]).filter(Boolean).map((n) => tx(n));
+  return names.length ? tx('This paper needs {names}.', { names: names.join(tx(' and ')) }) : '';
 };
 
 /** Typed or pasted rates: "1,250.50", "₹ 80", "Rs. 80/-". Returns a plain number string, '' to clear, or null when it is not a rate. */

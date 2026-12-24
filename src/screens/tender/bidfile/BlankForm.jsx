@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button, Field, IconButton, useToast } from '../../../ui';
 import { useUpdatePack } from '../../../data/bidpack';
+import { tx } from '../../../lib/i18n';
 
 const emptyRow = (columns) => columns.map(() => '');
 
@@ -20,10 +21,10 @@ function GridInput({ field, value, onChange }) {
               <input className="input" value={row[c] || ''} onChange={(e) => set(r, c, e.target.value)} />
             </label>
           ))}
-          {rows.length > 1 && <IconButton label={`Remove row ${r + 1}`} icon={Trash2} onClick={() => onChange(rows.filter((_, i) => i !== r))} />}
+          {rows.length > 1 && <IconButton label={tx('Remove row {r}', { r: r + 1 })} icon={Trash2} onClick={() => onChange(rows.filter((_, i) => i !== r))} />}
         </div>
       ))}
-      <Button size="sm" variant="ghost" icon={Plus} onClick={() => onChange([...rows, emptyRow(field.columns)])}>Add row</Button>
+      <Button size="sm" variant="ghost" icon={Plus} onClick={() => onChange([...rows, emptyRow(field.columns)])}>{tx('Add row')}</Button>
     </fieldset>
   );
 }
@@ -47,7 +48,7 @@ export function BlankForm({ tenderId, item, all = false, onSaved }) {
       onSuccess: (pack) => {
         setDraft({});
         const left = pack.items.find((x) => x.id === item.id)?.blank_count;
-        toast(left ? `Saved. ${left} still to fill in this paper.` : 'Saved. Used in every paper that needs it.');
+        toast(left ? tx('Saved. {left} still to fill in this paper.', { left }) : tx('Saved. Used in every paper that needs it.'));
         onSaved?.();
       },
       onError: (err) => (err.detail?.key ? setBad(err.detail) : toast(err.message, 'error')),
@@ -62,7 +63,7 @@ export function BlankForm({ tenderId, item, all = false, onSaved }) {
           const set = (v) => setDraft((d) => ({ ...d, [f.key]: v }));
           if (f.columns) return <GridInput key={f.key} field={f} value={Array.isArray(value) ? value : []} onChange={set} />;
           return (
-            <Field key={f.key} label={f.label} hint={f.money ? 'In rupees, digits only' : f.ctx?.replace(/\s*\[fill[^\]]*(\]|$)/g, '')} error={bad?.key === f.key ? bad.message : null}>
+            <Field key={f.key} label={f.label} hint={f.money ? tx('In rupees, digits only') : f.ctx?.replace(/\s*\[fill[^\]]*(\]|$)/g, '')} error={bad?.key === f.key ? bad.message : null}>
               {(p) => (f.long
                 ? <textarea className="textarea" rows={2} value={value} onChange={(e) => set(e.target.value)} {...p} />
                 : <input className="input" inputMode={f.money ? 'decimal' : undefined} value={value} onChange={(e) => set(e.target.value)} {...p} />)}
@@ -70,7 +71,7 @@ export function BlankForm({ tenderId, item, all = false, onSaved }) {
           );
         })}
       </div>
-      <Button type="submit" size="sm" variant="primary" loading={save.isPending} disabled={!Object.keys(draft).length}>Save</Button>
+      <Button type="submit" size="sm" variant="primary" loading={save.isPending} disabled={!Object.keys(draft).length}>{tx('Save')}</Button>
     </form>
   );
 }

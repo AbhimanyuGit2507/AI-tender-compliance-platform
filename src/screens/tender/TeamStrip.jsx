@@ -4,15 +4,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquare, Trash2, CheckCircle2 } from 'lucide-react';
 import { Badge, Button, ErrorState, useToast } from '../../ui';
 import api from '../../services/api';
-import { pluralize } from '../../lib/format';
 import '../platform.css';
 import { canEdit, canManage } from '../../data/platform';
 import { useAuth } from '../../context/AuthContext';
+import { msg, tx, txCount } from '../../lib/i18n';
 
 const STATUS_META = {
-  draft: { label: 'Draft', tone: null },
-  in_review: { label: 'In review', tone: 'warn' },
-  approved_to_submit: { label: 'Approved to submit', tone: 'pass' },
+  draft: { label: msg('Draft'), tone: null },
+  in_review: { label: msg('In review'), tone: 'warn' },
+  approved_to_submit: { label: msg('Approved to submit'), tone: 'pass' },
 };
 
 export function TeamStrip({ tenderId }) {
@@ -40,7 +40,7 @@ export function TeamStrip({ tenderId }) {
         assigned_to_user_id: nextAssignee || null,
       });
       await qc.invalidateQueries({ queryKey: ['tender-team', tenderId] });
-      toast('Saved');
+      toast(tx('Saved'));
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -76,18 +76,18 @@ export function TeamStrip({ tenderId }) {
       <summary className="panel-head" style={{ cursor: 'pointer', listStyle: 'none' }}>
         <div className="row" style={{ gap: 8 }}>
           <MessageSquare size={15} aria-hidden="true" />
-          <h2 style={{ margin: 0, fontSize: 14 }}>Team notes and sign-off</h2>
+          <h2 style={{ margin: 0, fontSize: 14 }}>{tx('Team notes and sign-off')}</h2>
           <Badge tone={meta.tone} icon={data.review_status === 'approved_to_submit' ? CheckCircle2 : undefined}>
-            {meta.label}
+            {tx(meta.label)}
           </Badge>
-          {data.comments.length > 0 && <span className="xsmall muted">{pluralize(data.comments.length, 'note')}</span>}
+          {data.comments.length > 0 && <span className="xsmall muted">{txCount(data.comments.length, 'note')}</span>}
         </div>
       </summary>
       <div className="panel-body stack">
-        {q.isError && <ErrorState title="Team notes didn’t load." error={q.error} onRetry={q.refetch} />}
+        {q.isError && <ErrorState title={tx('Team notes didn’t load.')} error={q.error} onRetry={q.refetch} />}
         <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
           <label className="row xsmall muted" style={{ gap: 6 }}>
-            <span>Sign-off:</span>
+            <span>{tx('Sign-off:')}</span>
             <select
               className="input"
               style={{ width: 'auto', padding: '4px 8px' }}
@@ -95,13 +95,13 @@ export function TeamStrip({ tenderId }) {
               disabled={!editable || !q.data}
               onChange={(e) => updateReview(e.target.value, data.assigned_to_user_id)}
             >
-              <option value="draft">Draft</option>
-              <option value="in_review">In review</option>
-              <option value="approved_to_submit">Approved to submit</option>
+              <option value="draft">{tx('Draft')}</option>
+              <option value="in_review">{tx('In review')}</option>
+              <option value="approved_to_submit">{tx('Approved to submit')}</option>
             </select>
           </label>
           <label className="row xsmall muted" style={{ gap: 6 }}>
-            <span>Assigned to:</span>
+            <span>{tx('Assigned to:')}</span>
             <select
               className="input"
               style={{ width: 'auto', padding: '4px 8px' }}
@@ -109,20 +109,20 @@ export function TeamStrip({ tenderId }) {
               disabled={!editable || !q.data}
               onChange={(e) => updateReview(data.review_status, e.target.value || null)}
             >
-              <option value="">Unassigned</option>
+              <option value="">{tx('Unassigned')}</option>
               {data.members.map((m) => (
                 <option key={m.id} value={m.id}>{m.name}</option>
               ))}
             </select>
           </label>
-          {canManage(user) && data.members.length === 1 && <Link to="/settings" className="small">Invite people</Link>}
+          {canManage(user) && data.members.length === 1 && <Link to="/settings" className="small">{tx('Invite people')}</Link>}
         </div>
 
         {editable && <form onSubmit={submitComment} className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <input
             className="input"
-            aria-label="Clause, optional"
-            placeholder="Clause, e.g. 4.2"
+            aria-label={tx('Clause, optional')}
+            placeholder={tx('Clause, e.g. 4.2')}
             value={clauseRef}
             onChange={(e) => setClauseRef(e.target.value)}
             style={{ width: 170 }}
@@ -130,14 +130,14 @@ export function TeamStrip({ tenderId }) {
           />
           <input
             className="input grow team-note"
-            aria-label="Note for your team"
-            placeholder="Add a note for your team…"
+            aria-label={tx('Note for your team')}
+            placeholder={tx('Add a note for your team…')}
             value={note}
             onChange={(e) => setNote(e.target.value)}
             maxLength={2000}
           />
           <Button type="submit" size="sm" variant="primary" loading={posting} disabled={!note.trim()}>
-            Add note
+            {tx('Add note')}
           </Button>
         </form>}
 
@@ -153,7 +153,7 @@ export function TeamStrip({ tenderId }) {
                 {c.can_delete && <button
                   type="button"
                   className="icon-btn"
-                  aria-label="Delete note"
+                  aria-label={tx('Delete note')}
                   onClick={() => removeComment(c.id)}
                 >
                   <Trash2 size={13} />

@@ -4,6 +4,7 @@ import { Badge, Button, Notice, useToast } from '../../../ui';
 import { useUpdatePack } from '../../../data/bidpack';
 import { byPage, coverOf } from '../../../lib/bidpack';
 import { Source } from './Source';
+import { tx } from '../../../lib/i18n';
 
 const SHORT = 8; // more lines than this start folded, with the first few open
 
@@ -23,17 +24,17 @@ export function LinesPanel({ tenderId, pack }) {
   const shown = all || open.length <= SHORT ? open : open.slice(0, 5);
 
   return (
-    <section className="panel" aria-label="Lines we did not turn into a paper">
+    <section className="panel" aria-label={tx('Lines we did not turn into a paper')}>
       <div className="panel-head">
-        <h2>Lines we did not turn into a paper</h2>
-        <Badge tone={open.length || unread ? 'warn' : 'pass'} icon={open.length || unread ? undefined : CheckCircle2}>{open.length ? `${open.length} to read` : unread ? 'Pages to read' : 'All read'}</Badge>
+        <h2>{tx('Lines we did not turn into a paper')}</h2>
+        <Badge tone={open.length || unread ? 'warn' : 'pass'} icon={open.length || unread ? undefined : CheckCircle2}>{open.length ? tx('{open} to read', { open: open.length }) : unread ? tx('Pages to read') : tx('All read')}</Badge>
       </div>
       {(unread || open.length > 0) && (
         <div className="panel-body stack line-top">
-          {unread && <Notice tone="warn" action={<Button size="sm" loading={busy(unread.id)} onClick={() => say(unread.id, 'read')}>I have read them</Button>}>
-            Some pages are scans or have damaged text, so we may have missed a paper there. Read them yourself: {unread.files.map((f) => `${f.filename}, ${f.count > 1 ? 'pages' : 'page'} ${f.pages}`).join('; ')}.
+          {unread && <Notice tone="warn" action={<Button size="sm" loading={busy(unread.id)} onClick={() => say(unread.id, 'read')}>{tx('I have read them')}</Button>}>
+            {tx('Some pages are scans or have damaged text, so we may have missed a paper there. Read them yourself:')} {unread.files.map((f) => `${f.filename}, ${f.count > 1 ? tx('pages {pages}', { pages: f.pages }) : tx('page {page}', { page: f.pages })}`).join('; ')}.
           </Notice>}
-          {open.length > 0 && <p className="small muted">The tender asks for something in these lines, and we have no paper for it. Add it, or say it is not needed.</p>}
+          {open.length > 0 && <p className="small muted">{tx('The tender asks for something in these lines, and we have no paper for it. Add it, or say it is not needed.')}</p>}
         </div>
       )}
       {byPage(shown).map(([key, page, group]) => (
@@ -44,23 +45,23 @@ export function LinesPanel({ tenderId, pack }) {
               <li key={x.id} className="line-row">
                 <div className="small"><p>{x.text}</p><Source cite={x.source} /></div>
                 <div className="pack-actions">
-                  <Button size="sm" icon={Plus} aria-label={`Add as a paper: ${x.title}`} loading={busy(x.id)} onClick={() => say(x.id, 'paper', (next) => `Added to ${coverOf(next, `line-${x.id}`) || 'your bid file'}. Upload it there.`)}>Add as a paper</Button>
-                  <Button size="sm" variant="ghost" aria-label={`Not needed: ${x.title}`} disabled={busy(x.id)} onClick={() => say(x.id, 'not_needed')}>Not needed</Button>
+                  <Button size="sm" icon={Plus} aria-label={tx('Add as a paper: {title}', { title: x.title })} loading={busy(x.id)} onClick={() => say(x.id, 'paper', (next) => tx('Added to {place}. Upload it there.', { place: coverOf(next, `line-${x.id}`) || tx('your bid file') }))}>{tx('Add as a paper')}</Button>
+                  <Button size="sm" variant="ghost" aria-label={tx('Not needed: {title}', { title: x.title })} disabled={busy(x.id)} onClick={() => say(x.id, 'not_needed')}>{tx('Not needed')}</Button>
                 </div>
               </li>
             ))}
           </ul>
         </div>
       ))}
-      {shown.length < open.length && <div className="pack-add"><Button size="sm" variant="ghost" onClick={() => setAll(true)}>Show all {open.length}</Button></div>}
+      {shown.length < open.length && <div className="pack-add"><Button size="sm" variant="ghost" onClick={() => setAll(true)}>{tx('Show all {open}', { open: open.length })}</Button></div>}
       {settled.length > 0 && (
         <details className="shield-fine">
-          <summary>{settled.length} settled</summary>
+          <summary>{tx('{settled} settled', { settled: settled.length })}</summary>
           <ul className="pack-list">
             {settled.map((x) => (
               <li key={x.id} className="line-row">
-                <div className="small"><p className="muted">{x.title}</p><p className="xsmall">{x.choice === 'paper' ? 'Added as a paper' : 'Not needed'}</p></div>
-                <Button size="sm" variant="ghost" icon={Undo2} aria-label={`Undo: ${x.title}`} loading={busy(x.id)} onClick={() => say(x.id, null)}>Undo</Button>
+                <div className="small"><p className="muted">{x.title}</p><p className="xsmall">{x.choice === 'paper' ? tx('Added as a paper') : tx('Not needed')}</p></div>
+                <Button size="sm" variant="ghost" icon={Undo2} aria-label={tx('Undo: {title}', { title: x.title })} loading={busy(x.id)} onClick={() => say(x.id, null)}>{tx('Undo')}</Button>
               </li>
             ))}
           </ul>

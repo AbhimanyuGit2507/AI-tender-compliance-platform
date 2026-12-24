@@ -3,7 +3,7 @@ import { Download, FileStack, RefreshCw } from 'lucide-react';
 import { Button, ErrorState, Meter, Notice, SkeletonList, Working, useToast } from '../../ui';
 import { useCompileBid, useGeneratedDocs, useWork } from '../../data/hooks';
 import { useBidPack, useUpdatePack } from '../../data/bidpack';
-import { formatStamp, pluralize } from '../../lib/format';
+import { formatStamp } from '../../lib/format';
 import { LETTER_LANGUAGES } from '../../lib/languages';
 import { NOT_IN_FILE } from '../../lib/bidpack';
 import { costState } from '../../lib/costState';
@@ -14,6 +14,7 @@ import { PackItem, PreviewSheet, UploadButton } from './bidfile/PackItem';
 import { LinesPanel } from './bidfile/LinesPanel';
 import { ShieldPanel } from './bidfile/ShieldPanel';
 import { Source } from './bidfile/Source';
+import { tx, txCount } from '../../lib/i18n';
 import './bidfile/bidfile.css';
 
 const fileName = (t) => `Bid_file_${(t.refNo || t.title).slice(0, 40).replace(/[^\w-]+/g, '_')}`;
@@ -26,26 +27,26 @@ export function BidFileTab({ t }) {
   const working = { kind: 'bid_file', label: bidFileLabel(live), progress: live };
   const { toast } = useToast();
   const make = () => compile.mutateAsync().then((r) => toast(
-    r?.drafts_failed ? 'Bid file made. One written section could not be drafted. Update it again in a few minutes, free.' : 'Bid file made', r?.drafts_failed ? 'info' : 'success',
+    r?.drafts_failed ? tx('Bid file made. One written section could not be drafted. Update it again in a few minutes, free.') : tx('Bid file made'), r?.drafts_failed ? 'info' : 'success',
   ));
 
   if (!unlocked) {
     return (
       <div className="stack">
         {!t.unlocked.includes('eligibility') && (
-          <Notice tone="info">Check eligibility first, so you don’t prepare a bid you can’t submit.</Notice>
+          <Notice tone="info">{tx('Check eligibility first, so you don’t prepare a bid you can’t submit.')}</Notice>
         )}
         <Paywall
           costs={t.costs}
-          title="Make your bid file"
+          title={tx('Make your bid file')}
           icon={FileStack}
           points={[
-            'The tender’s own forms, filled from your confirmed company details. What we don’t know stays a marked blank.',
-            'Covering letter and declarations where the tender gives no form, on your letterhead, in Word and PDF.',
-            'One folder per cover with your company papers inside, and a check for the mistakes that get bids rejected.',
+            tx('The tender’s own forms, filled from your confirmed company details. What we don’t know stays a marked blank.'),
+            tx('Covering letter and declarations where the tender gives no form, on your letterhead, in Word and PDF.'),
+            tx('One folder per cover with your company papers inside, and a check for the mistakes that get bids rejected.'),
           ]}
           costKey="bid_file"
-          label="Make bid file"
+          label={tx('Make bid file')}
           pending={compile.isPending}
           working={working}
           action={make}
@@ -62,9 +63,9 @@ export function BidFileTab({ t }) {
     return (
       <div className="stack">
         <section className="panel panel-pad paywall">
-          <h2>Make your bid file</h2>
-          <p className="muted">You have already paid for this tender’s bid file. Make it in the new layout: one checklist per cover, with every blank marked.</p>
-          <p className="mt-4"><Button variant="primary" icon={FileStack} cost={costState('bid_file', { unlocked: t.unlocked })} loading={compile.isPending} busyLabel="Making bid file…" onClick={onMake}>Make bid file</Button></p>
+          <h2>{tx('Make your bid file')}</h2>
+          <p className="muted">{tx('You have already paid for this tender’s bid file. Make it in the new layout: one checklist per cover, with every blank marked.')}</p>
+          <p className="mt-4"><Button variant="primary" icon={FileStack} cost={costState('bid_file', { unlocked: t.unlocked })} loading={compile.isPending} busyLabel={tx('Making bid file…')} onClick={onMake}>{tx('Make bid file')}</Button></p>
           {compile.isPending && <div className="mt-4"><Working {...working} /></div>}
         </section>
         <EarlierVersions t={t} />
@@ -94,28 +95,28 @@ function Pack({ t, pack, onMake, making, working }) {
 
   return (
     <div className="stack">
-      {making && <section className="panel panel-pad"><Working {...working} note="Your answers and uploads stay." /></section>}
+      {making && <section className="panel panel-pad"><Working {...working} note={tx('Your answers and uploads stay.')} /></section>}
       {pack.stale.length > 0 && !making && (
-        <Notice tone="warn" action={<Button size="sm" loading={making} onClick={onMake}>Update free</Button>}>
-          {pack.stale.join('. ')}. Update the bid file so it matches. Your answers and uploads stay.
+        <Notice tone="warn" action={<Button size="sm" loading={making} onClick={onMake}>{tx('Update free')}</Button>}>
+          {tx('{join}. Update the bid file so it matches. Your answers and uploads stay.', { join: pack.stale.join('. ') })}
         </Notice>
       )}
 
-      <section className="panel panel-pad pack-top" aria-label="Bid file">
+      <section className="panel panel-pad pack-top" aria-label={tx('Bid file')}>
         <div className="pack-progress">
-          <p className="strong">{pack.ready_count} of {pluralize(pack.total_count, 'paper')} ready{pack.blank_count > 0 && <span className="muted"> · {pluralize(pack.blank_count, 'blank')} to fill</span>}</p>
-          <Meter value={(pack.ready_count / Math.max(pack.total_count, 1)) * 100} label="Papers ready" />
-          <p className="xsmall faint">Made {formatStamp(pack.compiled_at)}. Read, sign and stamp every paper before you upload it to the portal.</p>
+          <p className="strong">{tx('{ready_count} of {count} ready', { ready_count: pack.ready_count, count: txCount(pack.total_count, 'paper') })}{pack.blank_count > 0 && <span className="muted"> · {tx('{count} to fill', { count: txCount(pack.blank_count, 'blank') })}</span>}</p>
+          <Meter value={(pack.ready_count / Math.max(pack.total_count, 1)) * 100} label={tx('Papers ready')} />
+          <p className="xsmall faint">{tx('Made {compiled_at}. Read, sign and stamp every paper before you upload it to the portal.', { compiled_at: formatStamp(pack.compiled_at) })}</p>
         </div>
         <div className="pack-buttons">
-          <Button variant="primary" icon={Download} loading={busy === 'zip'} busyLabel="Packing the files…" onClick={() => download('zip', { format: 'zip' }, `${fileName(t)}.zip`)}>Download bid file</Button>
-          <Button icon={RefreshCw} loading={making} busyLabel="Updating…" onClick={onMake}>Update free</Button>
+          <Button variant="primary" icon={Download} loading={busy === 'zip'} busyLabel={tx('Packing the files…')} onClick={() => download('zip', { format: 'zip' }, `${fileName(t)}.zip`)}>{tx('Download bid file')}</Button>
+          <Button icon={RefreshCw} loading={making} busyLabel={tx('Updating…')} onClick={onMake}>{tx('Update free')}</Button>
         </div>
         <div className="pack-options">
-          <label className="check"><input type="checkbox" checked={pack.options.jv} disabled={update.isPending} onChange={(e) => setOption('jv', e.target.checked)} />We bid as a joint venture</label>
-          <label className="check"><input type="checkbox" checked={pack.options.mse_claim} disabled={update.isPending} onChange={(e) => setOption('mse_claim', e.target.checked)} />We claim the MSE fee and EMD exemption</label>
-          <label className="check" title="Covering letter and our declarations. The tender’s own forms keep their words.">
-            Our letters in
+          <label className="check"><input type="checkbox" checked={pack.options.jv} disabled={update.isPending} onChange={(e) => setOption('jv', e.target.checked)} />{tx('We bid as a joint venture')}</label>
+          <label className="check"><input type="checkbox" checked={pack.options.mse_claim} disabled={update.isPending} onChange={(e) => setOption('mse_claim', e.target.checked)} />{tx('We claim the MSE fee and EMD exemption')}</label>
+          <label className="check" title={tx('Covering letter and our declarations. The tender’s own forms keep their words.')}>
+            {tx('Our letters in')}
             <select className="select stage-select" value={pack.options.letter_language || 'en'} disabled={update.isPending} onChange={(e) => setOption('letter_language', e.target.value)}>
               {LETTER_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
             </select>
@@ -123,7 +124,7 @@ function Pack({ t, pack, onMake, making, working }) {
         </div>
       </section>
 
-      {pack.tender_readable === false && <Notice tone="warn">We could not read this tender’s text, so we could not find its forms. Add a clearer copy and update the bid file.</Notice>}
+      {pack.tender_readable === false && <Notice tone="warn">{tx('We could not read this tender’s text, so we could not find its forms. Add a clearer copy and update the bid file.')}</Notice>}
 
       <ShieldPanel tenderId={t.id} pack={pack} />
       <LinesPanel tenderId={t.id} pack={pack} />
@@ -134,17 +135,17 @@ function Pack({ t, pack, onMake, making, working }) {
         const done = live.every((x) => x.state === 'ready');
         const filled = live.some((x) => x.has_document || x.files.length || x.attachments.some((a) => a.has_file));
         return (
-          <section key={c.no} className="panel" aria-label={`Cover ${c.no}: ${c.name}`}>
+          <section key={c.no} className="panel" aria-label={tx('Cover {no}: {name}', { no: c.no, name: c.name })}>
             <div className="panel-head pack-cover">
               <div>
-                <h2>Cover {c.no}: {c.name}</h2>
-                <p className="xsmall muted row">{live.filter((x) => x.state === 'ready').length} of {live.length} ready{n === 0 && pack.covers_source && <Source cite={pack.covers_source} />}</p>
+                <h2>{tx('Cover {no}: {name}', { no: c.no, name: c.name })}</h2>
+                <p className="xsmall muted row">{tx('{done} of {live} ready', { done: live.filter((x) => x.state === 'ready').length, live: live.length })}{n === 0 && pack.covers_source && <Source cite={pack.covers_source} />}</p>
               </div>
-              <Button size="sm" icon={Download} loading={busy === c.no} busyLabel="Making PDF…" disabled={!filled} onClick={() => download(c.no, { format: 'pdf', cover: c.no }, `${fileName(t)}_${c.folder}${done ? '' : '_NOT_COMPLETE'}.pdf`)}>One PDF</Button>
+              <Button size="sm" icon={Download} loading={busy === c.no} busyLabel={tx('Making PDF…')} disabled={!filled} onClick={() => download(c.no, { format: 'pdf', cover: c.no }, `${fileName(t)}_${c.folder}${done ? '' : '_NOT_COMPLETE'}.pdf`)}>{tx('One PDF')}</Button>
             </div>
-            {items.length === 0 ? <p className="panel-body small muted">Nothing found for this cover. Add what the portal asks for.</p>
+            {items.length === 0 ? <p className="panel-body small muted">{tx('Nothing found for this cover. Add what the portal asks for.')}</p>
               : <ul className="pack-list">{items.map((x) => <PackItem key={x.id} tenderId={t.id} item={x} onPreview={setPreview} />)}</ul>}
-            <div className="pack-add"><UploadButton tenderId={t.id} cover={c.no} label="Add another paper" variant="ghost" /></div>
+            <div className="pack-add"><UploadButton tenderId={t.id} cover={c.no} label={tx('Add another paper')} variant="ghost" /></div>
           </section>
         );
       })}
@@ -162,12 +163,12 @@ function EarlierVersions({ t }) {
   if (list.length < 1) return null;
   return (
     <details className="panel pack-old">
-      <summary>Earlier versions in Word ({list.length})</summary>
+      <summary>{tx('Earlier versions in Word ({list})', { list: list.length })}</summary>
       <ul className="pack-files">
         {list.map((d) => (
           <li key={d.id}>
-            <span>Version {d.version_num} <span className="faint">· {formatStamp(d.created_at)}</span></span>
-            <Button size="sm" variant="ghost" icon={Download} onClick={() => api.downloadDocxFile(t.id, d.id, `${fileName(t)}_v${d.version_num}.docx`).catch((e) => toast(e.message, 'error'))}>Download</Button>
+            <span>{tx('Version {version_num}', { version_num: d.version_num })} <span className="faint">· {formatStamp(d.created_at)}</span></span>
+            <Button size="sm" variant="ghost" icon={Download} onClick={() => api.downloadDocxFile(t.id, d.id, `${fileName(t)}_v${d.version_num}.docx`).catch((e) => toast(e.message, 'error'))}>{tx('Download')}</Button>
           </li>
         ))}
       </ul>

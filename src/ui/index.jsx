@@ -151,6 +151,8 @@ const STAMPS = {
   NOT_CHECKED: { tone: 'none', label: msg('Not checked'), Icon: CircleHelp },
 };
 
+export const verdictLabel = (verdict) => tx((STAMPS[verdict] || STAMPS.NOT_CHECKED).label);
+
 export function VerdictStamp({ verdict, size, land }) {
   const s = STAMPS[verdict] || STAMPS.NOT_CHECKED;
   return (

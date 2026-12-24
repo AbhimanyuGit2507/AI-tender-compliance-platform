@@ -168,7 +168,7 @@ function AppLanguagePanel() {
     <section className="panel" aria-labelledby="st-app-language" id="language" ref={box}>
       <div className="panel-head"><h2 id="st-app-language">{tx('Language of the app')}</h2></div>
       <div className="panel-body">
-        <Field label={tx('Show menus, buttons and messages in')} hint={tx('Remembered on this device. The tender screens and Ask are translated; Billing and some other pages are still in English.')}>
+        <Field label={tx('Show menus, buttons and messages in')} hint={tx('Remembered on this device. Tenders, the bid file and Ask are translated. Company, Find, Billing and some notes from our checks are still in English.')}>
           {(p) => (
             <select className="select" value={chosen} onChange={(e) => setAppLanguage(e.target.value)} {...p}>
               {APP_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}

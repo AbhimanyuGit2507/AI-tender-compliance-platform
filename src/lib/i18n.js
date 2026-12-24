@@ -66,6 +66,14 @@ const COUNT = {
   tender: [msg('{n} tender'), msg('{n} tenders')],
   day: [msg('{n} day'), msg('{n} days')],
   guarantee: [msg('{n} guarantee'), msg('{n} guarantees')],
+  paper: [msg('{n} paper'), msg('{n} papers')],
+  blank: [msg('{n} blank'), msg('{n} blanks')],
+  item: [msg('{n} item'), msg('{n} items')],
+  rate: [msg('{n} rate'), msg('{n} rates')],
+  change: [msg('{n} change'), msg('{n} changes')],
+  note: [msg('{n} note'), msg('{n} notes')],
+  point: [msg('{n} point'), msg('{n} points')],
+  check: [msg('{n} check'), msg('{n} checks')],
 };
 const grouped = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
 

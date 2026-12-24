@@ -47,7 +47,7 @@ describe('the translated texts', () => {
     for (const [en, said] of Object.entries(texts)) {
       expect(slots(said), en).toEqual(slots(en));
       // Only names and units may stay in Latin letters.
-      if (!SCRIPT[code].test(said)) expect(['EMD', 'BOQ', '{size} MB']).toContain(en);
+      if (!SCRIPT[code].test(said)) expect(['EMD', 'BOQ', 'GST', '{size} MB']).toContain(en);
     }
   });
 });
