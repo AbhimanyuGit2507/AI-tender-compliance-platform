@@ -17,6 +17,7 @@ import { closingInfo, formatINRShort } from '../lib/format';
 import { GLOSSARY } from '../lib/glossary';
 import { creditsText } from '../lib/costState';
 import { Thinking } from './Working';
+import { msg, tx } from '../lib/i18n';
 
 export { Thinking, Working } from './Working';
 
@@ -49,7 +50,7 @@ export function Button({
       {loading ? <span className="spinner" aria-hidden="true" /> : Icon ? <Icon aria-hidden="true" /> : null}
       {loading && busyLabel ? <Thinking label={busyLabel} /> : children}
       {!(loading && busyLabel) && typeof cost === 'number' && (
-        <span className="btn-cost">· {cost === 0 ? 'free' : creditsText(cost)}</span>
+        <span className="btn-cost">· {cost === 0 ? tx('free') : creditsText(cost)}</span>
       )}
       {!(loading && busyLabel) && cost && typeof cost === 'object' && (
         <span className="btn-cost">
@@ -139,15 +140,15 @@ export function Badge({ tone, icon: Icon, children, className }) {
 }
 
 const STAMPS = {
-  ELIGIBLE: { tone: 'pass', label: 'Eligible', Icon: CheckCircle2 },
-  QUALIFIED: { tone: 'pass', label: 'Likely eligible', Icon: CheckCircle2 },
-  NOT_ELIGIBLE: { tone: 'fail', label: 'Not eligible', Icon: XCircle },
-  DISQUALIFIED: { tone: 'fail', label: 'Likely not eligible', Icon: XCircle },
-  CONDITIONALLY_ELIGIBLE: { tone: 'warn', label: 'Check needed', Icon: AlertTriangle },
-  NEEDS_REVIEW: { tone: 'warn', label: 'Check clauses', Icon: AlertTriangle },
-  PROFILE_INCOMPLETE: { tone: 'none', label: 'Add company details', Icon: CircleHelp },
-  NEEDS_PROFILE: { tone: 'none', label: 'Add company details', Icon: CircleHelp },
-  NOT_CHECKED: { tone: 'none', label: 'Not checked', Icon: CircleHelp },
+  ELIGIBLE: { tone: 'pass', label: msg('Eligible'), Icon: CheckCircle2 },
+  QUALIFIED: { tone: 'pass', label: msg('Likely eligible'), Icon: CheckCircle2 },
+  NOT_ELIGIBLE: { tone: 'fail', label: msg('Not eligible'), Icon: XCircle },
+  DISQUALIFIED: { tone: 'fail', label: msg('Likely not eligible'), Icon: XCircle },
+  CONDITIONALLY_ELIGIBLE: { tone: 'warn', label: msg('Check needed'), Icon: AlertTriangle },
+  NEEDS_REVIEW: { tone: 'warn', label: msg('Check clauses'), Icon: AlertTriangle },
+  PROFILE_INCOMPLETE: { tone: 'none', label: msg('Add company details'), Icon: CircleHelp },
+  NEEDS_PROFILE: { tone: 'none', label: msg('Add company details'), Icon: CircleHelp },
+  NOT_CHECKED: { tone: 'none', label: msg('Not checked'), Icon: CircleHelp },
 };
 
 export function VerdictStamp({ verdict, size, land }) {
@@ -155,7 +156,7 @@ export function VerdictStamp({ verdict, size, land }) {
   return (
     <span className={cx('stamp', `stamp-${s.tone}`, size === 'sm' && 'stamp-sm', land && 'stamp-land')}>
       <s.Icon aria-hidden="true" />
-      {s.label}
+      {tx(s.label)}
     </span>
   );
 }
@@ -174,7 +175,7 @@ export function Countdown({ at, showWhen }) {
   );
 }
 
-export function Money({ value, fallback = 'Not found', short = true }) {
+export function Money({ value, fallback = tx('Not found'), short = true }) {
   const text = short ? formatINRShort(value) : formatINRShort(value);
   return <span className={cx('money', !text && 'faint')}>{text || fallback}</span>;
 }
@@ -198,7 +199,7 @@ export function Steps({ steps }) {
             {s.state === 'done' ? <Check /> : s.state === 'failed' ? <X /> : s.state === 'active' ? <span className="spinner" /> : null}
           </span>
           <span>{s.label}</span>
-          <span className="visually-hidden">{s.state === 'done' ? 'done' : s.state === 'active' ? 'in progress' : s.state === 'failed' ? 'failed' : 'waiting'}</span>
+          <span className="visually-hidden">{tx(s.state === 'done' ? 'done' : s.state === 'active' ? 'in progress' : s.state === 'failed' ? 'failed' : 'waiting')}</span>
         </li>
       ))}
     </ol>
@@ -230,13 +231,13 @@ export function EmptyState({ icon: Icon, title, children, actions }) {
   );
 }
 
-export function ErrorState({ title = 'This didn’t load.', error, onRetry }) {
+export function ErrorState({ title = tx('This didn’t load.'), error, onRetry }) {
   return (
     <div className="empty" role="alert">
       <AlertCircle aria-hidden="true" />
       <h3>{title}</h3>
-      <p>{error?.message || 'Check your connection and try again.'}</p>
-      {onRetry && <Button icon={RotateCcw} onClick={onRetry}>Try again</Button>}
+      <p>{error?.message || tx('Check your connection and try again.')}</p>
+      {onRetry && <Button icon={RotateCcw} onClick={onRetry}>{tx('Try again')}</Button>}
     </div>
   );
 }
@@ -247,7 +248,7 @@ export function Skeleton({ h = 16, w = '100%', className }) {
 
 export function SkeletonList({ rows = 3, h = 72 }) {
   return (
-    <div className="stack-sm" aria-busy="true" aria-label="Loading">
+    <div className="stack-sm" aria-busy="true" aria-label={tx('Loading')}>
       {Array.from({ length: rows }, (_, i) => <Skeleton key={i} h={h} />)}
     </div>
   );
@@ -307,7 +308,7 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
             <h2 id={titleId}>{title}</h2>
             {description && <p className="muted small">{description}</p>}
           </div>
-          {onClose && <IconButton label="Close" icon={X} onClick={onClose} />}
+          {onClose && <IconButton label={tx('Close')} icon={X} onClick={onClose} />}
         </div>
         <div className="dialog-body">{children}</div>
         {footer && <div className="dialog-foot">{footer}</div>}
@@ -328,7 +329,7 @@ export function Sheet({ open, onClose, title, children, actions }) {
           <h2 id={titleId} style={{ fontSize: 'var(--t-lg)' }}>{title}</h2>
           <div className="row">
             {actions}
-            <IconButton label="Close" icon={X} onClick={onClose} />
+            <IconButton label={tx('Close')} icon={X} onClick={onClose} />
           </div>
         </div>
         <div className="sheet-body">{children}</div>
@@ -402,7 +403,7 @@ export function ToastProvider({ children }) {
           <div key={t.id} className={cx('toast', `toast-${t.tone}`)} role={t.tone === 'error' ? 'alert' : 'status'}>
             {t.tone === 'error' ? <AlertCircle aria-hidden="true" /> : t.tone === 'info' ? <Info aria-hidden="true" /> : <CheckCircle2 aria-hidden="true" />}
             <span>{t.message}</span>
-            <IconButton label="Dismiss" icon={X} onClick={() => remove(t.id)} />
+            <IconButton label={tx('Dismiss')} icon={X} onClick={() => remove(t.id)} />
           </div>
         ))}
       </div>

@@ -2,11 +2,12 @@ import { Link } from 'react-router-dom';
 import { Check, AlertCircle, AlertTriangle, FileWarning, Languages, Plus, Search, Building2, MapPin, Landmark } from 'lucide-react';
 import { Button, Countdown, EmptyState, ErrorState, Money, SkeletonList } from '../ui';
 import { useCredits, useDiscoveryFeed, useTenders, useVault } from '../data/hooks';
-import { closingInfo, formatDate, formatINRShort, pluralize, titleCaseSlug } from '../lib/format';
+import { closingInfo, formatDate, formatINRShort, titleCaseSlug } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import { useInstrumentSummary } from '../data/phase2';
 import { useShell } from '../app/shellContext';
 import { NextActionButton, TenderStatus } from './shared/TenderBits';
+import { tx, txCount } from '../lib/i18n';
 import './screens.css';
 
 const ACTIVE = ['new', 'reviewing', 'preparing'];
@@ -14,15 +15,15 @@ const ACTIVE = ['new', 'reviewing', 'preparing'];
 function setupSteps(vault, tenders) {
   const v = vault || {};
   return [
-    { label: 'Add company details (name, GSTIN, PAN)', done: Boolean(v.company_name && v.gstin && v.pan), to: '/company/details' },
-    { label: 'Add turnover for the last 3 years', done: (v.turnovers || []).length >= 3, to: '/company/finances' },
-    { label: 'Add at least one completed work', done: (v.projects || []).length >= 1, to: '/company/works' },
-    { label: 'Add your first tender', done: (tenders || []).length >= 1, to: null },
+    { label: tx('Add company details (name, GSTIN, PAN)'), done: Boolean(v.company_name && v.gstin && v.pan), to: '/company/details' },
+    { label: tx('Add turnover for the last 3 years'), done: (v.turnovers || []).length >= 3, to: '/company/finances' },
+    { label: tx('Add at least one completed work'), done: (v.projects || []).length >= 1, to: '/company/works' },
+    { label: tx('Add your first tender'), done: (tenders || []).length >= 1, to: null },
   ];
 }
 
 export default function Today() {
-  useTitle('Today');
+  useTitle(tx('Today'));
   const tenders = useTenders();
   const vault = useVault();
   const credits = useCredits();
@@ -47,7 +48,7 @@ export default function Today() {
     .sort((a, b) => (a.closingAt ? new Date(a.closingAt) : Infinity) - (b.closingAt ? new Date(b.closingAt) : Infinity));
   const closingSoon = open.slice(0, 6);
 
-  const LETTER = { first_request: 'Ask for it back', reminder: 'Send a reminder', escalation: 'Escalate' };
+  const LETTER = { first_request: tx('Ask for it back'), reminder: tx('Send a reminder'), escalation: tx('Escalate') };
   const attention = [
     ...(instruments.data?.stuck?.items || [])
       .filter((i) => LETTER[i.next_letter] && (i.overdue || i.days_waiting >= 30))
@@ -55,8 +56,8 @@ export default function Today() {
         key: `e-${i.id}`,
         tone: 'warn',
         icon: Landmark,
-        title: `${formatINRShort(i.amount_inr)} ${i.kind === 'emd' ? 'EMD' : 'guarantee'} not returned`,
-        body: `${i.tender_title || i.authority || 'Tender'}. Waiting ${pluralize(i.days_waiting, 'day')}${i.due_on ? `, due back ${formatDate(i.due_on)}` : ''}.`,
+        title: tx(i.kind === 'emd' ? 'EMD of {amount} not returned' : 'Guarantee of {amount} not returned', { amount: formatINRShort(i.amount_inr) }),
+        body: `${i.tender_title || i.authority || tx('Tender')}. ${tx('Waiting {days}.', { days: txCount(i.days_waiting, 'day') })}${i.due_on ? ` ${tx('Due back {date}.', { date: formatDate(i.due_on) })}` : ''}`,
         to: '/instruments',
         cta: LETTER[i.next_letter],
       })),
@@ -64,19 +65,19 @@ export default function Today() {
       key: `l-${t.id}`,
       tone: 'warn',
       icon: Languages,
-      title: `“${t.title}” is waiting for you`,
-      body: 'The notice is in another language. Choose how we should read it.',
+      title: tx('“{title}” is waiting for you', { title: t.title }),
+      body: tx('The notice is in another language. Choose how we should read it.'),
       to: `/tenders/${t.id}/overview`,
-      cta: 'Choose',
+      cta: tx('Choose'),
     })),
     ...list.filter((t) => t.failed).map((t) => ({
       key: `f-${t.id}`,
       tone: 'fail',
       icon: AlertCircle,
-      title: `We couldn’t read “${t.title}”`,
-      body: t.failureReason || 'Upload the tender document again.',
+      title: tx('We couldn’t read “{title}”', { title: t.title }),
+      body: t.failureReason || tx('Upload the tender document again.'),
       to: `/tenders/${t.id}/overview`,
-      cta: 'Open',
+      cta: tx('Open'),
     })),
     ...list
       .filter((t) => ACTIVE.includes(t.stage) && t.unlocked.includes('eligibility') && t.verdict === 'NOT_ELIGIBLE' && t.blockers.length)
@@ -84,10 +85,10 @@ export default function Today() {
         key: `b-${t.id}`,
         tone: 'warn',
         icon: AlertTriangle,
-        title: `“${t.title}” has a blocker`,
+        title: tx('“{title}” has a blocker', { title: t.title }),
         body: t.blockers[0],
         to: `/tenders/${t.id}/eligibility`,
-        cta: 'See fix',
+        cta: tx('See fix'),
       })),
     ...(vault.data?.documents || [])
       .filter((d) => {
@@ -98,10 +99,10 @@ export default function Today() {
         key: `d-${d.id}`,
         tone: 'warn',
         icon: FileWarning,
-        title: `${d.doc_type || d.filename} ${closingInfo(d.expiry_date).tone === 'closed' ? 'has expired' : 'expires soon'}`,
-        body: `Valid until ${formatDate(d.expiry_date)}. Upload the renewed copy before your next bid.`,
+        title: tx(closingInfo(d.expiry_date).tone === 'closed' ? '{paper} has expired' : '{paper} expires soon', { paper: d.doc_type || d.filename }),
+        body: tx('Valid until {expiry_date}. Upload the renewed copy before your next bid.', { expiry_date: formatDate(d.expiry_date) }),
         to: '/company/documents',
-        cta: 'Update',
+        cta: tx('Update'),
       })),
   ];
 
@@ -112,17 +113,17 @@ export default function Today() {
   const setup = doneCount < steps.length && (
     <section className="panel" aria-labelledby="setup-h">
       <div className="panel-head">
-        <h2 id="setup-h">Get ready to check eligibility</h2>
-        <span className="small muted">{doneCount} of {steps.length} done</span>
+        <h2 id="setup-h">{tx('Get ready to check eligibility')}</h2>
+        <span className="small muted">{tx('{doneCount} of {steps} done', { doneCount, steps: steps.length })}</span>
       </div>
       <ol className="setup-list">
         {steps.map((s) => (
           <li key={s.label} className={`setup-item${s.done ? ' done' : ''}`}>
             <span className="setup-check" aria-hidden="true">{s.done && <Check />}</span>
-            <span className="setup-label grow">{s.label}<span className="visually-hidden">{s.done ? ' (done)' : ''}</span></span>
+            <span className="setup-label grow">{s.label}<span className="visually-hidden">{s.done ? tx(' (done)') : ''}</span></span>
             {!s.done && (s.to
-              ? <Button as={Link} to={s.to} size="sm">Add</Button>
-              : <Button size="sm" onClick={openAddTender}>Add</Button>)}
+              ? <Button as={Link} to={s.to} size="sm">{tx('Add')}</Button>
+              : <Button size="sm" onClick={openAddTender}>{tx('Add')}</Button>)}
           </li>
         ))}
       </ol>
@@ -133,9 +134,9 @@ export default function Today() {
     <div className="page">
       <div className="page-head">
         <div>
-          <p>{open.length ? `${pluralize(open.length, 'tender')} still open.` : 'No open tenders yet. Add one to start.'}</p>
+          <p>{open.length ? tx('{count} still open.', { count: txCount(open.length, 'tender') }) : tx('No open tenders yet. Add one to start.')}</p>
         </div>
-        <Button as={Link} to="/find" icon={Search}>Find tenders</Button>
+        <Button as={Link} to="/find" icon={Search}>{tx('Find tenders')}</Button>
       </div>
 
       <div className="today-grid">
@@ -144,7 +145,7 @@ export default function Today() {
 
           {attention.length > 0 && (
             <section className="panel" aria-labelledby="attn-h">
-              <div className="panel-head"><h2 id="attn-h">Needs attention</h2></div>
+              <div className="panel-head"><h2 id="attn-h">{tx('Needs attention')}</h2></div>
               <div className="ledger">
                 {attention.map((a) => (
                   <div key={a.key} className={`attention-item ${a.tone}`}>
@@ -162,16 +163,16 @@ export default function Today() {
 
           <section className="panel" aria-labelledby="closing-h">
             <div className="panel-head">
-              <h2 id="closing-h">Closing soon</h2>
-              <Link to="/tenders" className="link-btn">All my tenders</Link>
+              <h2 id="closing-h">{tx('Closing soon')}</h2>
+              <Link to="/tenders" className="link-btn">{tx('All my tenders')}</Link>
             </div>
             {closingSoon.length === 0 ? (
               <div className="panel-body">
                 <EmptyState
-                  title="No open tenders yet"
-                  actions={<><Button variant="primary" icon={Plus} onClick={openAddTender}>Upload a tender</Button><Button as={Link} to="/find" icon={Search}>Pick an open tender</Button></>}
+                  title={tx('No open tenders yet')}
+                  actions={<><Button variant="primary" icon={Plus} onClick={openAddTender}>{tx('Upload a tender')}</Button><Button as={Link} to="/find" icon={Search}>{tx('Pick an open tender')}</Button></>}
                 >
-                  Add the tender document (NIT) you are working on, or pick one from today’s open tenders.
+                  {tx('Add the tender document (NIT) you are working on, or pick one from today’s open tenders.')}
                 </EmptyState>
               </div>
             ) : (
@@ -183,7 +184,7 @@ export default function Today() {
                       <div className="t-meta">
                         <Countdown at={t.closingAt} />
                         {t.authority && <span><Building2 aria-hidden="true" />{t.authority}</span>}
-                        <span><Money value={t.value} fallback="Value not found" /></span>
+                        <span><Money value={t.value} fallback={tx('Value not found')} /></span>
                       </div>
                     </div>
                     <div className="t-side">
@@ -201,13 +202,13 @@ export default function Today() {
 
         <aside className="stack">
           <section className="panel panel-pad stack-sm" aria-labelledby="credits-h">
-            <h2 id="credits-h" className="label-h">Credits</h2>
+            <h2 id="credits-h" className="label-h">{tx('Credits')}</h2>
             <p className="balance">{typeof balance === 'number' ? balance.toLocaleString('en-IN') : '…'}</p>
             <p className="small muted">
-              {typeof balance === 'number' && `Enough to read about ${pluralize(Math.floor(balance / readCost), 'tender')}.`}
-              {credits.data?.dailyFreeAvailable && ' Your free read for today is available.'}
+              {typeof balance === 'number' && tx('Enough to read about {count}.', { count: txCount(Math.floor(balance / readCost), 'tender') })}
+              {credits.data?.dailyFreeAvailable && tx(' Your free read for today is available.')}
             </p>
-            <Button as={Link} to="/billing" size="sm">Buy credits</Button>
+            <Button as={Link} to="/billing" size="sm">{tx('Buy credits')}</Button>
           </section>
           <MoneyLocked />
           <BidRecord list={list} />
@@ -226,8 +227,8 @@ function NewMatches() {
   return (
     <section className="panel" aria-labelledby="matches-h">
       <div className="panel-head">
-        <h2 id="matches-h">New open tenders</h2>
-        <Link to="/find" className="link-btn">See all</Link>
+        <h2 id="matches-h">{tx('New open tenders')}</h2>
+        <Link to="/find" className="link-btn">{tx('See all')}</Link>
       </div>
       <div className="ledger">
         {items.map((t) => (
@@ -241,7 +242,7 @@ function NewMatches() {
           </Link>
         ))}
       </div>
-      <p className="small faint panel-body">Browsing is free. Reading a tender uses credits.</p>
+      <p className="small faint panel-body">{tx('Browsing is free. Reading a tender uses credits.')}</p>
     </section>
   );
 }
@@ -257,15 +258,15 @@ function BidRecord({ list }) {
   const avgGap = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null;
   return (
     <section className="panel panel-pad stack-sm" aria-labelledby="record-h">
-      <h2 id="record-h" className="label-h">Your bid record</h2>
+      <h2 id="record-h" className="label-h">{tx('Your bid record')}</h2>
       <dl className="record">
-        <div><dt>Won</dt><dd>{won}</dd></div>
-        <div><dt>Lost</dt><dd>{done.length - won}</dd></div>
-        <div><dt>Win rate</dt><dd>{Math.round((won / done.length) * 100)}%</dd></div>
+        <div><dt>{tx('Won')}</dt><dd>{won}</dd></div>
+        <div><dt>{tx('Lost')}</dt><dd>{done.length - won}</dd></div>
+        <div><dt>{tx('Win rate')}</dt><dd>{Math.round((won / done.length) * 100)}%</dd></div>
       </dl>
       {avgGap !== null && (
         <p className="small muted">
-          When you lost, you were on average {Math.abs(avgGap).toFixed(1)}% {avgGap >= 0 ? 'above' : 'below'} L1 ({gaps.length} {gaps.length === 1 ? 'tender' : 'tenders'} with prices recorded).
+          {tx(avgGap >= 0 ? 'When you lost, you were on average {gap}% above L1 ({tenders} with prices recorded).' : 'When you lost, you were on average {gap}% below L1 ({tenders} with prices recorded).', { gap: Math.abs(avgGap).toFixed(1), tenders: txCount(gaps.length, 'tender') })}
         </p>
       )}
     </section>
@@ -279,14 +280,14 @@ function MoneyLocked() {
   if (q.isError || !d || !(d.count_active > 0 || d.refund_due_inr > 0)) return null;
   return (
     <section className="panel panel-pad stack-sm" aria-labelledby="locked-h">
-      <h2 id="locked-h" className="label-h">EMD and guarantees</h2>
+      <h2 id="locked-h" className="label-h">{tx('EMD and guarantees')}</h2>
       <p className="balance">{formatINRShort(d.locked_inr) || '₹0'}</p>
       <p className="small muted">
-        Locked with departments.
-        {d.refund_due_inr > 0 && <> <span className="text-warn strong">{formatINRShort(d.refund_due_inr)} refund due.</span></>}
-        {d.expiring_30d?.length > 0 && ` ${pluralize(d.expiring_30d.length, 'guarantee')} expiring in 30 days.`}
+        {tx('Locked with departments.')}
+        {d.refund_due_inr > 0 && <> <span className="text-warn strong">{tx('{refund_due_inr} refund due.', { refund_due_inr: formatINRShort(d.refund_due_inr) })}</span></>}
+        {d.expiring_30d?.length > 0 && tx(' {count} expiring in 30 days.', { count: txCount(d.expiring_30d.length, 'guarantee') })}
       </p>
-      <Button as={Link} to="/instruments" size="sm">Open ledger</Button>
+      <Button as={Link} to="/instruments" size="sm">{tx('Open ledger')}</Button>
     </section>
   );
 }

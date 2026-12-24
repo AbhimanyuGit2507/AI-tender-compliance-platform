@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { LogOut } from 'lucide-react';
 import { Button, ErrorState, Field, Notice, SkeletonList, useToast } from '../ui';
@@ -7,6 +7,7 @@ import { useEmailPrefs, useUpdateEmailPrefs } from '../data/company';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useTitle } from '../lib/useTitle';
+import { APP_LANGUAGES, appLanguage, onAppLanguage, setAppLanguage, tx } from '../lib/i18n';
 import api from '../services/api';
 import { Team } from './settings/Team';
 
@@ -157,6 +158,28 @@ function Appearance() {
   );
 }
 
+/** The language of menus, buttons and messages. Names of languages are in their own script, so anyone can find theirs. */
+function AppLanguagePanel() {
+  const chosen = useSyncExternalStore(onAppLanguage, appLanguage);
+  const box = useRef(null);
+  const { hash } = useLocation();
+  useEffect(() => { if (hash === '#language') box.current?.scrollIntoView?.({ block: 'center' }); }, [hash]);
+  return (
+    <section className="panel" aria-labelledby="st-app-language" id="language" ref={box}>
+      <div className="panel-head"><h2 id="st-app-language">{tx('Language of the app')}</h2></div>
+      <div className="panel-body">
+        <Field label={tx('Show menus, buttons and messages in')} hint={tx('Remembered on this device. The tender screens and Ask are translated; Billing and some other pages are still in English.')}>
+          {(p) => (
+            <select className="select" value={chosen} onChange={(e) => setAppLanguage(e.target.value)} {...p}>
+              {APP_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
+            </select>
+          )}
+        </Field>
+      </div>
+    </section>
+  );
+}
+
 function ChannelAndLanguagePrefs() {
   const [phone, setPhone] = useState('');
   const [optIn, setOptIn] = useState(false);
@@ -208,7 +231,7 @@ function ChannelAndLanguagePrefs() {
 
   return (
     <section className="panel" aria-labelledby="st-whatsapp">
-      <div className="panel-head"><h2 id="st-whatsapp">WhatsApp and language</h2></div>
+      <div className="panel-head"><h2 id="st-whatsapp">WhatsApp</h2></div>
       <form className="panel-body stack" onSubmit={onSave} noValidate>
         {loading ? (
           <SkeletonList rows={2} h={38} />
@@ -238,7 +261,7 @@ function ChannelAndLanguagePrefs() {
                 <span className="xsmall faint">Deadline reminders, corrigenda, papers and guarantees about to expire, tender and bid file ready, low credits.</span>
               </span>
             </label>
-            <Field label="Language" hint="Used for tender summaries, answers to your questions and WhatsApp messages.">
+            <Field label="Language of the messages">
               {(p) => (
                 <select className="input" value={lang} onChange={(e) => setLang(e.target.value)} {...p}>
                   <option value="en">English</option>
@@ -293,6 +316,7 @@ export default function Settings() {
         <Profile key={user?.display_name || ''} user={user} refreshUser={refreshUser} />
         <Team company={user?.company_name} />
         <EmailPrefs />
+        <AppLanguagePanel />
         <ChannelAndLanguagePrefs />
         <Appearance />
         <section className="panel" aria-labelledby="st-signout">

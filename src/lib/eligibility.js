@@ -1,11 +1,13 @@
 // Eligibility results grouped into decisions a contractor can act on.
 
+import { msg } from './i18n';
+
 export const BUCKETS = [
-  { id: 'gap', title: 'Real gaps', hint: 'You don’t meet these today. Mandatory ones can disqualify the bid.' },
-  { id: 'missing', title: 'Missing company paper', hint: 'Add the paper, then re-check. Re-checking is free.' },
-  { id: 'check', title: 'Check yourself', hint: 'We couldn’t decide these from the tender and your papers. Read the clause.' },
-  { id: 'met', title: 'Met', hint: 'Your company papers satisfy these.' },
-  { id: 'na', title: 'Not applicable', hint: 'Doesn’t apply to this bid, or changed by a corrigendum.' },
+  { id: 'gap', title: msg('Real gaps'), hint: msg('You don’t meet these today. Mandatory ones can disqualify the bid.') },
+  { id: 'missing', title: msg('Missing company paper'), hint: msg('Add the paper, then re-check. Re-checking is free.') },
+  { id: 'check', title: msg('Check yourself'), hint: msg('We couldn’t decide these from the tender and your papers. Read the clause.') },
+  { id: 'met', title: msg('Met'), hint: msg('Your company papers satisfy these.') },
+  { id: 'na', title: msg('Not applicable'), hint: msg('Doesn’t apply to this bid, or changed by a corrigendum.') },
 ];
 
 const BUCKET_OF = {

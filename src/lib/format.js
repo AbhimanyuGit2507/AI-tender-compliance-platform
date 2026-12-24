@@ -1,5 +1,7 @@
 // Formatting helpers. Money in Indian grouping, dates in IST. See UX_SPEC §4.
 
+import { tx, txCount } from './i18n';
+
 const IST = 'Asia/Kolkata';
 const inrFull = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
 
@@ -84,20 +86,20 @@ const indianDay = (ms) => Math.floor((ms + 5.5 * 3600000) / DAY);
  */
 export function closingInfo(value, now = Date.now()) {
   const d = toDate(value);
-  if (!d) return { label: 'Closing date not found', tone: 'none', days: null, when: null };
+  if (!d) return { label: tx('Closing date not found'), tone: 'none', days: null, when: null };
   const dateOnly = NO_TIME.test(value);
   const end = dateOnly ? d.getTime() + DAY - 1000 : d.getTime(); // only a date: open the whole of that day
   const when = formatDateTime(value);
   if (end < now) {
     const ago = Math.floor((now - end) / DAY);
-    return { label: ago === 0 ? 'Closed today' : `Closed ${ago} day${ago === 1 ? '' : 's'} ago`, tone: 'closed', days: -ago, when };
+    return { label: ago === 0 ? tx('Closed today') : tx('Closed {days} ago', { days: txCount(ago, 'day') }), tone: 'closed', days: -ago, when };
   }
   const days = indianDay(end) - indianDay(now);
   if (days === 0) {
     const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: IST }).toLowerCase();
-    return { label: dateOnly ? 'Closes today' : `Closes today at ${time}`, tone: 'soon', days: 0, when };
+    return { label: dateOnly ? tx('Closes today') : tx('Closes today at {time}', { time }), tone: 'soon', days: 0, when };
   }
-  return { label: `Closes in ${days} day${days === 1 ? '' : 's'}`, tone: days <= 3 ? 'soon' : 'calm', days, when };
+  return { label: tx('Closes in {days}', { days: txCount(days, 'day') }), tone: days <= 3 ? 'soon' : 'calm', days, when };
 }
 
 export function titleCaseSlug(slug) {

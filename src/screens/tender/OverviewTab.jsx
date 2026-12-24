@@ -9,14 +9,16 @@ import { useOpenPage } from './pdfContext';
 import { CitationChip } from './CitationChip';
 import { Localized } from './Localized';
 import { useTr } from '../../data/localized';
+import { tx } from '../../lib/i18n';
 
-const NF = <span className="not-found">Not found in document</span>;
+const NotFound = () => <span className="not-found">{tx('Not found in document')}</span>;
+const NF = <NotFound />;
 
 export function PageChip({ page, text }) {
   const open = useOpenPage();
   if (!page) return null;
   return (
-    <button type="button" className="page-chip" onClick={() => open(page, text)} aria-label={`Open page ${page}`}>
+    <button type="button" className="page-chip" onClick={() => open(page, text)} aria-label={tx('Open page {page}', { page })}>
       <FileText aria-hidden="true" />p. {page}
     </button>
   );
@@ -44,9 +46,9 @@ export function Coverage({ c }) {
   const missed = Array.isArray(c.pages_unreadable) ? c.pages_unreadable : [];
   return (
     <Notice tone="warn">
-      <span className="strong">We read {c.pages_read} of {c.pages_total} pages.</span>{' '}
-      {missed.length > 0 && `Check ${missed.length === 1 ? 'page' : 'pages'} ${missed.slice(0, 12).join(', ')}${missed.length > 12 ? ` and ${missed.length - 12} more` : ''} yourself. `}
-      A clause on a page we couldn’t read is not in this summary or in your eligibility check.
+      <span className="strong">{tx('We read {pages_read} of {pages_total} pages.', { pages_read: c.pages_read, pages_total: c.pages_total })}</span>{' '}
+      {missed.length > 0 && `${tx(missed.length === 1 ? 'Check page {pages} yourself.' : missed.length > 12 ? 'Check pages {pages} and {more} more yourself.' : 'Check pages {pages} yourself.', { pages: missed.slice(0, 12).join(', '), more: missed.length - 12 })} `}
+      {tx('A clause on a page we couldn’t read is not in this summary or in your eligibility check.')}
     </Notice>
   );
 }
@@ -63,12 +65,12 @@ function Overview({ t }) {
   const cites = s.citations && typeof s.citations === 'object' ? s.citations : {};
   const amended = s.corrigendum_values || {};
   const note = (key, column = key) => (amended[column] ? undefined : s.fact_notes?.[key]);
-  const orUnclear = (value, text, show) => (!value && text ? 'Check the notice' : show(value));
+  const orUnclear = (value, text, show) => (!value && text ? tx('Check the notice') : show(value));
   const scope = s.detailed_scope || s.summary;
   const flags = Array.isArray(s.red_flags) ? s.red_flags : [];
   const docs = Array.isArray(s.key_documents_required) ? s.key_documents_required : [];
   const cover = t.evaluationType
-    ? /two|2/i.test(t.evaluationType) ? 'Two cover (technical, then price)' : /single|1/i.test(t.evaluationType) ? 'Single cover' : t.evaluationType
+    ? /two|2/i.test(t.evaluationType) ? tx('Two cover (technical, then price)') : /single|1/i.test(t.evaluationType) ? tx('Single cover') : t.evaluationType
     : null;
 
   return (
@@ -77,18 +79,18 @@ function Overview({ t }) {
         <Coverage c={s.read_coverage} />
         <section className="panel">
           <div className="panel-head">
-            <h2>What the work is</h2>
+            <h2>{tx('What the work is')}</h2>
           </div>
           <div className="panel-body">
-            {scope ? <p className="prose">{tr(scope)}</p> : <p className="not-found">We couldn’t find a scope of work in this document.</p>}
-            {s.location && !/^india$/i.test(s.location.trim()) && <p className="small muted mt-3">Location: {s.location}</p>}
+            {scope ? <p className="prose">{tr(scope)}</p> : <p className="not-found">{tx('We couldn’t find a scope of work in this document.')}</p>}
+            {s.location && !/^india$/i.test(s.location.trim()) && <p className="small muted mt-3">{tx('Location: {location}', { location: s.location })}</p>}
           </div>
         </section>
 
         <section className="panel">
           <div className="panel-head">
-            <h2>Risks we found</h2>
-            <span className="small muted">{flags.length || 'None'}</span>
+            <h2>{tx('Risks we found')}</h2>
+            <span className="small muted">{flags.length || tx('None')}</span>
           </div>
           {flags.length ? (
             <div>
@@ -105,50 +107,50 @@ function Overview({ t }) {
               })}
             </div>
           ) : (
-            <p className="panel-body small muted">No unusual clauses found. Still read the special conditions before you bid.</p>
+            <p className="panel-body small muted">{tx('No unusual clauses found. Still read the special conditions before you bid.')}</p>
           )}
         </section>
 
         <section className="panel">
           <div className="panel-head">
-            <h2>Documents to submit</h2>
-            <Link to={`/tenders/${t.id}/documents`} className="link-btn">See checklist</Link>
+            <h2>{tx('Documents to submit')}</h2>
+            <Link to={`/tenders/${t.id}/documents`} className="link-btn">{tx('See checklist')}</Link>
           </div>
           <p className="panel-body small">
-            {docs.length ? `${docs.length} documents are listed in the tender.` : 'No document list found. Check the NIT’s “documents to be uploaded” section.'}
+            {docs.length ? tx('{docs} documents are listed in the tender.', { docs: docs.length }) : tx('No document list found. Check the NIT’s “documents to be uploaded” section.')}
           </p>
         </section>
       </div>
 
       <div className="stack">
         <section className="panel">
-          <div className="panel-head"><h2>Key dates</h2></div>
+          <div className="panel-head"><h2>{tx('Key dates')}</h2></div>
           <dl className="kv">
-            <dt>Published</dt><dd>{when(s.publish_date)}</dd>
-            <dt>Pre-bid meeting</dt><dd>{when(s.pre_bid_meeting_date)}<FactCite c={cites.pre_bid_meeting} /></dd>
-            <dt>Bid closes</dt><dd>{orUnclear(t.closingAt || s.closing_date_text, note('closing_at'), when)}<FactCite c={cites.closing_at} /><FactNote text={note('closing_at')} /></dd>
-            <dt>Bid opens</dt><dd>{when(s.bid_opening_date || s.opening_date)}<FactCite c={cites.bid_opening} /></dd>
+            <dt>{tx('Published')}</dt><dd>{when(s.publish_date)}</dd>
+            <dt>{tx('Pre-bid meeting')}</dt><dd>{when(s.pre_bid_meeting_date)}<FactCite c={cites.pre_bid_meeting} /></dd>
+            <dt>{tx('Bid closes')}</dt><dd>{orUnclear(t.closingAt || s.closing_date_text, note('closing_at'), when)}<FactCite c={cites.closing_at} /><FactNote text={note('closing_at')} /></dd>
+            <dt>{tx('Bid opens')}</dt><dd>{when(s.bid_opening_date || s.opening_date)}<FactCite c={cites.bid_opening} /></dd>
           </dl>
         </section>
 
         <section className="panel">
-          <div className="panel-head"><h2>Money</h2></div>
+          <div className="panel-head"><h2>{tx('Money')}</h2></div>
           <dl className="kv">
-            <dt>Estimated value</dt><dd>{orUnclear(t.value, note('estimated_value', 'estimated_value_inr'), money)}<FactCite c={cites.estimated_value} /><FactNote text={note('estimated_value', 'estimated_value_inr')} /></dd>
-            <dt><Term k="emd">EMD</Term></dt><dd>{orUnclear(t.emd, note('emd', 'emd_inr'), money)}<FactCite c={cites.emd} /> <EmdLink t={t} /><FactNote text={note('emd', 'emd_inr')} /></dd>
-            <dt>Tender fee</dt><dd>{s.tender_fee_display || money(s.tender_fee_inr)}<FactCite c={cites.tender_fee} /><FactNote text={note('tender_fee', 'tender_fee_inr')} /></dd>
-            <dt><Term k="pbg">Performance security</Term></dt><dd>{t.pbgPercent ? `${t.pbgPercent}% of contract value` : NF}<FactCite c={cites.pbg} /></dd>
+            <dt>{tx('Estimated value')}</dt><dd>{orUnclear(t.value, note('estimated_value', 'estimated_value_inr'), money)}<FactCite c={cites.estimated_value} /><FactNote text={note('estimated_value', 'estimated_value_inr')} /></dd>
+            <dt><Term k="emd">{tx('EMD')}</Term></dt><dd>{orUnclear(t.emd, note('emd', 'emd_inr'), money)}<FactCite c={cites.emd} /> <EmdLink t={t} /><FactNote text={note('emd', 'emd_inr')} /></dd>
+            <dt>{tx('Tender fee')}</dt><dd>{s.tender_fee_display || money(s.tender_fee_inr)}<FactCite c={cites.tender_fee} /><FactNote text={note('tender_fee', 'tender_fee_inr')} /></dd>
+            <dt><Term k="pbg">{tx('Performance security')}</Term></dt><dd>{t.pbgPercent ? tx('{pbgPercent}% of contract value', { pbgPercent: t.pbgPercent }) : NF}<FactCite c={cites.pbg} /></dd>
           </dl>
         </section>
 
         <section className="panel">
-          <div className="panel-head"><h2>Contract</h2></div>
+          <div className="panel-head"><h2>{tx('Contract')}</h2></div>
           <dl className="kv">
-            <dt>Period</dt><dd>{t.contractYears ? `${t.contractYears} ${t.contractYears === 1 ? 'year' : 'years'}` : NF}</dd>
-            <dt><Term k="cover">Bid type</Term></dt><dd>{val(cover)}</dd>
-            <dt>Bid valid for</dt><dd>{s.bid_validity_days ? `${s.bid_validity_days} days` : NF}</dd>
-            <dt>Defect liability</dt><dd>{s.defect_liability_months ? `${s.defect_liability_months} months` : NF}</dd>
-            <dt>Category</dt><dd>{val(s.tender_category)}</dd>
+            <dt>{tx('Period')}</dt><dd>{t.contractYears ? tx(t.contractYears === 1 ? '{n} year' : '{n} years', { n: t.contractYears }) : NF}</dd>
+            <dt><Term k="cover">{tx('Bid type')}</Term></dt><dd>{val(cover)}</dd>
+            <dt>{tx('Bid valid for')}</dt><dd>{s.bid_validity_days ? tx('{bid_validity_days} days', { bid_validity_days: s.bid_validity_days }) : NF}</dd>
+            <dt>{tx('Defect liability')}</dt><dd>{s.defect_liability_months ? tx('{defect_liability_months} months', { defect_liability_months: s.defect_liability_months }) : NF}</dd>
+            <dt>{tx('Category')}</dt><dd>{val(s.tender_category)}</dd>
           </dl>
         </section>
       </div>
@@ -165,9 +167,9 @@ function EmdLink({ t }) {
   return (
     <>
       {emd ? (
-        <Link to="/instruments" className="link-btn small">Recorded</Link>
+        <Link to="/instruments" className="link-btn small">{tx('Recorded')}</Link>
       ) : (
-        <button type="button" className="link-btn small" onClick={() => setOpen(true)}>Record EMD paid</button>
+        <button type="button" className="link-btn small" onClick={() => setOpen(true)}>{tx('Record EMD paid')}</button>
       )}
       {open && <InstrumentDialog open tenderId={t.id} defaultAmount={t.emd} onClose={() => setOpen(false)} />}
     </>

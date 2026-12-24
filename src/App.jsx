@@ -6,6 +6,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider, Button } from './ui';
 import ServerWakingBanner from './components/common/ServerWakingBanner';
 import { AppShell } from './app/AppShell';
+import { AppLanguage } from './app/AppLanguage';
 import { SITE } from './lib/site';
 
 const Landing = lazy(() => import('./screens/public/Landing'));
@@ -129,6 +130,7 @@ export default function App() {
             <BrowserRouter>
               <RouteBoundary>
                 <Suspense fallback={<PageLoading />}>
+                <AppLanguage>
                 <Routes>
                   {/* Public */}
                   <Route path="/" element={<Landing />} />
@@ -181,6 +183,7 @@ export default function App() {
 
                   <Route path="*" element={<NotFound />} />
                 </Routes>
+                </AppLanguage>
                 </Suspense>
               </RouteBoundary>
             </BrowserRouter>

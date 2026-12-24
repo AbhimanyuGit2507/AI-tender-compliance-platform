@@ -1,5 +1,6 @@
 // What the user sees while something takes time: words, time spent, time left and a bar. Never a bare spinner.
 import { useEffect, useRef, useState } from 'react';
+import { tx } from '../lib/i18n';
 import { formatSpan, guess, learnSpan, usualSeconds } from '../lib/waiting';
 
 /** Seconds since `running` became true (or since `from` seconds before now), ticking once a second. */
@@ -17,7 +18,7 @@ export function useElapsed(running = true, from = 0) {
 }
 
 /** "Thinking… 12 s": for work whose length nobody can know. */
-export function Thinking({ label = 'Thinking…', className = '' }) {
+export function Thinking({ label = tx('Thinking…'), className = '' }) {
   const seconds = useElapsed();
   return (
     <span className={`thinking ${className}`}>
@@ -50,7 +51,7 @@ export function Working({ label, kind = 'other', progress, note, className = '' 
     : g.percent;
   const [percent, setPercent] = useState(now);
   if (now > percent) setPercent(now); // a corrected estimate never moves the bar back
-  const leftText = left == null ? (known ? null : 'Taking longer than usual') : `about ${formatSpan(left, true)} left`;
+  const leftText = left == null ? (known ? null : tx('Taking longer than usual')) : tx('about {time} left', { time: formatSpan(left, true) });
 
   return (
     <div className={`working ${className}`}>
@@ -60,7 +61,7 @@ export function Working({ label, kind = 'other', progress, note, className = '' 
       </div>
       <p className="working-time xsmall muted num" aria-hidden="true">
         <span>{Math.round(percent)}%{leftText && ` · ${leftText}`}</span>
-        <span>{formatSpan(spent)} so far</span>
+        <span>{tx('{time} so far', { time: formatSpan(spent) })}</span>
       </p>
       {note && <p className="small muted">{note}</p>}
     </div>

@@ -111,7 +111,7 @@ a.t-row:hover .t-title { color: var(--navy); }
 
 @media (max-width: 767px) {
   .t-row { grid-template-columns: 1fr; padding: var(--s-3) var(--s-4); }
-  .t-side { flex-direction: row; align-items: center; justify-content: space-between; text-align: left; }
+  .t-side { flex-flow: row wrap; align-items: center; justify-content: space-between; text-align: left; }
   .attention-item, .setup-item { padding: var(--s-3) var(--s-4); }
   .why { padding: 0 var(--s-4) var(--s-4); }
 }

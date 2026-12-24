@@ -11,16 +11,17 @@ import { readResultsLanguage } from './Localized';
 import { SHOWN_IN } from '../../lib/languages';
 import { useDictation, useReadAloud } from '../../lib/speech';
 import { RichAnswer } from './RichAnswer';
+import { msg, tx } from '../../lib/i18n';
 import './ask.css';
 
 const LANG_KEY = 'bidbharo_ask_lang';
-const STAGE_TEXT = { searching: 'Searching the tender…', writing: 'Writing the answer…', checking: 'Checking the answer against the tender…', translating: 'Writing it in your language…' };
+const STAGE_TEXT = { searching: msg('Searching the tender…'), writing: msg('Writing the answer…'), checking: msg('Checking the answer against the tender…'), translating: msg('Writing it in your language…') };
 const WIDE = '(min-width: 1100px)';
 
 // How sure the server is of an answer; HIGH and older answers without the field say nothing extra.
 const COMPARE_TEXT = {
-  MEDIUM: 'Compare with the tender’s words:',
-  LOW: 'We left out a part the tender does not support. Compare the rest with the tender’s words:',
+  MEDIUM: msg('Compare with the tender’s words:'),
+  LOW: msg('We left out a part the tender does not support. Compare the rest with the tender’s words:'),
 };
 
 const citeKey = (c) => `${c.doc_id || ''}|${c.page_number}|${c.snippet || ''}`;
@@ -81,18 +82,18 @@ export function AskTab({ t }) {
   };
 
   if (saved.isLoading) return <SkeletonList rows={3} />;
-  if (saved.isError) return <ErrorState title="Your saved questions didn’t load." error={saved.error} onRetry={saved.refetch} />;
+  if (saved.isError) return <ErrorState title={tx('Your saved questions didn’t load.')} error={saved.error} onRetry={saved.refetch} />;
 
   const lastAnswer = [...msgs].reverse().find((m) => m.role === 'assistant');
 
   return (
     <div className={`ask${source ? ' has-source' : ''}`}>
-      <section className="ask-main" aria-label="Questions about this tender">
+      <section className="ask-main" aria-label={tx('Questions about this tender')}>
         {empty ? <Starters t={t} onPick={send} /> : (
           <>
             <div className="ask-tools">
-              <span className="small muted">Answers come from this tender. Open the cited page before you rely on one.</span>
-              <Button size="sm" variant="ghost" icon={Trash2} disabled={busy || !msgs.length} onClick={() => setConfirmClear(true)}>Clear</Button>
+              <span className="small muted">{tx('Answers come from this tender. Open the cited page before you rely on one.')}</span>
+              <Button size="sm" variant="ghost" icon={Trash2} disabled={busy || !msgs.length} onClick={() => setConfirmClear(true)}>{tx('Clear')}</Button>
             </div>
             <ol className="thread" aria-live="polite" aria-busy={busy}>
               {msgs.map((m) => (
@@ -100,7 +101,7 @@ export function AskTab({ t }) {
                   {m.role === 'user' ? m.text : (
                     <Answer m={m} active={source} onSource={showSource}>
                       {m === lastAnswer && !live && m.followups?.length > 0 && (
-                        <div className="followups" aria-label="Ask next">
+                        <div className="followups" aria-label={tx('Ask next')}>
                           {m.followups.map((f) => <button key={f} type="button" className="followup" onClick={() => send(f)}>{f}</button>)}
                         </div>
                       )}
@@ -116,12 +117,12 @@ export function AskTab({ t }) {
                     <div className="ask-failed" role="alert">
                       <p>{live.error}</p>
                       <div className="row">
-                        <Button size="sm" onClick={() => ask(live.question, lang)}>Ask again</Button>
-                        <Button size="sm" variant="ghost" onClick={() => { setDraft(live.question); dismiss(); }}>Edit question</Button>
+                        <Button size="sm" onClick={() => ask(live.question, lang)}>{tx('Ask again')}</Button>
+                        <Button size="sm" variant="ghost" onClick={() => { setDraft(live.question); dismiss(); }}>{tx('Edit question')}</Button>
                       </div>
                     </div>
                   ) : (
-                    <p className="ask-stage"><span className="spinner" aria-hidden="true" /><Thinking label={STAGE_TEXT[live.stage] || STAGE_TEXT.searching} /></p>
+                    <p className="ask-stage"><span className="spinner" aria-hidden="true" /><Thinking label={tx(STAGE_TEXT[live.stage] || STAGE_TEXT.searching)} /></p>
                   )}
                 </li>
               )}
@@ -133,7 +134,7 @@ export function AskTab({ t }) {
           value={draft}
           onChange={setDraft}
           onSend={() => send(draft)}
-          onStop={() => { stop(); toast('Stopped here. The full answer will appear once it is ready.'); }}
+          onStop={() => { stop(); toast(tx('Stopped here. The full answer will appear once it is ready.')); }}
           busy={busy}
           lang={lang}
           onLang={pickLang}
@@ -147,11 +148,11 @@ export function AskTab({ t }) {
       <Dialog
         open={confirmClear}
         onClose={() => setConfirmClear(false)}
-        title="Clear this conversation?"
-        description="All questions and answers for this tender are deleted for everyone in your company. Credits already used are not returned."
+        title={tx('Clear this conversation?')}
+        description={tx('All questions and answers for this tender are deleted for everyone in your company. Credits already used are not returned.')}
         footer={(
           <>
-            <Button variant="ghost" onClick={() => setConfirmClear(false)}>Keep it</Button>
+            <Button variant="ghost" onClick={() => setConfirmClear(false)}>{tx('Keep it')}</Button>
             <Button
               variant="danger"
               loading={clear.isPending}
@@ -160,7 +161,7 @@ export function AskTab({ t }) {
                 onError: (e) => toast(e.message, 'error'),
               })}
             >
-              Clear conversation
+              {tx('Clear conversation')}
             </Button>
           </>
         )}
@@ -174,8 +175,8 @@ function Starters({ t, onPick }) {
   return (
     <div className="ask-start">
       <MessageSquareText aria-hidden="true" />
-      <h2>Ask this tender anything</h2>
-      <p className="muted">Every answer shows the page it came from. If the tender doesn’t say, we tell you so and don’t charge.</p>
+      <h2>{tx('Ask this tender anything')}</h2>
+      <p className="muted">{tx('Every answer shows the page it came from. If the tender doesn’t say, we tell you so and don’t charge.')}</p>
       {q.isLoading && <Skeleton h={120} />}
       {q.data?.length > 0 && (
         <ul className="starters">
@@ -195,7 +196,7 @@ function Answer({ m, active, onSource, children }) {
     const pages = [...new Set(cites.map((c) => c.page_number).filter(Boolean))];
     const plain = m.text.replace(/\s?\[\d{1,2}\]/g, '').replace(/\*\*/g, '');
     try {
-      await navigator.clipboard.writeText(pages.length ? `${plain}\n\nTender page ${pages.join(', ')}` : plain);
+      await navigator.clipboard.writeText(pages.length ? `${plain}\n\n${tx('Tender page {page}', { page: pages.join(', ') })}` : plain);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch { /* clipboard blocked: the text is still selectable */ }
@@ -203,15 +204,15 @@ function Answer({ m, active, onSource, children }) {
   return (
     <>
       <RichAnswer text={m.text} count={cites.length} onCite={(i) => onSource(cites[i])} />
-      {compare && <p className="compare">{compare}</p>}
+      {compare && <p className="compare">{tx(compare)}</p>}
       {cites.length > 0 && (
-        <ol className={`sources${compare ? ' in-full' : ''}`} aria-label="Sources">
+        <ol className={`sources${compare ? ' in-full' : ''}`} aria-label={tx('Sources')}>
           {cites.map((c, i) => (
             <li key={i}>
               <button type="button" className="source" aria-pressed={Boolean(active) && citeKey(active) === citeKey(c)} onClick={() => onSource(c)}>
                 <span className="cite-num" aria-hidden="true">{i + 1}</span>
                 <span className="source-text">
-                  <span className="strong">{c.where === 'boq' ? c.clause_ref : <>Page {c.page_number}{c.clause_ref ? `, ${c.clause_ref}` : ''}</>}</span>
+                  <span className="strong">{c.where === 'boq' ? c.clause_ref : <>{tx('Page {page}', { page: c.page_number })}{c.clause_ref ? `, ${c.clause_ref}` : ''}</>}</span>
                   {c.snippet && <span className="source-quote">{c.snippet}</span>}
                 </span>
               </button>
@@ -220,9 +221,9 @@ function Answer({ m, active, onSource, children }) {
         </ol>
       )}
       <div className="answer-foot">
-        <button type="button" className="link-btn" onClick={copy}>{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{copied ? 'Copied' : 'Copy'}</button>
-        {aloud.can && <button type="button" className="link-btn" onClick={aloud.toggle}>{aloud.on ? <Square aria-hidden="true" /> : <Volume2 aria-hidden="true" />}{aloud.on ? 'Stop' : 'Listen'}</button>}
-        {m.answered === false && <span className="xsmall muted">Not in the tender, so not charged</span>}
+        <button type="button" className="link-btn" onClick={copy}>{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{copied ? tx('Copied') : tx('Copy')}</button>
+        {aloud.can && <button type="button" className="link-btn" onClick={aloud.toggle}>{aloud.on ? <Square aria-hidden="true" /> : <Volume2 aria-hidden="true" />}{aloud.on ? tx('Stop') : tx('Listen')}</button>}
+        {m.answered === false && <span className="xsmall muted">{tx('Not in the tender, so not charged')}</span>}
       </div>
       {children}
     </>
@@ -252,9 +253,9 @@ function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, onProbl
 
   return (
     <div className="composer-wrap">
-      {jump && <button type="button" className="jump" onClick={jump}><ArrowDown aria-hidden="true" />Latest</button>}
+      {jump && <button type="button" className="jump" onClick={jump}><ArrowDown aria-hidden="true" />{tx('Latest')}</button>}
       <form className="composer" onSubmit={(e) => { e.preventDefault(); onSend(); }}>
-        <label htmlFor="ask-input" className="visually-hidden">Your question</label>
+        <label htmlFor="ask-input" className="visually-hidden">{tx('Your question')}</label>
         <textarea
           id="ask-input"
           ref={ref}
@@ -262,22 +263,22 @@ function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, onProbl
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={voice.on ? 'Listening…' : 'Ask about this tender'}
+          placeholder={voice.on ? tx('Listening…') : tx('Ask about this tender')}
           maxLength={2000}
         />
         <div className="composer-row">
-          <select className="select stage-select" aria-label="Answer language" value={lang} onChange={(e) => onLang(e.target.value)}>
+          <select className="select stage-select" aria-label={tx('Answer language')} value={lang} onChange={(e) => onLang(e.target.value)}>
             {SHOWN_IN.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
           </select>
           {voice.can && !busy && (
-            <button type="button" className={`mic${voice.on ? ' is-on' : ''}`} aria-pressed={voice.on} aria-label={voice.on ? 'Stop listening' : 'Speak your question'} title="Your browser turns your speech into text" onClick={voice.on ? voice.stop : voice.start}>
+            <button type="button" className={`mic${voice.on ? ' is-on' : ''}`} aria-pressed={voice.on} aria-label={voice.on ? tx('Stop listening') : tx('Speak your question')} title={tx('Your browser turns your speech into text')} onClick={voice.on ? voice.stop : voice.start}>
               {voice.on ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
             </button>
           )}
-          {cost.credits != null && <span className="composer-cost">{creditsText(cost.credits)}<span className="hide-phone">, only if the tender answers it</span></span>}
+          {cost.credits != null && <span className="composer-cost">{creditsText(cost.credits)}<span className="hide-phone">{tx(', only if the tender answers it')}</span></span>}
           {busy
-            ? <button type="button" className="send" aria-label="Stop" onClick={onStop}><Square aria-hidden="true" /></button>
-            : <button type="submit" className="send" aria-label="Ask" disabled={value.trim().length < 3}><ArrowUp aria-hidden="true" /></button>}
+            ? <button type="button" className="send" aria-label={tx('Stop')} onClick={onStop}><Square aria-hidden="true" /></button>
+            : <button type="submit" className="send" aria-label={tx('Ask')} disabled={value.trim().length < 3}><ArrowUp aria-hidden="true" /></button>}
         </div>
       </form>
     </div>
@@ -290,19 +291,19 @@ function SourcePane({ t, cite, onClose }) {
   const onCited = page === cite.page_number;
   const { img, retry } = usePageImage(t.id, page, onCited ? cite.snippet : undefined, true, cite.doc_id);
   return (
-    <aside className="source-pane" aria-label={`Tender page ${page}`}>
+    <aside className="source-pane" aria-label={tx('Tender page {page}', { page })}>
       <header>
         <FileText aria-hidden="true" />
-        <span className="strong grow">Page {page}{t.pageCount ? ` of ${t.pageCount}` : ''}</span>
-        <IconButton label="Previous page" icon={ChevronLeft} disabled={page <= 1} onClick={() => setPage(page - 1)} />
-        <IconButton label="Next page" icon={ChevronRight} disabled={Boolean(t.pageCount) && page >= t.pageCount} onClick={() => setPage(page + 1)} />
-        <IconButton label="Close page" icon={X} onClick={onClose} />
+        <span className="strong grow">{t.pageCount ? tx('Page {page} of {total}', { page, total: t.pageCount }) : tx('Page {page}', { page })}</span>
+        <IconButton label={tx('Previous page')} icon={ChevronLeft} disabled={page <= 1} onClick={() => setPage(page - 1)} />
+        <IconButton label={tx('Next page')} icon={ChevronRight} disabled={Boolean(t.pageCount) && page >= t.pageCount} onClick={() => setPage(page + 1)} />
+        <IconButton label={tx('Close page')} icon={X} onClick={onClose} />
       </header>
       {cite.snippet && onCited && <blockquote>{cite.snippet}</blockquote>}
       <div className="source-page">
         {img.loading && <Skeleton h={560} />}
-        {img.error && <ErrorState title="This page didn’t load." error={img.error} onRetry={retry} />}
-        {img.url && <img className="pdf-page" src={img.url} alt={`Tender page ${page}`} />}
+        {img.error && <ErrorState title={tx('This page didn’t load.')} error={img.error} onRetry={retry} />}
+        {img.url && <img className="pdf-page" src={img.url} alt={tx('Tender page {page}', { page })} />}
       </div>
     </aside>
   );

@@ -1,6 +1,8 @@
 // Citation chip text. Statuses come from backend/app/services/citations.py:
 // verified | relocated (page corrected to where the quote really is) | unverified (quote not found) | null (legacy).
 
+import { tx } from './i18n';
+
 const clauseText = (c) => {
   const s = String(c || '').trim();
   if (!s) return null;
@@ -16,10 +18,10 @@ export function citeLabel({ page = null, clause = null, snippet = null, status =
   if (status === 'unverified') {
     if (!cl && !snippet) return null;
     return {
-      label: [cl, 'not found word-for-word'].filter(Boolean).join(' · '),
+      label: [cl, tx('not found word-for-word')].filter(Boolean).join(' · '),
       page: null,
       trusted: false,
-      warning: 'We couldn’t find this exact text in the tender document. Read the clause yourself before relying on it.',
+      warning: tx('We couldn’t find this exact text in the tender document. Read the clause yourself before relying on it.'),
     };
   }
   if (status === 'verified' || status === 'relocated') {
@@ -28,5 +30,5 @@ export function citeLabel({ page = null, clause = null, snippet = null, status =
   }
   // Legacy row, never checked: never show a page we didn't verify.
   if (!cl && !snippet) return null;
-  return { label: [cl, 'page not checked'].filter(Boolean).join(' · '), page: null, trusted: false, warning: null };
+  return { label: [cl, tx('page not checked')].filter(Boolean).join(' · '), page: null, trusted: false, warning: null };
 }

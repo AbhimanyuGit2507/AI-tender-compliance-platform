@@ -1,8 +1,8 @@
 import { Link } from 'react-router-dom';
 import { Button, Working, useToast } from '../../ui';
 import { useCredits } from '../../data/hooks';
-import { formatCredits } from '../../lib/format';
 import { costState } from '../../lib/costState';
+import { tx, txCredits } from '../../lib/i18n';
 
 /** What you get, what it costs, one button. Used by Eligibility and Bid file tabs. */
 export function Paywall({ title, points, costKey, action, label, pending, icon, working, costs }) {
@@ -28,10 +28,10 @@ export function Paywall({ title, points, costKey, action, label, pending, icon, 
           {label}
         </Button>}
         {typeof balance === 'number' && (
-          <span className="small muted">You have {formatCredits(balance)}.{short && <> <Link to="/billing">Buy credits</Link></>}</span>
+          <span className="small muted">{tx('You have {count}.', { count: txCredits(balance) })}{short && <> <Link to="/billing">{tx('Buy credits')}</Link></>}</span>
         )}
       </div>
-      {pending && <div className="mt-4"><Working {...working} note="Keep this page open. If it fails, your credits come back." /></div>}
+      {pending && <div className="mt-4"><Working {...working} note={tx('Keep this page open. If it fails, your credits come back.')} /></div>}
     </section>
   );
 }

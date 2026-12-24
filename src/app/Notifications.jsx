@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Bell } from 'lucide-react';
 import { useMarkRead, useNotifications } from '../data/phase2';
 import { formatRelative } from '../lib/format';
+import { tx } from '../lib/i18n';
 
 /** Bell with unread count; opens a short list of reminders. Hidden if the endpoint is unavailable. */
 export function NotificationsBell() {
@@ -31,7 +32,7 @@ export function NotificationsBell() {
       <button
         type="button"
         className="icon-btn bell"
-        aria-label={unread ? `Reminders, ${unread} unread` : 'Reminders'}
+        aria-label={unread ? tx('Reminders, {unread} unread', { unread }) : tx('Reminders')}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
@@ -39,13 +40,13 @@ export function NotificationsBell() {
         {unread > 0 && <span className="bell-dot" aria-hidden="true">{unread > 9 ? '9+' : unread}</span>}
       </button>
       {open && (
-        <div className="menu notif-panel" role="dialog" aria-label="Reminders">
+        <div className="menu notif-panel" role="dialog" aria-label={tx('Reminders')}>
           <div className="row-between notif-head">
-            <span className="strong small">Reminders</span>
-            {unread > 0 && <button type="button" className="link-btn small" onClick={() => markRead.mutate(undefined)}>Mark all read</button>}
+            <span className="strong small">{tx('Reminders')}</span>
+            {unread > 0 && <button type="button" className="link-btn small" onClick={() => markRead.mutate(undefined)}>{tx('Mark all read')}</button>}
           </div>
           {items.length === 0 ? (
-            <p className="small muted notif-empty">No reminders. We tell you here before a deadline, a guarantee expiry or a document expiry.</p>
+            <p className="small muted notif-empty">{tx('No reminders. We tell you here before a deadline, a guarantee expiry or a document expiry.')}</p>
           ) : (
             <ul className="notif-list">
               {items.slice(0, 12).map((n) => (

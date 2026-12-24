@@ -13,26 +13,27 @@ import { CitationChip } from './CitationChip';
 import { Localized } from './Localized';
 import { useTr } from '../../data/localized';
 import api from '../../services/api';
+import { msg, tx } from '../../lib/i18n';
 
 const RESULT = {
-  COMPLIANT: { tone: 'pass', icon: Check, label: 'Meets' },
-  EXEMPTION_AVAILABLE: { tone: 'pass', icon: Check, label: 'Exempt' },
-  PREFERENCE_AVAILABLE: { tone: 'pass', icon: Check, label: 'Preference applies' },
-  NON_COMPLIANT: { tone: 'fail', icon: X, label: 'Falls short' },
-  MISSING: { tone: 'warn', icon: Upload, label: 'Paper missing' },
-  NEEDS_REVIEW: { tone: 'warn', icon: CircleHelp, label: 'Check yourself' },
-  UNVERIFIED: { tone: 'warn', icon: CircleHelp, label: 'Check yourself' },
-  CONFLICTING: { tone: 'warn', icon: CircleHelp, label: 'Conflicting' },
-  NOT_APPLICABLE: { tone: null, icon: Minus, label: 'Not applicable' },
-  SUPERSEDED: { tone: null, icon: Minus, label: 'Changed by corrigendum' },
+  COMPLIANT: { tone: 'pass', icon: Check, label: msg('Meets') },
+  EXEMPTION_AVAILABLE: { tone: 'pass', icon: Check, label: msg('Exempt') },
+  PREFERENCE_AVAILABLE: { tone: 'pass', icon: Check, label: msg('Preference applies') },
+  NON_COMPLIANT: { tone: 'fail', icon: X, label: msg('Falls short') },
+  MISSING: { tone: 'warn', icon: Upload, label: msg('Paper missing') },
+  NEEDS_REVIEW: { tone: 'warn', icon: CircleHelp, label: msg('Check yourself') },
+  UNVERIFIED: { tone: 'warn', icon: CircleHelp, label: msg('Check yourself') },
+  CONFLICTING: { tone: 'warn', icon: CircleHelp, label: msg('Conflicting') },
+  NOT_APPLICABLE: { tone: null, icon: Minus, label: msg('Not applicable') },
+  SUPERSEDED: { tone: null, icon: Minus, label: msg('Changed by corrigendum') },
 };
 
-const FINANCES = ['/company/finances', 'Update finances'];
-const WORKS = ['/company/works', 'Add completed works'];
-const DOCUMENTS = ['/company/documents', 'Add the paper'];
+const FINANCES = ['/company/finances', msg('Update finances')];
+const WORKS = ['/company/works', msg('Add completed works')];
+const DOCUMENTS = ['/company/documents', msg('Add the paper')];
 const SECTION = {
   turnover: FINANCES, net_worth: FINANCES, solvency: FINANCES, bid_capacity: FINANCES, working_capital: FINANCES, profit: FINANCES,
-  similar_work: WORKS, experience_years: WORKS, mse_relief: ['/company/details', 'Update details'], registration: ['/company/details', 'Update details'],
+  similar_work: WORKS, experience_years: WORKS, mse_relief: ['/company/details', msg('Update details')], registration: ['/company/details', msg('Update details')],
 };
 const sectionFor = (kind) => SECTION[kind] || DOCUMENTS;
 
@@ -46,7 +47,7 @@ function required(item) {
       : `${req.numeric_value}${req.unit ? ` ${req.unit}` : ''}`;
     return `${req.comparator && req.comparator !== '>=' ? `${req.comparator} ` : ''}${v}`;
   }
-  return req.normalized_condition || 'See clause';
+  return req.normalized_condition || tx('See clause');
 }
 
 export function EligibilityTab({ t }) {
@@ -57,7 +58,7 @@ export function EligibilityTab({ t }) {
   const groups = useMemo(() => withoutPath(groupItems(matrix.data?.items || []), matrix.data?.path), [matrix.data]);
   const rerun = costState('eligibility', { unlocked: t.unlocked });
   const recheck = () => run.mutate(undefined, {
-    onSuccess: () => toast('Checked again'),
+    onSuccess: () => toast(tx('Checked again')),
     onError: (e) => e.status !== 402 && toast(e.message, 'error'),
   });
 
@@ -75,17 +76,19 @@ export function EligibilityTab({ t }) {
     return (
       <Paywall
         costs={t.costs}
-        title="Find out if you can bid"
+        title={tx('Find out if you can bid')}
         icon={ShieldCheck}
         points={[
-          `Every eligibility clause in this tender (${t.requirementsCount || 'all'} found), checked against your company papers.`,
-          'For each clause: what is needed, what you have, and the page it comes from.',
-          'What to fix when you fall short: which document to add, or a pre-bid question to ask.',
+          t.requirementsCount
+            ? tx('Every eligibility clause in this tender ({n} found), checked against your company papers.', { n: t.requirementsCount })
+            : tx('Every eligibility clause in this tender, checked against your company papers.'),
+          tx('For each clause: what is needed, what you have, and the page it comes from.'),
+          tx('What to fix when you fall short: which document to add, or a pre-bid question to ask.'),
         ]}
         costKey="eligibility"
-        label="Check eligibility"
+        label={tx('Check eligibility')}
         pending={run.isPending}
-        working={{ kind: 'eligibility', label: 'Checking every clause against your company papers' }}
+        working={{ kind: 'eligibility', label: tx('Checking every clause against your company papers') }}
         action={() => run.mutateAsync()}
       />
     );
@@ -97,14 +100,14 @@ export function EligibilityTab({ t }) {
   const total = (m.items || []).length;
   if (!total) {
     return (
-      <EmptyState title="No eligibility clauses found" actions={<Button loading={run.isPending} busyLabel="Checking again…" cost={rerun} onClick={recheck}>Check again</Button>}>
-        We didn’t find eligibility conditions in this tender. Read the NIT’s eligibility section yourself before you bid.
+      <EmptyState title={tx('No eligibility clauses found')} actions={<Button loading={run.isPending} busyLabel={tx('Checking again…')} cost={rerun} onClick={recheck}>{tx('Check again')}</Button>}>
+        {tx('We didn’t find eligibility conditions in this tender. Read the NIT’s eligibility section yourself before you bid.')}
       </EmptyState>
     );
   }
 
   const recheckBtn = (size) => (
-    <Button size={size} icon={RefreshCw} loading={run.isPending} busyLabel="Checking again…" cost={rerun} onClick={recheck}>Re-check</Button>
+    <Button size={size} icon={RefreshCw} loading={run.isPending} busyLabel={tx('Checking again…')} cost={rerun} onClick={recheck}>{tx('Re-check')}</Button>
   );
 
   const sig = JSON.stringify([m.decision?.headline, m.items.map((i) => [i.requirement?.title, i.rationale, i.details?.how_to_fix]), m.path?.map((p) => p.reading?.check)]);
@@ -120,7 +123,7 @@ export function EligibilityTab({ t }) {
             <div className="row">
               {recheckBtn('sm')}
               <Button size="sm" icon={FileDown} onClick={() => api.downloadPreBidDocx(t.id).catch((e) => toast(e.message, 'error'))}>
-                Pre-bid questions (Word)
+                {tx('Pre-bid questions (Word)')}
               </Button>
             </div>
           )}
@@ -136,11 +139,11 @@ export function EligibilityTab({ t }) {
           <>
             {b.id === 'missing' && m.missing_profile_docs?.length > 0 && (
               <Notice tone="warn" className="bucket-note">
-                Add these to your company papers: {m.missing_profile_docs.join(', ')}.
+                {tx('Add these to your company papers: {join}.', { join: m.missing_profile_docs.join(', ') })}
               </Notice>
             )}
             <div className="req-head" aria-hidden="true">
-              <span>Requirement</span><span>Required</span><span>{b.id === 'gap' ? 'You have / short by' : 'You have'}</span><span>Result</span><span />
+              <span>{tx('Requirement')}</span><span>{tx('Required')}</span><span>{b.id === 'gap' ? tx('You have / short by') : tx('You have')}</span><span>{tx('Result')}</span><span />
             </div>
             <div>{list.map((item) => <ReqRow key={item.id} item={item} bucket={b.id} tenderId={t.id} />)}</div>
           </>
@@ -148,7 +151,7 @@ export function EligibilityTab({ t }) {
         if (b.id === 'na') {
           return (
             <details key={b.id} className="panel bucket bucket-na">
-              <summary className="panel-head"><h2>{b.title} <span className="muted small">({list.length})</span></h2></summary>
+              <summary className="panel-head"><h2>{tx(b.title)} <span className="muted small">({list.length})</span></h2></summary>
               {body}
             </details>
           );
@@ -157,12 +160,12 @@ export function EligibilityTab({ t }) {
           <section key={b.id} className={`panel bucket bucket-${b.id}`} aria-labelledby={`bk-${b.id}`}>
             <div className="panel-head">
               <div>
-                <h2 id={`bk-${b.id}`}>{b.title} <span className="muted small">({list.length})</span></h2>
-                <p className="xsmall muted">{b.hint}</p>
+                <h2 id={`bk-${b.id}`}>{tx(b.title)} <span className="muted small">({list.length})</span></h2>
+                <p className="xsmall muted">{tx(b.hint)}</p>
               </div>
               {b.id === 'missing' && (
                 <span className="cta-stack">
-                  <Button size="sm" variant="primary" icon={RefreshCw} loading={run.isPending} busyLabel="Checking again…" cost={rerun} costNote={false} onClick={recheck}>Re-check</Button>
+                  <Button size="sm" variant="primary" icon={RefreshCw} loading={run.isPending} busyLabel={tx('Checking again…')} cost={rerun} costNote={false} onClick={recheck}>{tx('Re-check')}</Button>
                   <CostNote cost={rerun} />
                 </span>
               )}
@@ -173,8 +176,7 @@ export function EligibilityTab({ t }) {
       })}
 
       <p className="xsmall faint">
-        This check reads the full tender and your company papers. Page references are shown only where we found the quoted text on that page.
-        Confirm the final decision against the tender document before you bid.
+        {tx('This check reads the full tender and your company papers. Page references are shown only where we found the quoted text on that page. Confirm the final decision against the tender document before you bid.')}
       </p>
       </Localized>
     </div>
@@ -189,34 +191,34 @@ function ReqRow({ item, bucket, tenderId }) {
   const d = item.details || {};
   const [to, cta] = sectionFor(d.kind);
   const q = item.pre_bid_query_draft;
-  const short = d.shortfall?.text || (shortfallInr(item) != null ? `Short by ${formatINRShort(shortfallInr(item))}` : null);
+  const short = d.shortfall?.text || (shortfallInr(item) != null ? tx('Short by {shortfallInr}', { shortfallInr: formatINRShort(shortfallInr(item)) }) : null);
   const dq = isDisqualifier(item);
   const evidence = Array.isArray(item.evidence) ? item.evidence : [];
   const cite = { page: req.page_number, clause: req.clause_ref, snippet: req.exact_snippet, status: req.citation_status };
 
   const have = bucket === 'met' && evidence.length
     ? evidence[0].label
-    : item.company_value_display || <span className="faint">Not in your papers</span>;
+    : item.company_value_display || <span className="faint">{tx('Not in your papers')}</span>;
 
   return (
     <div className={`req-row ${dq ? 'req-dq' : ''}`}>
       <button type="button" className="req-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span>
-          <span className="req-title">{tr(req.title) || 'Requirement'}</span>
-          {!req.is_mandatory && <span className="xsmall faint"> · optional</span>}
+          <span className="req-title">{tr(req.title) || tx('Requirement')}</span>
+          {!req.is_mandatory && <span className="xsmall faint"> {tx('· optional')}</span>}
         </span>
         <span className="req-col">{tr(required(item))}</span>
         <span className="req-col">
           {have}
           {short && <span className="shortfall">{short}</span>}
         </span>
-        <span><Badge tone={r.tone} icon={r.icon}>{dq ? 'Disqualifier' : r.label}</Badge></span>
+        <span><Badge tone={r.tone} icon={r.icon}>{dq ? tx('Disqualifier') : tx(r.label)}</Badge></span>
         <ChevronDown aria-hidden="true" />
       </button>
 
       {bucket === 'missing' && (
         <div className="req-inline">
-          <Button as={Link} to={to} size="sm" icon={Upload}>{cta}</Button>
+          <Button as={Link} to={to} size="sm" icon={Upload}>{tx(cta)}</Button>
           <CitationChip {...cite} />
         </div>
       )}
@@ -229,30 +231,30 @@ function ReqRow({ item, bucket, tenderId }) {
           </div>
           {bucket === 'met' && evidence.length > 0 && (
             <div className="stack-sm">
-              <p className="strong">Met by</p>
+              <p className="strong">{tx('Met by')}</p>
               <ul className="evidence">{evidence.map((e) => <li key={e.label}><Check aria-hidden="true" />{e.label}</li>)}</ul>
             </div>
           )}
-          {item.rationale && <p><span className="strong">Why: </span>{tr(item.rationale)}</p>}
+          {item.rationale && <p><span className="strong">{tx('Why:')} </span>{tr(item.rationale)}</p>}
           {bucket === 'met' && item.user_answer?.answer && <AnswerButtons tenderId={tenderId} requirementId={item.requirement_id} answer={item.user_answer.answer} />}
           {(bucket === 'gap' || bucket === 'missing' || bucket === 'check') && (
             <div className="fix stack-sm">
-              <p className="strong">{bucket === 'check' ? 'What to do' : 'How to fix'}</p>
+              <p className="strong">{bucket === 'check' ? tx('What to do') : tx('How to fix')}</p>
               {d.how_to_fix && <p>{tr(d.how_to_fix)}</p>}
               {bucket !== 'missing' && (
                 <div className="row">
-                  <Button as={Link} to={to} size="sm">{cta}</Button>
+                  <Button as={Link} to={to} size="sm">{tx(cta)}</Button>
                 </div>
               )}
               {d.confirmable && <AnswerButtons tenderId={tenderId} requirementId={item.requirement_id} answer={item.user_answer?.answer} />}
               {q && (
                 <details>
-                  <summary className="small strong">Draft pre-bid question</summary>
+                  <summary className="small strong">{tx('Draft pre-bid question')}</summary>
                   <div className="small stack-sm mt-3">
-                    <p><span className="muted">Clause:</span> {q.clause_ref}</p>
-                    <p><span className="muted">Current:</span> {q.existing_provision}</p>
-                    <p><span className="muted">Request:</span> {q.requested_relaxation}</p>
-                    <p><span className="muted">Reason:</span> {q.justification}</p>
+                    <p><span className="muted">{tx('Clause:')}</span> {q.clause_ref}</p>
+                    <p><span className="muted">{tx('Current:')}</span> {q.existing_provision}</p>
+                    <p><span className="muted">{tx('Request:')}</span> {q.requested_relaxation}</p>
+                    <p><span className="muted">{tx('Reason:')}</span> {q.justification}</p>
                   </div>
                 </details>
               )}

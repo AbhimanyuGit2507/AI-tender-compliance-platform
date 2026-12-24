@@ -24,16 +24,17 @@ import { StageRail } from './StageRail';
 import { TeamStrip } from './TeamStrip';
 import { LanguageDialog, LanguageLine, LanguageQuestion } from './TenderLanguage';
 import { VerdictQuestion } from './VerdictQuestion';
+import { msg, tx } from '../../lib/i18n';
 import './tender.css';
 
 const TABS = [
-  { id: 'overview', label: 'Overview', C: OverviewTab },
-  { id: 'eligibility', label: 'Eligibility', C: EligibilityTab },
-  { id: 'documents', label: 'Documents to submit', C: DocumentsTab },
-  { id: 'boq', label: 'BOQ', C: BoqTab },
-  { id: 'changes', label: 'Changes', C: ChangesTab },
-  { id: 'bid-file', label: 'Bid file', C: BidFileTab },
-  { id: 'ask', label: 'Ask', C: AskTab },
+  { id: 'overview', label: msg('Overview'), C: OverviewTab },
+  { id: 'eligibility', label: msg('Eligibility'), C: EligibilityTab },
+  { id: 'documents', label: msg('Documents to submit'), C: DocumentsTab },
+  { id: 'boq', label: msg('BOQ'), C: BoqTab },
+  { id: 'changes', label: msg('Changes'), C: ChangesTab },
+  { id: 'bid-file', label: msg('Bid file'), C: BidFileTab },
+  { id: 'ask', label: msg('Ask'), C: AskTab },
 ];
 
 
@@ -45,7 +46,7 @@ export default function TenderPage() {
   const [pdf, setPdf] = useState(null);
   const [pickLanguage, setPickLanguage] = useState(false);
   const t = tender.data;
-  useTitle(t ? t.title : 'Tender');
+  useTitle(t ? t.title : tx('Tender'));
 
   const active = TABS.find((x) => x.id === tab);
   if (!active) return <Navigate to={`/tenders/${id}/overview`} replace />;
@@ -62,11 +63,11 @@ export default function TenderPage() {
     return (
       <div className="page">
         <ErrorState
-          title={tender.error?.status === 404 ? 'This tender doesn’t exist or was deleted.' : undefined}
+          title={tender.error?.status === 404 ? tx('This tender doesn’t exist or was deleted.') : undefined}
           error={tender.error}
           onRetry={tender.error?.status === 404 ? undefined : tender.refetch}
         />
-        <p className="center"><Link to="/tenders">Back to my tenders</Link></p>
+        <p className="center"><Link to="/tenders">{tx('Back to my tenders')}</Link></p>
       </div>
     );
   }
@@ -76,9 +77,9 @@ export default function TenderPage() {
   return (
     <PdfCtx.Provider value={openPage}>
       <Header t={t} tab={tab} showTabs={!t.processing && !t.failed && !t.needsLanguage} onLanguage={() => setPickLanguage(true)} />
-      <div className="page tp-body" role="tabpanel" aria-label={active.label}>
+      <div className="page tp-body" role="tabpanel" aria-label={tx(active.label)}>
         {run && !t.processing && !t.failed && (
-          <Notice className="mb-4">Credits added. Press the button below to {run}. Nothing is charged until you press it.</Notice>
+          <Notice className="mb-4">{tx('Credits added. Press the button below to {run}. Nothing is charged until you press it.', { run: tx(run) })}</Notice>
         )}
         {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : t.needsLanguage && t.language?.ask ? <LanguageQuestion t={t} /> : (
           <>
@@ -103,16 +104,16 @@ function Header({ t, tab, showTabs, onLanguage }) {
   const { toast } = useToast();
   const [confirm, setConfirm] = useState(false);
   const strip = useOpenTabInView(`${tab}${showTabs}`);
-  const sub = [t.authority, t.refNo && `Ref. ${t.refNo}`, t.portal].filter(Boolean).join(' · ');
-  const emdNote = s.emd_exemption_note || (t.emd && s.msme_emd_exempt ? 'MSE may be exempt' : null);
+  const sub = [t.authority, t.refNo && tx('Ref. {refNo}', { refNo: t.refNo }), t.portal].filter(Boolean).join(' · ');
+  const emdNote = s.emd_exemption_note || (t.emd && s.msme_emd_exempt ? tx('MSE may be exempt') : null);
   // Before the read is done nothing is "not found" yet.
   const unread = t.processing || t.failed || t.needsLanguage;
-  const missing = t.processing ? 'Reading…' : t.needsLanguage ? 'Not read yet' : 'Not found';
+  const missing = t.processing ? tx('Reading…') : t.needsLanguage ? tx('Not read yet') : tx('Not found');
 
   return (
     <header className="tp-head">
       <div className="tp-head-inner">
-        <Link to="/tenders" className="tp-back"><ArrowLeft aria-hidden="true" />My tenders</Link>
+        <Link to="/tenders" className="tp-back"><ArrowLeft aria-hidden="true" />{tx('My tenders')}</Link>
         <div className="tp-title-row">
           <div>
             <h1 className="tp-title">{t.title}</h1>
@@ -125,12 +126,12 @@ function Header({ t, tab, showTabs, onLanguage }) {
               {showTabs && <StageSelect tender={t} />}
               {showTabs && !(tab === 'eligibility' && !t.unlocked.includes('eligibility')) && !(tab === 'bid-file' && !t.unlocked.includes('bid_file')) && <NextActionButton tender={t} />}
               <Menu
-                label="More actions"
-                trigger={(p) => <button type="button" className="icon-btn" aria-label="More actions" {...p}><MoreHorizontal aria-hidden="true" /></button>}
+                label={tx('More actions')}
+                trigger={(p) => <button type="button" className="icon-btn" aria-label={tx('More actions')} {...p}><MoreHorizontal aria-hidden="true" /></button>}
               >
-                {t.sourceUrl && <MenuItem as="a" href={t.sourceUrl} target="_blank" rel="noreferrer" icon={ExternalLink}>Open on tender portal</MenuItem>}
-                {showTabs && !t.language?.ask && <MenuItem icon={Languages} onClick={onLanguage}>{t.language?.support ? `Read in ${t.language.read_as.name}: change` : 'Notice is in another language'}</MenuItem>}
-                <MenuItem icon={Trash2} danger onClick={() => setConfirm(true)}>Delete tender</MenuItem>
+                {t.sourceUrl && <MenuItem as="a" href={t.sourceUrl} target="_blank" rel="noreferrer" icon={ExternalLink}>{tx('Open on tender portal')}</MenuItem>}
+                {showTabs && !t.language?.ask && <MenuItem icon={Languages} onClick={onLanguage}>{t.language?.support ? tx('Read in {name}: change', { name: tx(t.language.read_as.name) }) : tx('Notice is in another language')}</MenuItem>}
+                <MenuItem icon={Trash2} danger onClick={() => setConfirm(true)}>{tx('Delete tender')}</MenuItem>
               </Menu>
             </div>
           </div>
@@ -140,24 +141,24 @@ function Header({ t, tab, showTabs, onLanguage }) {
 
         {(!unread || t.closingAt || t.value || t.emd) && <dl className="facts">
           <div className="fact fact-closes">
-            <dt>Closes</dt>
+            <dt>{tx('Closes')}</dt>
             <dd>{t.closingAt || !unread ? <Countdown at={t.closingAt} /> : <span className="faint">{missing}</span>} {t.closingAt && <span className="faint small">{formatDateTime(t.closingAt)}</span>}</dd>
           </div>
-          <div className="fact"><dt>Value</dt><dd><Money value={t.value} fallback={missing} /></dd></div>
+          <div className="fact"><dt>{tx('Value')}</dt><dd><Money value={t.value} fallback={missing} /></dd></div>
           <div className="fact">
-            <dt>EMD</dt>
+            <dt>{tx('EMD')}</dt>
             <dd>{t.emd ? formatINRShort(t.emd) : <span className="faint">{missing}</span>}{emdNote && <span className="faint small"> · {emdNote}</span>}</dd>
           </div>
           <div className="fact">
-            <dt>Tender fee</dt>
+            <dt>{tx('Tender fee')}</dt>
             <dd>{s.tender_fee_display || (s.tender_fee_inr ? formatINRShort(s.tender_fee_inr) : <span className="faint">{missing}</span>)}</dd>
           </div>
         </dl>}
 
-        {showTabs && <nav ref={strip} className="tabs" aria-label="Tender sections">
+        {showTabs && <nav ref={strip} className="tabs" aria-label={tx('Tender sections')}>
           {TABS.map((x) => (
             <Link key={x.id} to={`/tenders/${t.id}/${x.id}`} className="tab" aria-current={x.id === tab ? 'page' : undefined} aria-selected={x.id === tab}>
-              {x.label}
+              {tx(x.label)}
             </Link>
           ))}
         </nav>}
@@ -166,36 +167,36 @@ function Header({ t, tab, showTabs, onLanguage }) {
       <Dialog
         open={confirm}
         onClose={() => setConfirm(false)}
-        title="Delete this tender?"
+        title={tx('Delete this tender?')}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setConfirm(false)}>Cancel</Button>
+            <Button variant="ghost" onClick={() => setConfirm(false)}>{tx('Cancel')}</Button>
             <Button
               variant="danger"
               loading={del.isPending}
               onClick={() => del.mutate(t.id, {
-                onSuccess: () => { toast('Tender deleted'); navigate('/tenders', { replace: true }); },
+                onSuccess: () => { toast(tx('Tender deleted')); navigate('/tenders', { replace: true }); },
                 onError: (e) => toast(e.message, 'error'),
               })}
             >
-              Delete tender
+              {tx('Delete tender')}
             </Button>
           </>
         }
       >
-        <p>This removes “{t.title}”, its eligibility check and bid file. Credits already used are not returned.</p>
+        <p>{tx('This removes “{title}”, its eligibility check and bid file. Credits already used are not returned.', { title: t.title })}</p>
       </Dialog>
     </header>
   );
 }
 
-const PROC_STEPS = ['Uploaded', 'Reading pages', 'Finding requirements', 'Ready'];
+const PROC_STEPS = [msg('Uploaded'), msg('Reading pages'), msg('Finding requirements'), msg('Ready')];
 
 // What the user is told as a read takes longer: slow reads are usually a restart on our side, which self-heals.
 export function waitNote(seconds) {
-  if (seconds < 180) return 'Most tenders take 1–3 minutes, long ones more. You can leave this page. We keep working.';
-  if (seconds < 480) return 'Taking longer than usual. If our server restarted, the read is picked up again within a couple of minutes.';
-  return 'Still working. If it cannot finish, the read stops by itself and your credits or free read come back.';
+  if (seconds < 180) return tx('Most tenders take 1–3 minutes, long ones more. You can leave this page. We keep working.');
+  if (seconds < 480) return tx('Taking longer than usual. If our server restarted, the read is picked up again within a couple of minutes.');
+  return tx('Still working. If it cannot finish, the read stops by itself and your credits or free read come back.');
 }
 
 function Processing({ t }) {
@@ -205,11 +206,11 @@ function Processing({ t }) {
   const label = readLabel(p, t.readsAhead);
   return (
     <div className="panel panel-pad processing">
-      <h2>Reading this tender</h2>
+      <h2>{tx('Reading this tender')}</h2>
       <p className="muted">{waitNote(spent)}</p>
       <div className="mt-5">{p ? <Working label={label} kind="read" progress={p} /> : <p className="working-label"><Thinking label={label} /></p>}</div>
       <div className="mt-5">
-        <Steps steps={PROC_STEPS.map((step, i) => ({ label: step, state: i < idx ? 'done' : i === idx ? 'active' : undefined }))} />
+        <Steps steps={PROC_STEPS.map((step, i) => ({ label: tx(step), state: i < idx ? 'done' : i === idx ? 'active' : undefined }))} />
       </div>
     </div>
   );
@@ -239,22 +240,22 @@ function Failed({ t }) {
   return (
     <div className="panel panel-pad processing">
       <Notice tone="fail">
-        <span className="strong">We couldn’t read this tender.</span>{' '}
-        {t.failureReason || (t.isInvalidDoc ? 'This file doesn’t look like a tender document.' : 'The file may be scanned, locked or damaged.')}
+        <span className="strong">{tx('We couldn’t read this tender.')}</span>{' '}
+        {t.failureReason || (t.isInvalidDoc ? tx('This file doesn’t look like a tender document.') : tx('The file may be scanned, locked or damaged.'))}
       </Notice>
       {t.status === 'error' || refunded != null ? (
         <p className="small muted mt-3">
-          {refunded > 0 ? `${refunded} credits were returned to your balance.` : 'Your free read for today was returned.'}
+          {refunded > 0 ? tx('{refunded} credits were returned to your balance.', { refunded }) : tx('Your free read for today was returned.')}
         </p>
       ) : null}
-      {!t.failureReason && <p className="muted mt-3">Upload the PDF or Word file downloaded from the tender portal, not a scan or photo.</p>}
+      {!t.failureReason && <p className="muted mt-3">{tx('Upload the PDF or Word file downloaded from the tender portal, not a scan or photo.')}</p>}
       <div className="row mt-4">
         {canReadAgain && (
-          <Button variant="primary" icon={RotateCcw} cost={cost} loading={again.isPending} busyLabel="Starting…" onClick={() => again.mutate(undefined, { onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
-            Read again
+          <Button variant="primary" icon={RotateCcw} cost={cost} loading={again.isPending} busyLabel={tx('Starting…')} onClick={() => again.mutate(undefined, { onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
+            {tx('Read again')}
           </Button>
         )}
-        <Button variant={canReadAgain ? 'secondary' : 'primary'} onClick={openAddTender}>{canReadAgain ? 'Upload another file' : 'Upload again'}</Button>
+        <Button variant={canReadAgain ? 'secondary' : 'primary'} onClick={openAddTender}>{canReadAgain ? tx('Upload another file') : tx('Upload again')}</Button>
       </div>
     </div>
   );
@@ -263,13 +264,13 @@ function Failed({ t }) {
 function OutcomeLine({ t }) {
   const o = t.outcome;
   const parts = [];
-  if (t.stage === 'won') parts.push('Won');
-  else parts.push(o.rank ? `Lost at L${o.rank}` : 'Lost');
-  if (o.our_quote_inr) parts.push(`your price ${formatINRShort(o.our_quote_inr)}`);
+  if (t.stage === 'won') parts.push(tx('Won'));
+  else parts.push(o.rank ? tx('Lost at L{rank}', { rank: o.rank }) : tx('Lost'));
+  if (o.our_quote_inr) parts.push(tx('your price {our_quote_inr}', { our_quote_inr: formatINRShort(o.our_quote_inr) }));
   if (t.stage === 'lost' && o.winning_quote_inr) parts.push(`L1 ${formatINRShort(o.winning_quote_inr)}`);
   if (t.stage === 'lost' && o.our_quote_inr && o.winning_quote_inr) {
     const gap = ((o.our_quote_inr - o.winning_quote_inr) / o.winning_quote_inr) * 100;
-    parts.push(`${Math.abs(gap).toFixed(1)}% ${gap >= 0 ? 'above' : 'below'} L1`);
+    parts.push(tx(gap >= 0 ? '{gap}% above L1' : '{gap}% below L1', { gap: Math.abs(gap).toFixed(1) }));
   }
   return <p className={`tp-sub strong ${t.stage === 'won' ? 'text-pass' : ''}`}>{parts.join(' · ')}</p>;
 }

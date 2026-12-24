@@ -18,15 +18,16 @@ import {
   FileText,
   X,
   Landmark,
+  Languages,
   Award,
 } from 'lucide-react';
 import { Button, CostNote, Dialog, Field, Menu, MenuItem, Notice, Working, cx, useToast } from '../ui';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useCredits, useTenders, useUploadTender } from '../data/hooks';
-import { formatCredits } from '../lib/format';
 import { costState } from '../lib/costState';
-import { TENDER_LANGUAGES } from '../lib/languages';
+import { TENDER_LANGUAGES, languageLabel } from '../lib/languages';
+import { APP_LANGUAGES, appLanguage, msg, tx, txCredits } from '../lib/i18n';
 import { LANGUAGE_COSTS } from '../data/tender';
 import { ShellCtx } from './shellContext';
 import { NotificationsBell } from './Notifications';
@@ -34,17 +35,17 @@ import { AddCompanyDialog, CompanyMenuItems, CurrentCompany } from './CompanySwi
 import { SITE } from '../lib/site';
 
 const PAGE_TITLES = {
-  today: 'Today',
-  find: 'Find tenders',
-  tenders: 'My tenders',
-  company: 'Company',
-  instruments: 'EMD and guarantees',
-  intel: 'Award data',
-  desk: 'All companies',
-  invite: 'Join a company',
-  billing: 'Billing',
-  settings: 'Settings',
-  admin: 'Admin',
+  today: msg('Today'),
+  find: msg('Find tenders'),
+  tenders: msg('My tenders'),
+  company: msg('Company'),
+  instruments: msg('EMD and guarantees'),
+  intel: msg('Award data'),
+  desk: msg('All companies'),
+  invite: msg('Join a company'),
+  billing: msg('Billing'),
+  settings: msg('Settings'),
+  admin: msg('Admin'),
 };
 
 /** Page name for the top bar: an h1 on top-level pages, a back link on a tender page. */
@@ -54,9 +55,9 @@ export function TopbarTitle() {
   const title = PAGE_TITLES[first];
   if (!title) return null;
   if (first === 'tenders' && second) {
-    return <Link to="/tenders" className="topbar-title topbar-title-link">{title}</Link>;
+    return <Link to="/tenders" className="topbar-title topbar-title-link">{tx(title)}</Link>;
   }
-  return <h1 className="topbar-title">{title}</h1>;
+  return <h1 className="topbar-title">{tx(title)}</h1>;
 }
 import { buildResumeUrl, stageToAction } from '../lib/resume';
 import './shell.css';
@@ -64,7 +65,7 @@ import './shell.css';
 
 export function Logo({ to = '/' }) {
   return (
-    <Link to={to} className="logo" aria-label="BidBharo home">
+    <Link to={to} className="logo" aria-label={tx('BidBharo home')}>
       <img className="logo-light" src="/bidbharo-logo-light.webp" alt="BidBharo" width="150" height="35" />
       <img className="logo-dark" src="/bidbharo-logo-dark.webp" alt="BidBharo" width="150" height="35" />
     </Link>
@@ -72,20 +73,20 @@ export function Logo({ to = '/' }) {
 }
 
 const NAV = [
-  { to: '/today', label: 'Today', icon: Home },
-  { to: '/find', label: 'Find tenders', icon: Search },
-  { to: '/intel', label: 'Award data', icon: Award },
-  { to: '/tenders', label: 'My tenders', icon: FolderKanban, count: true },
-  { to: '/company', label: 'Company', icon: Building2 },
-  { to: '/instruments', label: 'EMD and guarantees', icon: Landmark },
-  { to: '/billing', label: 'Billing', icon: Wallet },
+  { to: '/today', label: msg('Today'), icon: Home },
+  { to: '/find', label: msg('Find tenders'), icon: Search },
+  { to: '/intel', label: msg('Award data'), icon: Award },
+  { to: '/tenders', label: msg('My tenders'), icon: FolderKanban, count: true },
+  { to: '/company', label: msg('Company'), icon: Building2 },
+  { to: '/instruments', label: msg('EMD and guarantees'), icon: Landmark },
+  { to: '/billing', label: msg('Billing'), icon: Wallet },
 ];
 
 const MOBILE_NAV = [
-  { to: '/today', label: 'Today', icon: Home },
-  { to: '/find', label: 'Find', icon: Search },
-  { to: '/tenders', label: 'Tenders', icon: FolderKanban },
-  { to: '/company', label: 'Company', icon: Building2 },
+  { to: '/today', label: msg('Today'), icon: Home },
+  { to: '/find', label: msg('Find'), icon: Search },
+  { to: '/tenders', label: msg('Tenders'), icon: FolderKanban },
+  { to: '/company', label: msg('Company'), icon: Building2 },
 ];
 
 function initials(user) {
@@ -135,22 +136,22 @@ export function AppShell() {
 
   return (
     <ShellCtx.Provider value={ctx}>
-      <a className="skip-link" href="#main">Skip to content</a>
+      <a className="skip-link" href="#main">{tx('Skip to content')}</a>
       <div className="shell">
-        <aside className="rail" aria-label="Main">
+        <aside className="rail" aria-label={tx('Main')}>
           <div className="rail-logo"><Logo to="/today" /></div>
           <nav className="rail-nav">
             {NAV.map(({ to, label, icon: Icon, count }) => (
               <NavLink key={to} to={to} className="rail-link">
                 <Icon aria-hidden="true" />
-                {label}
-                {count && activeCount > 0 && <span className="rail-count" aria-label={`${activeCount} active`}>{activeCount}</span>}
+                {tx(label)}
+                {count && activeCount > 0 && <span className="rail-count" aria-label={tx('{activeCount} active', { activeCount })}>{activeCount}</span>}
               </NavLink>
             ))}
           </nav>
           <div className="rail-foot">
-            <NavLink to="/settings" className="rail-link"><SettingsIcon aria-hidden="true" />Settings</NavLink>
-            {isAdmin && <NavLink to="/admin" className="rail-link"><ShieldCheck aria-hidden="true" />Admin</NavLink>}
+            <NavLink to="/settings" className="rail-link"><SettingsIcon aria-hidden="true" />{tx('Settings')}</NavLink>
+            {isAdmin && <NavLink to="/admin" className="rail-link"><ShieldCheck aria-hidden="true" />{tx('Admin')}</NavLink>}
           </div>
         </aside>
 
@@ -160,34 +161,36 @@ export function AppShell() {
             <TopbarTitle />
             <CurrentCompany />
             <div className="grow" />
-            <Button variant="primary" icon={Plus} onClick={openAddTender} aria-label="Add tender"><span className="hide-sm">Add tender</span></Button>
+            <Button variant="primary" icon={Plus} onClick={openAddTender} aria-label={tx('Add tender')}><span className="hide-sm">{tx('Add tender')}</span></Button>
             <NotificationsBell />
             <Link
               to="/billing"
               className={cx('credits-pill', typeof balance === 'number' && balance < (credits.data?.costs.read || 15) && 'low')}
-              aria-label={typeof balance === 'number' ? `${formatCredits(balance)}. Open billing` : 'Credits. Open billing'}
+              aria-label={typeof balance === 'number' ? tx('{count}. Open billing', { count: txCredits(balance) }) : tx('Credits. Open billing')}
             >
               <Coins aria-hidden="true" />
-              {typeof balance === 'number' ? <span>{balance.toLocaleString('en-IN')}<span className="hide-sm"> {balance === 1 ? 'credit' : 'credits'}</span></span> : '…'}
+              {typeof balance === 'number' ? <span>{balance.toLocaleString('en-IN')}<span className="hide-sm"> {tx(balance === 1 ? 'credit' : 'credits')}</span></span> : '…'}
             </Link>
             <Menu
-              label="Account"
+              label={tx('Account')}
               trigger={(p) => (
-                <button type="button" className="avatar" aria-label="Account menu" {...p}>{initials(user)}</button>
+                <button type="button" className="avatar" aria-label={tx('Account menu')} {...p}>{initials(user)}</button>
               )}
             >
               <div className="menu-label">{user?.email}</div>
-              <MenuItem as={Link} to="/settings" icon={SettingsIcon}>Settings</MenuItem>
-              <MenuItem as={Link} to="/billing" icon={Wallet}>Billing</MenuItem>
-              <MenuItem as={Link} to="/instruments" icon={Landmark}>EMD and guarantees</MenuItem>
+              <MenuItem as={Link} to="/settings" icon={SettingsIcon}>{tx('Settings')}</MenuItem>
+              <MenuItem as={Link} to="/billing" icon={Wallet}>{tx('Billing')}</MenuItem>
+              <MenuItem as={Link} to="/instruments" icon={Landmark}>{tx('EMD and guarantees')}</MenuItem>
               <CompanyMenuItems onAdd={() => setCompanyOpen(true)} />
               <div className="menu-sep" />
-              <div className="menu-label">Appearance</div>
-              <MenuItem icon={Sun} aria-checked={theme === 'light'} onClick={() => setTheme('light')}>Light</MenuItem>
-              <MenuItem icon={Moon} aria-checked={theme === 'dark'} onClick={() => setTheme('dark')}>Dark</MenuItem>
-              <MenuItem icon={Monitor} aria-checked={theme === 'auto'} onClick={() => setTheme('auto')}>Match system</MenuItem>
+              <div className="menu-label">{tx('Appearance')}</div>
+              <MenuItem icon={Sun} aria-checked={theme === 'light'} onClick={() => setTheme('light')}>{tx('Light')}</MenuItem>
+              <MenuItem icon={Moon} aria-checked={theme === 'dark'} onClick={() => setTheme('dark')}>{tx('Dark')}</MenuItem>
+              <MenuItem icon={Monitor} aria-checked={theme === 'auto'} onClick={() => setTheme('auto')}>{tx('Match system')}</MenuItem>
               <div className="menu-sep" />
-              <MenuItem icon={LogOut} danger onClick={signOut}>Sign out</MenuItem>
+              <MenuItem as={Link} to="/settings#language" icon={Languages}><span lang="en">Language</span> · {APP_LANGUAGES.find((l) => l.code === appLanguage()).native}</MenuItem>
+              <div className="menu-sep" />
+              <MenuItem icon={LogOut} danger onClick={signOut}>{tx('Sign out')}</MenuItem>
             </Menu>
           </header>
 
@@ -196,11 +199,11 @@ export function AppShell() {
           </main>
         </div>
 
-        <nav className="bottom-tabs" aria-label="Main">
+        <nav className="bottom-tabs" aria-label={tx('Main')}>
           {MOBILE_NAV.map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to} className="bottom-tab">
               <Icon aria-hidden="true" />
-              {label}
+              {tx(label)}
             </NavLink>
           ))}
         </nav>
@@ -211,10 +214,10 @@ export function AppShell() {
       <NotEnoughCreditsDialog need={creditsNeeded} onClose={() => setCreditsNeeded(null)} />
       <Dialog
         open={suspended}
-        title="Your account is suspended"
-        footer={<Button variant="primary" onClick={signOut}>Sign out</Button>}
+        title={tx('Your account is suspended')}
+        footer={<Button variant="primary" onClick={signOut}>{tx('Sign out')}</Button>}
       >
-        <p>You can’t use BidBharo until this is resolved. Write to <a href={`mailto:${SITE.supportEmail}?subject=Account%20suspended`}>{SITE.supportEmail}</a> from your account email.</p>
+        <p>{tx('You can’t use BidBharo until this is resolved. Write to {part} from your account email.', { part: <a href={`mailto:${SITE.supportEmail}?subject=Account%20suspended`}>{SITE.supportEmail}</a> })}</p>
       </Dialog>
     </ShellCtx.Provider>
   );
@@ -254,9 +257,9 @@ export function AddTenderDialog({ open, onClose }) {
   const addFiles = (list) => {
     const incoming = [...list];
     const bad = incoming.find((f) => !/\.(pdf|docx|xlsx|xls)$/i.test(f.name));
-    if (bad) return setError(`${bad.name} can't be read. Use PDF, Word (.docx) or Excel (.xls, .xlsx).`);
+    if (bad) return setError(tx('{name} can\'t be read. Use PDF, Word (.docx) or Excel (.xls, .xlsx).', { name: bad.name }));
     const big = incoming.find((f) => f.size > MAX_MB * 1024 * 1024);
-    if (big) return setError(`${big.name} is larger than ${MAX_MB} MB.`);
+    if (big) return setError(tx('{name} is larger than {MAX_MB} MB.', { name: big.name, MAX_MB }));
     setError('');
     const next = [...files, ...incoming].slice(0, 10);
     setFiles(next);
@@ -264,10 +267,10 @@ export function AddTenderDialog({ open, onClose }) {
   };
 
   const submit = async () => {
-    if (!files.length) return setError('Add the tender document (NIT) first.');
+    if (!files.length) return setError(tx('Add the tender document (NIT) first.'));
     try {
       const res = await upload.mutateAsync({ files, title: title.trim() || titleFromFile(files[0].name), language });
-      toast('Tender added. Reading it now.');
+      toast(tx('Tender added. Reading it now.'));
       close();
       navigate(`/tenders/${res.tender_id}/overview`);
     } catch (e) {
@@ -279,20 +282,20 @@ export function AddTenderDialog({ open, onClose }) {
   const standard = costState('read', { costs: credits.data?.costs ?? { read: 15 }, dailyFree: credits.data?.dailyFreeAvailable });
   const extra = credits.data?.languageCosts?.language ?? LANGUAGE_COSTS.language;
   const chosen = TENDER_LANGUAGES.find((l) => l.code === language);
-  const cost = chosen ? { credits: (standard.credits || 0) + extra, note: 'Refunded if it fails', reason: 'charge' } : standard;
+  const cost = chosen ? { credits: (standard.credits || 0) + extra, note: tx('Refunded if it fails'), reason: 'charge' } : standard;
 
   return (
     <Dialog
       open={open}
       onClose={close}
-      title="Add a tender"
-      description="Upload the tender document (NIT). Add the BOQ and any corrigenda too if you have them."
+      title={tx('Add a tender')}
+      description={tx('Upload the tender document (NIT). Add the BOQ and any corrigenda too if you have them.')}
       footer={
         <>
           <CostNote cost={cost} className="dialog-foot-note" />
-          <Button variant="ghost" onClick={close}>Cancel</Button>
-          <Button variant="primary" onClick={submit} loading={upload.isPending} busyLabel="Uploading…" cost={cost} costNote={false} disabled={!files.length}>
-            Read tender
+          <Button variant="ghost" onClick={close}>{tx('Cancel')}</Button>
+          <Button variant="primary" onClick={submit} loading={upload.isPending} busyLabel={tx('Uploading…')} cost={cost} costNote={false} disabled={!files.length}>
+            {tx('Read tender')}
           </Button>
         </>
       }
@@ -307,19 +310,19 @@ export function AddTenderDialog({ open, onClose }) {
           onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
         >
           <UploadCloud aria-hidden="true" />
-          <span className="strong">Choose files or drop them here</span>
-          <span className="faint small">PDF, Word or Excel · up to {MAX_MB} MB each</span>
+          <span className="strong">{tx('Choose files or drop them here')}</span>
+          <span className="faint small">{tx('PDF, Word or Excel · up to {MAX_MB} MB each', { MAX_MB })}</span>
         </button>
         <input ref={inputRef} type="file" accept={ACCEPT} multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
 
         {files.length > 0 && (
-          <ul className="file-list" aria-label="Files to upload">
+          <ul className="file-list" aria-label={tx('Files to upload')}>
             {files.map((f, i) => (
               <li key={`${f.name}-${i}`}>
                 <FileText aria-hidden="true" />
                 <span className="grow">{f.name}</span>
-                <span className="faint xsmall num">{(f.size / 1024 / 1024).toFixed(1)} MB</span>
-                <button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}>
+                <span className="faint xsmall num">{tx('{size} MB', { size: (f.size / 1024 / 1024).toFixed(1) })}</span>
+                <button type="button" className="icon-btn" aria-label={tx('Remove {name}', { name: f.name })} onClick={() => setFiles(files.filter((_, j) => j !== i))}>
                   <X aria-hidden="true" />
                 </button>
               </li>
@@ -328,33 +331,33 @@ export function AddTenderDialog({ open, onClose }) {
         )}
 
         {files.length > 0 && (
-          <Field label="Tender name" hint="Shown in your list. You can change it later.">
+          <Field label={tx('Tender name')} hint={tx('Shown in your list. You can change it later.')}>
             {(p) => <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} {...p} />}
           </Field>
         )}
 
-        <Field label="Language of the notice" hint={chosen ? undefined : 'Usually found by itself. We ask you before a notice in an Indian language costs more.'}>
+        <Field label={tx('Language of the notice')} hint={chosen ? undefined : tx('Usually found by itself. We ask you before a notice in an Indian language costs more.')}>
           {(p) => (
             <select className="select" value={language} onChange={(e) => setLanguage(e.target.value)} {...p}>
-              <option value="auto">Find it for me</option>
-              {TENDER_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.name} ({l.native})</option>)}
+              <option value="auto">{tx('Find it for me')}</option>
+              {TENDER_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{languageLabel(l)}</option>)}
             </select>
           )}
         </Field>
 
-        {upload.isPending && <Working kind="upload" label={files.length > 1 ? `Uploading ${files.length} files` : `Uploading ${files[0]?.name || 'the file'}`} />}
+        {upload.isPending && <Working kind="upload" label={files.length > 1 ? tx('Uploading {files} files', { files: files.length }) : tx('Uploading {name}', { name: files[0]?.name || '' })} />}
         {error && <Notice tone="fail">{error}</Notice>}
 
         <p className="small muted">
           {chosen
-            ? `${standard.credits === 0 ? 'Your free read for today covers the reading. ' : ''}Support for ${chosen.name} adds ${extra} credits now, and 20% to eligibility and the bid file. If the notice turns out to be in English, the extra comes back.`
+            ? `${standard.credits === 0 ? `${tx('Your free read for today covers the reading.')} ` : ''}${tx('Support for {name} adds {extra} credits now, and 20% to eligibility and the bid file. If the notice turns out to be in English, the extra comes back.', { name: tx(chosen.name), extra })}`
             : cost.credits === 0
-            ? 'Your free read for today covers this tender.'
-            : `Reading a tender uses ${cost.credits} credits.`}{' '}
-          If we can't read the document, the credits come back automatically.
+            ? tx('Your free read for today covers this tender.')
+            : tx('Reading a tender uses {credits} credits.', { credits: cost.credits })}{' '}
+          {tx('If we can\'t read the document, the credits come back automatically.')}
         </p>
         <p className="small muted">
-          No PDF yet? <Link to="/find" onClick={close}>Pick an open tender</Link> instead.
+          {tx('No PDF yet? {part} instead.', { part: <Link to="/find" onClick={close}>{tx('Pick an open tender')}</Link> })}
         </p>
       </div>
     </Dialog>
@@ -375,18 +378,18 @@ export function NotEnoughCreditsDialog({ need, onClose }) {
     <Dialog
       open
       onClose={onClose}
-      title={need.code === 'import_trial_used' ? 'Free imports used up' : 'Not enough credits'}
+      title={need.code === 'import_trial_used' ? tx('Free imports used up') : tx('Not enough credits')}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>Not now</Button>
-          <Button variant="primary" onClick={() => { onClose(); navigate(billingUrl); }}>Buy credits</Button>
+          <Button variant="ghost" onClick={onClose}>{tx('Not now')}</Button>
+          <Button variant="primary" onClick={() => { onClose(); navigate(billingUrl); }}>{tx('Buy credits')}</Button>
         </>
       }
     >
       <p>
         {typeof required === 'number' && typeof available === 'number'
-          ? `This needs ${formatCredits(required)}. You have ${formatCredits(available)}.`
-          : need.message || 'You don’t have enough credits for this.'}
+          ? tx('This needs {count}. You have {count2}.', { count: txCredits(required), count2: txCredits(available) })
+          : need.message || tx('You don’t have enough credits for this.')}
       </p>
     </Dialog>
   );

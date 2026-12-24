@@ -1,14 +1,16 @@
 // Pure tender logic (no network, no storage) so it can be unit-tested.
 
+import { msg } from '../lib/i18n';
+
 export const BID_STAGES = [
-  { id: 'new', label: 'New' },
-  { id: 'reviewing', label: 'Reviewing' },
-  { id: 'preparing', label: 'Preparing' },
-  { id: 'submitted', label: 'Submitted' },
-  { id: 'won', label: 'Won' },
-  { id: 'lost', label: 'Lost' },
-  { id: 'dropped', label: 'Dropped' },
-  { id: 'cancelled', label: 'Cancelled' },
+  { id: 'new', label: msg('New') },
+  { id: 'reviewing', label: msg('Reviewing') },
+  { id: 'preparing', label: msg('Preparing') },
+  { id: 'submitted', label: msg('Submitted') },
+  { id: 'won', label: msg('Won') },
+  { id: 'lost', label: msg('Lost') },
+  { id: 'dropped', label: msg('Dropped') },
+  { id: 'cancelled', label: msg('Cancelled') },
 ];
 export const STAGE_LABEL = Object.fromEntries(BID_STAGES.map((s) => [s.id, s.label]));
 

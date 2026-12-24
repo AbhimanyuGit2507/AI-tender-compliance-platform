@@ -6,14 +6,15 @@ import { formatINR, parseINR } from '../../lib/format';
 import { costState, costText } from '../../lib/costState';
 import { BID_STAGES, nextAction, useCompileBid, useCredits, useRunEligibility, useUpdateTender } from '../../data/hooks';
 import { useShell } from '../../app/shellContext';
+import { tx } from '../../lib/i18n';
 
 /** Verdict or processing state for a tender. */
 export function TenderStatus({ tender, size = 'sm' }) {
-  if (tender.processing) return <Badge icon={Loader2} tone="navy"><span className="num">Reading…{tender.progress ? ` ${tender.progress.percent}%` : ''}</span></Badge>;
-  if (tender.needsLanguage) return <Badge icon={Languages} tone="warn">Choose language</Badge>;
-  if (tender.failed) return <Badge icon={AlertCircle} tone="fail">Couldn’t read</Badge>;
-  if (!tender.unlocked.includes('eligibility')) return <span title="Eligibility not verified yet. Check eligibility to read every clause against your papers."><Badge>Not checked</Badge></span>;
-  return <span title="Verified · full NIT + your papers"><VerdictStamp verdict={tender.verdict || 'NOT_CHECKED'} size={size} /></span>;
+  if (tender.processing) return <Badge icon={Loader2} tone="navy"><span className="num">{tx('Reading…')}{tender.progress ? ` ${tender.progress.percent}%` : ''}</span></Badge>;
+  if (tender.needsLanguage) return <Badge icon={Languages} tone="warn">{tx('Choose language')}</Badge>;
+  if (tender.failed) return <Badge icon={AlertCircle} tone="fail">{tx('Couldn’t read')}</Badge>;
+  if (!tender.unlocked.includes('eligibility')) return <span title={tx('Eligibility not verified yet. Check eligibility to read every clause against your papers.')}><Badge>{tx('Not checked')}</Badge></span>;
+  return <span title={tx('Verified · full NIT + your papers')}><VerdictStamp verdict={tender.verdict || 'NOT_CHECKED'} size={size} /></span>;
 }
 
 export function StageSelect({ tender, compact }) {
@@ -22,11 +23,11 @@ export function StageSelect({ tender, compact }) {
   const [pending, setPending] = useState(null); // 'won' | 'lost' while the result dialog is open
 
   const move = (stage, outcome) => {
-    const label = BID_STAGES.find((s) => s.id === stage)?.label;
+    const label = tx(BID_STAGES.find((s) => s.id === stage)?.label);
     update.mutate(
       { id: tender.id, patch: outcome ? { bid_stage: stage, outcome } : { bid_stage: stage } },
       {
-        onSuccess: () => { setPending(null); toast(`Moved to ${label}`); },
+        onSuccess: () => { setPending(null); toast(tx('Moved to {label}', { label })); },
         onError: (err) => toast(err.message, 'error'),
       },
     );
@@ -36,14 +37,14 @@ export function StageSelect({ tender, compact }) {
     <>
       <select
         className="select stage-select"
-        aria-label={`Stage for ${tender.title}`}
+        aria-label={tx('Stage for {title}', { title: tender.title })}
         value={tender.stage}
         data-compact={compact || undefined}
         disabled={update.isPending}
         onClick={(e) => e.stopPropagation()}
         onChange={(e) => (['won', 'lost'].includes(e.target.value) ? setPending(e.target.value) : move(e.target.value))}
       >
-        {BID_STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+        {BID_STAGES.map((s) => <option key={s.id} value={s.id}>{tx(s.label)}</option>)}
       </select>
       {pending && (
         <OutcomeDialog
@@ -81,38 +82,38 @@ function OutcomeDialog({ tender, stage, saving, onClose, onSave }) {
     <Dialog
       open
       onClose={onClose}
-      title={stage === 'won' ? 'You won this tender' : 'Record the result'}
-      description="Optional. Recording prices shows you how far from L1 you bid, so you can price the next one better."
+      title={stage === 'won' ? tx('You won this tender') : tx('Record the result')}
+      description={tx('Optional. Recording prices shows you how far from L1 you bid, so you can price the next one better.')}
       footer={
         <>
-          <Button variant="ghost" onClick={() => onSave(null)}>Skip</Button>
-          <Button variant="primary" loading={saving} onClick={save}>Save result</Button>
+          <Button variant="ghost" onClick={() => onSave(null)}>{tx('Skip')}</Button>
+          <Button variant="primary" loading={saving} onClick={save}>{tx('Save result')}</Button>
         </>
       }
     >
       <div className="stack">
         <div className="form-grid">
-          <Field label="Your quoted price" hint={oursN ? formatINR(oursN) : 'e.g. 1.42 cr'}>
+          <Field label={tx('Your quoted price')} hint={oursN ? formatINR(oursN) : 'e.g. 1.42 cr'}>
             {(p) => <input className="input" inputMode="decimal" value={ours} onChange={(e) => setOurs(e.target.value)} {...p} />}
           </Field>
           {stage === 'lost' && (
-            <Field label="L1 (lowest) price" term="l1" hint={l1N ? formatINR(l1N) : 'From the financial bid opening'}>
+            <Field label={tx('L1 (lowest) price')} term="l1" hint={l1N ? formatINR(l1N) : tx('From the financial bid opening')}>
               {(p) => <input className="input" inputMode="decimal" value={l1} onChange={(e) => setL1(e.target.value)} {...p} />}
             </Field>
           )}
           {stage === 'lost' && (
-            <Field label="Your rank" hint="L2 = 2, L3 = 3">
+            <Field label={tx('Your rank')} hint="L2 = 2, L3 = 3">
               {(p) => <input className="input" inputMode="numeric" value={rank} onChange={(e) => setRank(e.target.value.replace(/\D/g, '').slice(0, 3))} {...p} />}
             </Field>
           )}
         </div>
         {(gap !== null || vsEstimate !== null) && (
           <p className="small muted">
-            {gap !== null && `You were ${Math.abs(gap).toFixed(1)}% ${gap >= 0 ? 'above' : 'below'} L1. `}
-            {vsEstimate !== null && `The ${stage === 'won' ? 'winning' : 'L1'} price was ${Math.abs(vsEstimate).toFixed(1)}% ${vsEstimate >= 0 ? 'above' : 'below'} the estimate.`}
+            {gap !== null && `${tx(gap >= 0 ? 'You were {gap}% above L1.' : 'You were {gap}% below L1.', { gap: Math.abs(gap).toFixed(1) })} `}
+            {vsEstimate !== null && tx(stage === 'won' ? (vsEstimate >= 0 ? 'The winning price was {gap}% above the estimate.' : 'The winning price was {gap}% below the estimate.') : (vsEstimate >= 0 ? 'The L1 price was {gap}% above the estimate.' : 'The L1 price was {gap}% below the estimate.'), { gap: Math.abs(vsEstimate).toFixed(1) })}
           </p>
         )}
-        <Field label="Notes" hint="Who won, why you lost, anything to remember">
+        <Field label={tx('Notes')} hint={tx('Who won, why you lost, anything to remember')}>
           {(p) => <textarea className="textarea" rows={3} value={remarks} onChange={(e) => setRemarks(e.target.value)} {...p} />}
         </Field>
       </div>
@@ -138,10 +139,10 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
   };
 
   if (action.key === 'language') {
-    return <Button size={size} variant={variant} icon={Languages} onClick={() => navigate(`/tenders/${tender.id}/overview`)}>Choose language</Button>;
+    return <Button size={size} variant={variant} icon={Languages} onClick={() => navigate(`/tenders/${tender.id}/overview`)}>{tx('Choose language')}</Button>;
   }
   if (action.key === 'reupload') {
-    return <Button size={size} variant={variant} icon={RotateCcw} onClick={openAddTender}>Upload again</Button>;
+    return <Button size={size} variant={variant} icon={RotateCcw} onClick={openAddTender}>{tx('Upload again')}</Button>;
   }
   if (action.key === 'eligibility') {
     return (
@@ -151,19 +152,19 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
         icon={ShieldCheck}
         {...costFor('eligibility')}
         loading={eligibility.isPending}
-        busyLabel="Checking eligibility…"
+        busyLabel={tx('Checking eligibility…')}
         onClick={(e) => {
           e.stopPropagation();
           eligibility.mutate(undefined, {
             onSuccess: () => {
-              toast('Eligibility checked');
+              toast(tx('Eligibility checked'));
               navigate(`/tenders/${tender.id}/eligibility`);
             },
             onError: (err) => err.status !== 402 && toast(err.message, 'error'),
           });
         }}
       >
-        Check eligibility
+        {tx('Check eligibility')}
       </Button>
     );
   }
@@ -175,19 +176,19 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
         icon={FileStack}
         {...costFor('bid_file')}
         loading={compile.isPending}
-        busyLabel="Making bid file…"
+        busyLabel={tx('Making bid file…')}
         onClick={(e) => {
           e.stopPropagation();
           compile.mutate(undefined, {
             onSuccess: () => {
-              toast('Bid file made');
+              toast(tx('Bid file made'));
               navigate(`/tenders/${tender.id}/bid-file`);
             },
             onError: (err) => err.status !== 402 && toast(err.message, 'error'),
           });
         }}
       >
-        Make bid file
+        {tx('Make bid file')}
       </Button>
     );
   }
@@ -202,7 +203,7 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
         else navigate(`/tenders/${tender.id}/bid-file`);
       }}
     >
-      Download bid file
+      {tx('Download bid file')}
     </Button>
   );
 }

@@ -7,6 +7,7 @@ import { closingInfo, formatDate } from '../../lib/format';
 import { CitationChip } from './CitationChip';
 import { Localized } from './Localized';
 import { useTr } from '../../data/localized';
+import { tx } from '../../lib/i18n';
 
 export function DocumentsTab({ t }) {
   const sig = JSON.stringify([t.summary.key_documents_required, t.requirements.length]);
@@ -31,8 +32,8 @@ function Documents({ t }) {
 
   if (!rows.length) {
     return (
-      <EmptyState title="No document list found">
-        We couldn’t find a list of documents to submit. Check the NIT section usually titled “documents to be uploaded” or “technical bid”.
+      <EmptyState title={tx('No document list found')}>
+        {tx('We couldn’t find a list of documents to submit. Check the NIT section usually titled “documents to be uploaded” or “technical bid”.')}
       </EmptyState>
     );
   }
@@ -51,30 +52,30 @@ function Documents({ t }) {
   return (
     <div className="stack">
       <div className="row-between">
-        <p className="muted">{ready} of {withStatus.length} found in your company papers.</p>
-        <Button size="sm" icon={Printer} onClick={() => window.print()}>Print checklist</Button>
+        <p className="muted">{tx('{ready} of {withStatus} found in your company papers.', { ready, withStatus: withStatus.length })}</p>
+        <Button size="sm" icon={Printer} onClick={() => window.print()}>{tx('Print checklist')}</Button>
       </div>
       {t.unlocked.includes('bid_file') && (
-        <Notice action={<Button as={Link} to={`/tenders/${t.id}/bid-file`} size="sm">Open bid file</Button>}>Your bid file has these papers arranged by cover. Fill, sign and upload them there.</Notice>
+        <Notice action={<Button as={Link} to={`/tenders/${t.id}/bid-file`} size="sm">{tx('Open bid file')}</Button>}>{tx('Your bid file has these papers arranged by cover. Fill, sign and upload them there.')}</Notice>
       )}
-      <section className="panel" aria-label="Documents to submit">
+      <section className="panel" aria-label={tx('Documents to submit')}>
         {withStatus.map((r) => (
           <div key={r.name} className="check-row doc-row">
-            {r.status === 'ready' ? <Badge tone="pass" icon={Check}>Ready</Badge>
-              : r.status === 'expired' ? <Badge tone="warn" icon={AlertTriangle}>Expired</Badge>
-              : r.status === 'missing' ? <Badge tone="fail" icon={X}>Missing</Badge>
-              : <Badge icon={CircleHelp}>Prepare</Badge>}
+            {r.status === 'ready' ? <Badge tone="pass" icon={Check}>{tx('Ready')}</Badge>
+              : r.status === 'expired' ? <Badge tone="warn" icon={AlertTriangle}>{tx('Expired')}</Badge>
+              : r.status === 'missing' ? <Badge tone="fail" icon={X}>{tx('Missing')}</Badge>
+              : <Badge icon={CircleHelp}>{tx('Prepare')}</Badge>}
             <div className="grow">
               <p className="small strong">{tr(r.name)}</p>
-              {r.doc && <p className="xsmall faint">{r.doc.filename}{r.doc.expiry_date ? ` · valid until ${formatDate(r.doc.expiry_date)}` : ''}</p>}
+              {r.doc && <p className="xsmall faint">{r.doc.filename}{r.doc.expiry_date ? tx(' · valid until {expiry_date}', { expiry_date: formatDate(r.doc.expiry_date) }) : ''}</p>}
             </div>
             {/* Pages are shown only when verified against the document text. */}
             <CitationChip page={r.page} clause={r.clause} snippet={r.snippet} status={r.citeStatus} />
-            {['missing', 'expired'].includes(r.status) && <Button as={Link} to="/company/documents" size="sm" variant="ghost">{r.status === 'expired' ? 'Replace' : 'Upload'}</Button>}
+            {['missing', 'expired'].includes(r.status) && <Button as={Link} to="/company/documents" size="sm" variant="ghost">{r.status === 'expired' ? tx('Replace') : tx('Upload')}</Button>}
           </div>
         ))}
       </section>
-      <p className="xsmall faint">“Found” means your company papers hold a file of that kind. “Prepare” marks forms and papers made for this tender. Check each file before you upload it to the portal.</p>
+      <p className="xsmall faint">{tx('“Found” means your company papers hold a file of that kind. “Prepare” marks forms and papers made for this tender. Check each file before you upload it to the portal.')}</p>
     </div>
   );
 }
