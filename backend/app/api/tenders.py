@@ -31,6 +31,7 @@ from app.services import progress, tender_language
 from app.services import eligibility
 from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
+from app.services.languages import HINGLISH, LANGUAGES
 from app.services.storage import get_storage_backend, make_storage_key
 from app.services.tender_delete import delete_with_files
 
@@ -764,6 +765,38 @@ async def delete_tender(
 
     await delete_with_files(db, tender)
     return {"ok": True, "message": "Tender deleted successfully"}
+
+
+class LocalizedRequest(BaseModel):
+    language: Literal[(*LANGUAGES, HINGLISH)]  # type: ignore[valid-type]
+    part: Literal["overview", "eligibility", "documents"] = "overview"
+
+
+@router.post("/{tender_id}/localized")
+async def localized_results(tender_id: uuid.UUID, body: LocalizedRequest, db: AsyncSession = Depends(get_db),
+                            user: CurrentUser = Depends(get_current_user)):
+    """What one tab shows, sentence by sentence in another language. Free. `left`: sentences for the next request."""
+    from app.services import translate
+    from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
+
+    tender = (await db.execute(select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))).scalar_one_or_none()
+    if not tender:
+        raise HTTPException(status_code=404, detail="Tender not found")
+    summary = tender.summary_jsonb or {}
+    if body.part == "eligibility":
+        from app.api.compliance import _matrix
+        await credits_svc.require_stage(db, user.tenant_id, tender_id, "eligibility")
+        texts = translate.eligibility_texts(await _matrix(await eligibility.load(db, tender_id, user.tenant_id)))
+    elif body.part == "documents":
+        texts = translate.document_texts(summary, list((await db.execute(
+            select(TenderRequirement.title).where(TenderRequirement.tender_id == tender_id).order_by(TenderRequirement.page_number))).scalars()))
+    else:
+        texts = translate.overview_texts(summary)
+    try:
+        said, left = await translate.translate(db, texts, body.language, tenant_id=user.tenant_id, tender_id=tender_id)
+    except LLMUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
+    return {"language": body.language, "texts": said, "left": left}
 
 
 @router.post("/{tender_id}/summary/translate")

@@ -1,18 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, FileText, MessageSquareText, Square, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, FileText, MessageSquareText, Mic, Square, Trash2, Volume2, X } from 'lucide-react';
 import { Button, Dialog, ErrorState, IconButton, Skeleton, SkeletonList, useToast, Thinking } from '../../ui';
 import { useCredits } from '../../data/hooks';
 import { useAskMessages, useAskStream, useAskSuggestions, useClearAsk } from '../../data/ask';
 import { costState, creditsText } from '../../lib/costState';
 import { usePageImage } from './PdfSheet';
 import { useOpenPage } from './pdfContext';
+import { readResultsLanguage } from './Localized';
+import { SHOWN_IN } from '../../lib/languages';
+import { useDictation, useReadAloud } from '../../lib/speech';
 import { RichAnswer } from './RichAnswer';
 import './ask.css';
 
-const LANGS = [['en', 'English'], ['hi', 'हिन्दी'], ['hinglish', 'Hinglish']];
 const LANG_KEY = 'bidbharo_ask_lang';
-const STAGE_TEXT = { searching: 'Searching the tender…', writing: 'Writing the answer…', checking: 'Checking the answer against the tender…' };
+const STAGE_TEXT = { searching: 'Searching the tender…', writing: 'Writing the answer…', checking: 'Checking the answer against the tender…', translating: 'Writing it in your language…' };
 const WIDE = '(min-width: 1100px)';
 
 // How sure the server is of an answer; HIGH and older answers without the field say nothing extra.
@@ -30,7 +32,7 @@ export function AskTab({ t }) {
   const openPage = useOpenPage();
   const { toast } = useToast();
   const navigate = useNavigate();
-  const [lang, setLang] = useState(() => localStorage.getItem(LANG_KEY) || 'en');
+  const [lang, setLang] = useState(() => localStorage.getItem(LANG_KEY) || readResultsLanguage());
   const [draft, setDraft] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const clear = useClearAsk(t.id);
@@ -64,6 +66,7 @@ export function AskTab({ t }) {
     ask(question, lang);
   };
 
+  const problem = useCallback((message) => toast(message, 'error'), [toast]);
   const pickLang = (code) => {
     setLang(code);
     localStorage.setItem(LANG_KEY, code);
@@ -134,6 +137,7 @@ export function AskTab({ t }) {
           busy={busy}
           lang={lang}
           onLang={pickLang}
+          onProblem={problem}
           jump={showJump && !empty ? () => endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) : null}
         />
       </section>
@@ -185,6 +189,7 @@ function Starters({ t, onPick }) {
 function Answer({ m, active, onSource, children }) {
   const cites = m.citations || [];
   const [copied, setCopied] = useState(false);
+  const aloud = useReadAloud(m.text, m.language || 'en');
   const compare = m.answered !== false && cites.length > 0 ? COMPARE_TEXT[m.confidence] : null;
   const copy = async () => {
     const pages = [...new Set(cites.map((c) => c.page_number).filter(Boolean))];
@@ -216,6 +221,7 @@ function Answer({ m, active, onSource, children }) {
       )}
       <div className="answer-foot">
         <button type="button" className="link-btn" onClick={copy}>{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{copied ? 'Copied' : 'Copy'}</button>
+        {aloud.can && <button type="button" className="link-btn" onClick={aloud.toggle}>{aloud.on ? <Square aria-hidden="true" /> : <Volume2 aria-hidden="true" />}{aloud.on ? 'Stop' : 'Listen'}</button>}
         {m.answered === false && <span className="xsmall muted">Not in the tender, so not charged</span>}
       </div>
       {children}
@@ -223,10 +229,11 @@ function Answer({ m, active, onSource, children }) {
   );
 }
 
-function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, jump }) {
+function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, onProblem, jump }) {
   const credits = useCredits();
   const cost = costState('question', { costs: { question: 1, ...credits.data?.costs } });
   const ref = useRef(null);
+  const voice = useDictation(lang, onChange, onProblem);
 
   // Grow with the question, up to six lines.
   useEffect(() => {
@@ -255,15 +262,18 @@ function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, jump })
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Ask about this tender"
+          placeholder={voice.on ? 'Listening…' : 'Ask about this tender'}
           maxLength={2000}
         />
         <div className="composer-row">
-          <div className="lang" role="group" aria-label="Answer language">
-            {LANGS.map(([code, label]) => (
-              <button key={code} type="button" aria-pressed={lang === code} onClick={() => onLang(code)}>{label}</button>
-            ))}
-          </div>
+          <select className="select stage-select" aria-label="Answer language" value={lang} onChange={(e) => onLang(e.target.value)}>
+            {SHOWN_IN.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
+          </select>
+          {voice.can && !busy && (
+            <button type="button" className={`mic${voice.on ? ' is-on' : ''}`} aria-pressed={voice.on} aria-label={voice.on ? 'Stop listening' : 'Speak your question'} title="Your browser turns your speech into text" onClick={voice.on ? voice.stop : voice.start}>
+              {voice.on ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
+            </button>
+          )}
           {cost.credits != null && <span className="composer-cost">{creditsText(cost.credits)}<span className="hide-phone">, only if the tender answers it</span></span>}
           {busy
             ? <button type="button" className="send" aria-label="Stop" onClick={onStop}><Square aria-hidden="true" /></button>

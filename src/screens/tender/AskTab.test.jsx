@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../test/render';
@@ -103,11 +103,25 @@ describe('AskTab', () => {
     await userEvent.type(box, 'first{Shift>}{Enter}{/Shift}second');
     expect(box).toHaveValue('first\nsecond');
     expect(calls.some(([u]) => u.endsWith('/stream'))).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'हिन्दी' }));
-    expect(screen.getByRole('button', { name: 'हिन्दी' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.selectOptions(screen.getByLabelText('Answer language'), 'gu');
     await userEvent.click(screen.getByRole('button', { name: 'Ask' }));
     await waitFor(() => expect(calls.some(([u]) => u.endsWith('/stream'))).toBe(true));
-    expect(JSON.parse(calls.find(([u]) => u.endsWith('/stream'))[1].body)).toEqual({ question: 'first\nsecond', language: 'hi' });
+    expect(JSON.parse(calls.find(([u]) => u.endsWith('/stream'))[1].body)).toEqual({ question: 'first\nsecond', language: 'gu' });
+  });
+
+  it('writes down a spoken question in the chosen language, and offers no microphone without one', async () => {
+    mount();
+    await screen.findByLabelText('Your question');
+    expect(screen.queryByRole('button', { name: 'Speak your question' })).toBeNull();
+    let rec;
+    vi.stubGlobal('SpeechRecognition', class { constructor() { rec = this; } start() {} stop() { this.onend(); } abort() {} });
+    await userEvent.selectOptions(screen.getByLabelText('Answer language'), 'ta');
+    await userEvent.click(screen.getByRole('button', { name: 'Speak your question' }));
+    expect(rec.lang).toBe('ta-IN');
+    act(() => rec.onresult({ results: [[{ transcript: 'EMD எவ்வளவு' }]] }));
+    expect(screen.getByLabelText('Your question')).toHaveValue('EMD எவ்வளவு');
+    await userEvent.click(screen.getByRole('button', { name: 'Stop listening' }));
+    expect(screen.getByRole('button', { name: 'Speak your question' })).toBeInTheDocument();
   });
 
   it('clears the conversation only after confirmation', async () => {

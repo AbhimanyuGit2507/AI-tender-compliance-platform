@@ -87,10 +87,10 @@ button.cite-num:hover { background: var(--navy); color: var(--on-navy); }
 .composer textarea::placeholder { color: var(--ink-3); }
 .composer-row { display: flex; align-items: center; gap: var(--s-3); margin-top: var(--s-2); }
 .composer-cost { margin-left: auto; color: var(--ink-3); font-size: var(--t-xs); white-space: nowrap; }
-.lang { display: inline-flex; gap: 2px; }
-.lang button { min-height: 32px; padding: 0 var(--s-2); border-radius: var(--r-sm); background: none; color: var(--ink-3); font-size: var(--t-xs); font-weight: 500; }
-.lang button:hover { color: var(--ink); }
-.lang button[aria-pressed='true'] { background: var(--navy-wash); color: var(--navy); font-weight: 600; }
+.mic { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: none; color: var(--ink-3); }
+.mic:hover { color: var(--navy); background: var(--navy-wash); }
+.mic.is-on { background: var(--navy-wash); color: var(--navy); }
+.mic svg { width: 18px; height: 18px; }
 .send { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--navy); color: var(--on-navy); }
 .send:hover:not(:disabled) { background: var(--navy-deep); }
 .send:disabled { background: var(--rule); color: var(--ink-3); cursor: not-allowed; }

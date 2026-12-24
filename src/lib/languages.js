@@ -12,3 +12,14 @@ export const TENDER_LANGUAGES = [
   { code: 'or', name: 'Odia', native: 'ଓଡ଼ିଆ' },
   { code: 'as', name: 'Assamese', native: 'অসমীয়া' },
 ];
+
+// What results and answers can be shown in; the same list as the server's.
+export const SHOWN_IN = [
+  { code: 'en', name: 'English', native: 'English' },
+  TENDER_LANGUAGES[0],
+  { code: 'hinglish', name: 'Hinglish', native: 'Hinglish' },
+  ...TENDER_LANGUAGES.slice(1),
+];
+
+/** The code a browser knows for speaking and listening. Hinglish is spoken Hindi. */
+export const speechCode = (code) => `${code === 'hinglish' ? 'hi' : code}-IN`;

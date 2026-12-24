@@ -1,13 +1,12 @@
-import { render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { renderWithProviders } from '../../test/render';
 import { OverviewTab } from './OverviewTab';
 
 vi.mock('../../data/phase2', () => ({ useInstruments: () => ({ data: [] }) }));
-vi.mock('../../ui', async (load) => ({ ...(await load()), useToast: () => ({ toast: () => {} }) }));
 
 const show = (summary) =>
-  render(<MemoryRouter><OverviewTab t={{ id: '1', emd: null, value: 100, summary }} /></MemoryRouter>);
+  renderWithProviders(<OverviewTab t={{ id: '1', emd: null, value: 100, summary }} />);
 
 describe('fact notes', () => {
   const fact_notes = { emd: 'The notice gives several amounts for EMD: ₹50,000, ₹90,000.' };

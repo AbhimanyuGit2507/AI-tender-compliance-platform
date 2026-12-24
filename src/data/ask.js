@@ -62,7 +62,7 @@ export function useAskStream(id) {
             qc.setQueryData(keys.messages(id), (old = []) => [
               ...old,
               { id: `q-${data.message_id}`, role: 'user', text: question },
-              { id: data.message_id, role: 'assistant', text: data.answer, citations: data.citations || [], followups: data.followups || [], answered: data.answered, confidence: data.confidence, charged: data.credits_deducted },
+              { id: data.message_id, role: 'assistant', text: data.answer, language, citations: data.citations || [], followups: data.followups || [], answered: data.answered, confidence: data.confidence, charged: data.credits_deducted },
             ]);
             setLive(null);
           }

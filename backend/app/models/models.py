@@ -246,9 +246,10 @@ class TenderDocument(Base):
 # ════════════════════════════════════════════════════════════════════
 
 class TextTranslation(Base):
-    """One sentence shown in another language. Shared: the same sentence is translated once."""
+    """One sentence of a company's results in another language, translated once. It can hold their figures, so it goes with them."""
     __tablename__ = "text_translations"
 
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
     text_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     language: Mapped[str] = mapped_column(String(12), primary_key=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)

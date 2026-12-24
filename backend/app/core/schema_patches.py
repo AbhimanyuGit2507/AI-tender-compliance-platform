@@ -261,8 +261,9 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "ALTER TABLE conversations_and_messages ADD COLUMN IF NOT EXISTS confidence VARCHAR(8)",
     "ALTER TABLE tenders ADD COLUMN IF NOT EXISTS language_jsonb JSONB",  # 0019
     "ALTER TABLE tender_requirements ADD COLUMN IF NOT EXISTS meaning_en TEXT",
-    "CREATE TABLE IF NOT EXISTS text_translations (text_hash VARCHAR(64) NOT NULL, language VARCHAR(12) NOT NULL, "
-    "text TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now(), PRIMARY KEY (text_hash, language))",
+    "CREATE TABLE IF NOT EXISTS text_translations (tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, "
+    "text_hash VARCHAR(64) NOT NULL, language VARCHAR(12) NOT NULL, text TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now(), "
+    "PRIMARY KEY (tenant_id, text_hash, language))",
 ]
 
 

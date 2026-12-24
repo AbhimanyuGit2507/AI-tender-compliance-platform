@@ -243,3 +243,9 @@
   padding: 2px 8px; border-radius: var(--r-pill); background: var(--pass-wash);
 }
 .verified-tag svg { width: 14px; height: 14px; }
+
+/* The language results are shown in */
+.results-lang { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); margin-bottom: var(--s-3); }
+.results-lang > svg { width: 16px; height: 16px; color: var(--ink-3); }
+.stack > .results-lang { margin-bottom: 0; }
+@media print { .results-lang { display: none; } }

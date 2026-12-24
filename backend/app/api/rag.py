@@ -29,6 +29,7 @@ from app.core.security import CurrentUser, get_current_user
 from app.models import ConversationMessage, CreditLedgerEntry, Tenant, Tender
 from app.services import ask
 from app.services import credits as credits_svc
+from app.services.languages import HINGLISH, LANGUAGES
 from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
 
 logger = structlog.get_logger(__name__)
@@ -44,7 +45,7 @@ MESSAGE_LIMIT = 100
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=3, max_length=2000)
-    language: str = Field(default="en", pattern="^(en|hi|hinglish)$")
+    language: str = Field(default="en", pattern=f"^(en|{'|'.join([*LANGUAGES, HINGLISH])})$")
 
     @field_validator("question")
     @classmethod

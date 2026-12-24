@@ -5,8 +5,16 @@ import { useCompanyDocuments } from '../../data/hooks';
 import { findPaper } from '../../lib/bidpack';
 import { closingInfo, formatDate } from '../../lib/format';
 import { CitationChip } from './CitationChip';
+import { Localized } from './Localized';
+import { useTr } from '../../data/localized';
 
 export function DocumentsTab({ t }) {
+  const sig = JSON.stringify([t.summary.key_documents_required, t.requirements.length]);
+  return <Localized id={t.id} part="documents" sig={sig}><Documents t={t} /></Localized>;
+}
+
+function Documents({ t }) {
+  const tr = useTr();
   const papers = useCompanyDocuments();
   const listed = (Array.isArray(t.summary.key_documents_required) ? t.summary.key_documents_required : [])
     .map((d) => (typeof d === 'string' ? { name: d } : { name: d.name || d.title || d.document, page: d.page || d.page_number }));
@@ -57,7 +65,7 @@ export function DocumentsTab({ t }) {
               : r.status === 'missing' ? <Badge tone="fail" icon={X}>Missing</Badge>
               : <Badge icon={CircleHelp}>Prepare</Badge>}
             <div className="grow">
-              <p className="small strong">{r.name}</p>
+              <p className="small strong">{tr(r.name)}</p>
               {r.doc && <p className="xsmall faint">{r.doc.filename}{r.doc.expiry_date ? ` · valid until ${formatDate(r.doc.expiry_date)}` : ''}</p>}
             </div>
             {/* Pages are shown only when verified against the document text. */}

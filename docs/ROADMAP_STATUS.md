@@ -57,6 +57,8 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 - An English notice takes the path it always took: same prompts, same saved reads, same prices. Only a file whose text or script is found to be another language enters `services/tender_language.py`. Language reads are queued after ordinary ones and make room for them between pages.
 - Order of work: language and script (`languages.py`) → old Hindi fonts to Unicode (`legacy_fonts.py`) → scans and scrambled pages by Sarvam if there is a key, else Tesseract on the server (`page_reader.py`), else the usual AI page reader → AI extraction with rules for the language → amounts and dates checked against the notice's own words (`language_read.py`, `tender_glossary.py`). Where the notice and the AI disagree, or a figure is unclear in a scan, the field stays open with a note.
 - Eligibility rules and search work on an English meaning of each clause (`meaning_en`); the quoted clause stays in the original and is verified like every other quote.
+- Results in the reader's language (`services/translate.py`, `POST /api/tenders/{id}/localized`): free, for every tender, sentence by sentence and kept per company. A translation with a changed figure, unit (lakh, crore, %) or source mark is not used; that line stays in English. Quotes are never translated. The eligibility part needs the paid check.
+- Ask answers in the 11 languages and Hinglish. Except for Hindi and Hinglish the answer is written and checked in English first, then translated under the same rules.
 - Open: `SARVAM_API_KEY` (and their written terms on how long they keep files; their documentation says 8 days), native speakers to check the wording of each language, the public pages.
 
 ## Phase 1: trustworthy core
@@ -77,7 +79,7 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | Golden sets run by the test suite for reading, verdicts, Ask, header facts and bid files, including every blind set once it has been opened | Done |
 | Blind tests on published tenders the rules had never seen (figures below) | Done without an AI key: rules only |
 | Eval set of 50 **real** NIT/BOQ/corrigendum sets with gold labels, read with the live AI and OCR | Next: needs real tender files and an AI key. `backend/scripts/score_second_reader` and `score_clause_reader` measure the two AI readers |
-| Ask: streamed answers with the page beside them, English, Hindi and Hinglish, BOQ rows included | Done |
+| Ask: streamed answers with the page beside them, English, Hinglish and 11 Indian languages, voice input and read-aloud where the browser has them, BOQ rows included | Done |
 | Eligibility: each condition by rule, path to eligible, what-if, pre-bid letter | Done |
 | Bid pack: the tender's own forms filled, one PDF per cover, rejection checks, BOQ pricing | Done |
 | Before `ENABLE_EXPERIMENTAL_AI` is ever turned on: the voice briefing assumes a turnover nobody entered | Open |

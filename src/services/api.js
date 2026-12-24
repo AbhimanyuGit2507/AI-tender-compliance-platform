@@ -678,10 +678,10 @@ class ApiService {
     });
   }
 
-  async translateTenderSummary(tenderId, language) {
-    return await this.request(`/api/tenders/${tenderId}/summary/translate`, {
+  async localizedResults(tenderId, part, language) {
+    return await this.request(`/api/tenders/${tenderId}/localized`, {
       method: 'POST',
-      body: JSON.stringify({ language }),
+      body: JSON.stringify({ part, language }),
     });
   }
 

@@ -10,6 +10,8 @@ import { withoutPath } from '../../lib/verdict';
 import { AnswerButtons, Decision, PathToEligible, WhatIf } from './Decision';
 import { Paywall } from './Paywall';
 import { CitationChip } from './CitationChip';
+import { Localized } from './Localized';
+import { useTr } from '../../data/localized';
 import api from '../../services/api';
 
 const RESULT = {
@@ -105,8 +107,11 @@ export function EligibilityTab({ t }) {
     <Button size={size} icon={RefreshCw} loading={run.isPending} busyLabel="Checking again…" cost={rerun} onClick={recheck}>Re-check</Button>
   );
 
+  const sig = JSON.stringify([m.decision?.headline, m.items.map((i) => [i.requirement?.title, i.rationale, i.details?.how_to_fix]), m.path?.map((p) => p.reading?.check)]);
+
   return (
     <div className="stack">
+      <Localized id={t.id} part="eligibility" sig={sig}>
       {m.decision && (
         <Decision
           verdict={m.eligibility_verdict}
@@ -171,11 +176,13 @@ export function EligibilityTab({ t }) {
         This check reads the full tender and your company papers. Page references are shown only where we found the quoted text on that page.
         Confirm the final decision against the tender document before you bid.
       </p>
+      </Localized>
     </div>
   );
 }
 
 function ReqRow({ item, bucket, tenderId }) {
+  const tr = useTr();
   const [open, setOpen] = useState(false);
   const req = item.requirement || {};
   const r = RESULT[item.status] || RESULT.UNVERIFIED;
@@ -195,10 +202,10 @@ function ReqRow({ item, bucket, tenderId }) {
     <div className={`req-row ${dq ? 'req-dq' : ''}`}>
       <button type="button" className="req-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span>
-          <span className="req-title">{req.title || 'Requirement'}</span>
+          <span className="req-title">{tr(req.title) || 'Requirement'}</span>
           {!req.is_mandatory && <span className="xsmall faint"> · optional</span>}
         </span>
-        <span className="req-col">{required(item)}</span>
+        <span className="req-col">{tr(required(item))}</span>
         <span className="req-col">
           {have}
           {short && <span className="shortfall">{short}</span>}
@@ -217,7 +224,7 @@ function ReqRow({ item, bucket, tenderId }) {
       {open && (
         <div className="req-detail">
           <div className="row-between">
-            <span className="xsmall faint">{d.kind_label || req.category}</span>
+            <span className="xsmall faint">{tr(d.kind_label) || req.category}</span>
             {bucket !== 'missing' && <CitationChip {...cite} />}
           </div>
           {bucket === 'met' && evidence.length > 0 && (
@@ -226,12 +233,12 @@ function ReqRow({ item, bucket, tenderId }) {
               <ul className="evidence">{evidence.map((e) => <li key={e.label}><Check aria-hidden="true" />{e.label}</li>)}</ul>
             </div>
           )}
-          {item.rationale && <p><span className="strong">Why: </span>{item.rationale}</p>}
+          {item.rationale && <p><span className="strong">Why: </span>{tr(item.rationale)}</p>}
           {bucket === 'met' && item.user_answer?.answer && <AnswerButtons tenderId={tenderId} requirementId={item.requirement_id} answer={item.user_answer.answer} />}
           {(bucket === 'gap' || bucket === 'missing' || bucket === 'check') && (
             <div className="fix stack-sm">
               <p className="strong">{bucket === 'check' ? 'What to do' : 'How to fix'}</p>
-              {d.how_to_fix && <p>{d.how_to_fix}</p>}
+              {d.how_to_fix && <p>{tr(d.how_to_fix)}</p>}
               {bucket !== 'missing' && (
                 <div className="row">
                   <Button as={Link} to={to} size="sm">{cta}</Button>

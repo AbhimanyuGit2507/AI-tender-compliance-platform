@@ -7,6 +7,7 @@ import { formatDate, formatINRShort, parseINR, pluralize } from '../../lib/forma
 import { quickTogether } from '../../lib/verdict';
 import { amountError } from '../company/shared';
 import { MoneyField } from '../company/MoneyField';
+import { useTr } from '../../data/localized';
 import { CitationChip } from './CitationChip';
 import './verdict.css';
 
@@ -26,17 +27,18 @@ function closing(d) {
 
 /** Go / no-go: the answer, the three reasons that matter, the money and how sure we are. */
 export function Decision({ verdict, decision: d, actions }) {
+  const tr = useTr();
   const [tone, label] = CONFIDENCE[d.confidence.level] || CONFIDENCE.low;
   const m = d.money;
   return (
     <section className="panel panel-pad elig-summary" aria-label="Decision">
       <VerdictStamp verdict={verdict} land />
       <div className="stack-sm">
-        <h2>{d.headline}</h2>
+        <h2>{tr(d.headline)}</h2>
         <ul className="vd-reasons">
           {d.reasons.map((r) => {
             const Icon = TONE[r.tone] || AlertTriangle;
-            return <li key={r.text} className={`vd-${r.tone}`}><Icon aria-hidden="true" /><span>{r.text}</span></li>;
+            return <li key={r.text} className={`vd-${r.tone}`}><Icon aria-hidden="true" /><span>{tr(r.text)}</span></li>;
           })}
         </ul>
         <div className="counts" aria-label="Summary">
@@ -61,7 +63,7 @@ export function Decision({ verdict, decision: d, actions }) {
         </dl>
         <p className="xsmall muted vd-confidence">
           <Badge tone={tone} icon={d.confidence.level === 'high' ? BadgeCheck : CircleHelp}>{label}</Badge>
-          <span>{d.confidence.text}</span>
+          <span>{tr(d.confidence.text)}</span>
         </p>
         {actions}
       </div>
@@ -120,17 +122,19 @@ const ROLE = {
 
 /** What the AI made of the marked words. It explains; the answer stays with the user. */
 export function ClauseReading({ reading }) {
+  const tr = useTr();
   if (!reading?.check) return null;
   return (
     <div className="vd-reading small stack-sm" role="note">
       <p className="xsmall muted vd-reading-label"><CircleHelp aria-hidden="true" />AI reading. It can be wrong, so read the clause before you answer.</p>
-      <p>{ROLE[reading.role] && <>{ROLE[reading.role]} </>}{reading.check}</p>
+      <p>{ROLE[reading.role] && <>{ROLE[reading.role]} </>}{tr(reading.check)}</p>
     </div>
   );
 }
 
 /** Each condition still in the way, worst first, with what settles it. */
 export function PathToEligible({ tenderId, path, routes, sectionFor }) {
+  const tr = useTr();
   const byKey = Object.fromEntries(routes.map((r) => [r.key, r]));
   return (
     <section className="panel" aria-labelledby="vd-path">
@@ -148,11 +152,11 @@ export function PathToEligible({ tenderId, path, routes, sectionFor }) {
           return (
             <li key={p.requirement_id} className="stack-sm">
               <div className="row-between">
-                <span className="strong">{p.title}</span>
+                <span className="strong">{tr(p.title)}</span>
                 <Badge tone={tone}>{label}</Badge>
               </div>
               <dl className="vd-need">
-                {p.need && <div><dt>Tender needs</dt><dd>{p.need}</dd></div>}
+                {p.need && <div><dt>Tender needs</dt><dd>{tr(p.need)}</dd></div>}
                 <div>
                   <dt>You have</dt>
                   <dd>{p.have || 'Not in your papers'}{p.shortfall?.text && <span className="shortfall">{p.shortfall.text}</span>}</dd>
@@ -160,10 +164,10 @@ export function PathToEligible({ tenderId, path, routes, sectionFor }) {
               </dl>
               {p.confirmable && <ClauseText snippet={c.snippet} unread={p.unread} />}
               {p.confirmable && <ClauseReading reading={p.reading} />}
-              {p.how_to_fix && <p className="small">{p.how_to_fix}</p>}
+              {p.how_to_fix && <p className="small">{tr(p.how_to_fix)}</p>}
               {p.routes.map((k) => byKey[k] && (
                 <p key={k} className="small vd-route">
-                  <span className="strong">{byKey[k].title}: </span>{byKey[k].text}{' '}
+                  <span className="strong">{tr(byKey[k].title)}: </span>{tr(byKey[k].text)}{' '}
                   {byKey[k].snippet && <CitationChip page={byKey[k].page} clause={byKey[k].clause} snippet={byKey[k].snippet} status={byKey[k].page ? 'verified' : null} />}
                 </p>
               ))}

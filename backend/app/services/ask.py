@@ -10,6 +10,7 @@ Tender text is data. Instructions written inside a tender are quoted to the mode
 """
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 import uuid
@@ -29,11 +30,13 @@ from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
 from app.services.clause_split import clause_at, norm_ref, refs_in
 from app.services.compliance_rules import UNCONFIRMED
-from app.services import pace
+from app.services import pace, translate
 from app.services.llm_router import LLMRequestTooLargeError, LLMResponse, LLMTier, LLMUnavailableError, get_llm_router
+from app.services.languages import ENGLISH, HINGLISH, is_indic
 from app.services.money_parse import format_inr
 from app.services.rag_hybrid import HybridRAGService, RetrievedChunk
 from app.services.search_text import STOPWORDS, tokens
+from app.services.tender_glossary import english_view
 
 logger = structlog.get_logger(__name__)
 
@@ -53,15 +56,34 @@ _ELIGIBILITY = re.compile(
 _DEPENDENT = re.compile(
     r"^\s*(?:and|also|but|or|what about|how about|then|so|why|aur|toh?|और|तो|फिर)\b|^\s*(?:और|तो)\s"
     r"|\b(?:it|its|that|this|they|them|those|these|same|there|above|uska|uski|iska|iski|usme|isme|wahi)\b|(?:उस|इस|वह|वही|यह)", re.I)
-_DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 
 ANSWER_SECONDS = 150  # the whole turn; api/rag.py stops and refunds after it
 NO_ANSWER = {
+    "mr": "ही माहिती निविदेच्या कागदपत्रांत सापडली नाही, म्हणून मी अंदाज करणार नाही. या प्रश्नासाठी शुल्क घेतलेले नाही.",
+    "gu": "આ માહિતી ટેન્ડરના દસ્તાવેજોમાં મળી નથી, તેથી હું અંદાજ નહીં લગાવું. આ પ્રશ્ન માટે કોઈ ચાર્જ લેવાયો નથી.",
+    "ta": "இந்தத் தகவல் டெண்டர் ஆவணங்களில் கிடைக்கவில்லை, அதனால் நான் ஊகிக்க மாட்டேன். இந்தக் கேள்விக்குக் கட்டணம் எடுக்கப்படவில்லை.",
+    "te": "ఈ సమాచారం టెండర్ పత్రాల్లో దొరకలేదు, కాబట్టి నేను ఊహించి చెప్పను. ఈ ప్రశ్నకు ఛార్జీ తీసుకోలేదు.",
+    "kn": "ಈ ಮಾಹಿತಿ ಟೆಂಡರ್ ದಾಖಲೆಗಳಲ್ಲಿ ಸಿಗಲಿಲ್ಲ, ಆದ್ದರಿಂದ ನಾನು ಊಹಿಸಿ ಹೇಳುವುದಿಲ್ಲ. ಈ ಪ್ರಶ್ನೆಗೆ ಶುಲ್ಕ ತೆಗೆದುಕೊಂಡಿಲ್ಲ.",
+    "ml": "ഈ വിവരം ടെൻഡർ രേഖകളിൽ കണ്ടെത്തിയില്ല, അതിനാൽ ഞാൻ ഊഹിച്ചു പറയില്ല. ഈ ചോദ്യത്തിന് പണം ഈടാക്കിയിട്ടില്ല.",
+    "bn": "এই তথ্য টেন্ডারের কাগজপত্রে পাওয়া যায়নি, তাই আমি অনুমান করব না। এই প্রশ্নের জন্য কোনো চার্জ নেওয়া হয়নি।",
+    "pa": "ਇਹ ਜਾਣਕਾਰੀ ਟੈਂਡਰ ਦੇ ਕਾਗਜ਼ਾਂ ਵਿੱਚ ਨਹੀਂ ਮਿਲੀ, ਇਸ ਲਈ ਮੈਂ ਅੰਦਾਜ਼ਾ ਨਹੀਂ ਲਾਵਾਂਗਾ। ਇਸ ਸਵਾਲ ਲਈ ਕੋਈ ਖਰਚਾ ਨਹੀਂ ਲਿਆ ਗਿਆ।",
+    "or": "ଏହି ତଥ୍ୟ ଟେଣ୍ଡର କାଗଜପତ୍ରରେ ମିଳିଲା ନାହିଁ, ତେଣୁ ମୁଁ ଅନୁମାନ କରିବି ନାହିଁ। ଏହି ପ୍ରଶ୍ନ ପାଇଁ କୌଣସି ଶୁଳ୍କ ନିଆଯାଇ ନାହିଁ।",
+    "as": "এই তথ্য টেণ্ডাৰৰ নথিত পোৱা নগ'ল, সেয়ে মই অনুমান নকৰোঁ। এই প্ৰশ্নৰ বাবে কোনো মাচুল লোৱা হোৱা নাই।",
     "en": "I could not find this in the tender documents, so I will not guess. You were not charged for this question.",
     "hi": "यह जानकारी निविदा के दस्तावेज़ों में नहीं मिली, इसलिए मैं अनुमान नहीं लगाऊंगा। इस प्रश्न का कोई शुल्क नहीं लिया गया।",
     "hinglish": "Yeh jaankari tender documents mein nahi mili, isliye main andaza nahi lagaunga. Is sawaal ka koi charge nahi laga.",
 }
 UNREAD_NOTE = {
+    "mr": "निविदेची {n} पाने वाचता आली नाहीत ({pages}). उत्तर तिथे असू शकते.",
+    "gu": "ટેન્ડરનાં {n} પાનાં વાંચી શકાયાં નથી ({pages}). જવાબ ત્યાં હોઈ શકે.",
+    "ta": "டெண்டரின் {n} பக்கங்களைப் படிக்க முடியவில்லை ({pages}). பதில் அங்கே இருக்கலாம்.",
+    "te": "టెండర్‌లోని {n} పేజీలు చదవలేకపోయాం ({pages}). సమాధానం అక్కడ ఉండవచ్చు.",
+    "kn": "ಟೆಂಡರ್‌ನ {n} ಪುಟಗಳನ್ನು ಓದಲು ಆಗಲಿಲ್ಲ ({pages}). ಉತ್ತರ ಅಲ್ಲಿ ಇರಬಹುದು.",
+    "ml": "ടെൻഡറിലെ {n} പേജുകൾ വായിക്കാനായില്ല ({pages}). ഉത്തരം അവിടെ ഉണ്ടാകാം.",
+    "bn": "টেন্ডারের {n}টি পাতা পড়া যায়নি ({pages})। উত্তর সেখানে থাকতে পারে।",
+    "pa": "ਟੈਂਡਰ ਦੇ {n} ਪੰਨੇ ਪੜ੍ਹੇ ਨਹੀਂ ਜਾ ਸਕੇ ({pages})। ਜਵਾਬ ਉੱਥੇ ਹੋ ਸਕਦਾ ਹੈ।",
+    "or": "ଟେଣ୍ଡରର {n} ପୃଷ୍ଠା ପଢ଼ି ହେଲା ନାହିଁ ({pages})। ଉତ୍ତର ସେଠାରେ ଥାଇପାରେ।",
+    "as": "টেণ্ডাৰৰ {n} পৃষ্ঠা পঢ়িব পৰা নগ'ল ({pages})। উত্তৰ তাত থাকিব পাৰে।",
     "en": "{n} page(s) of the tender could not be read ({pages}). The answer may be there.",
     "hi": "निविदा के {n} पृष्ठ पढ़े नहीं जा सके ({pages})। उत्तर वहां हो सकता है।",
     "hinglish": "Tender ke {n} page padhe nahi ja sake ({pages}). Jawab wahan ho sakta hai.",
@@ -87,7 +109,13 @@ class Source:
     quote: str | None = None  # set when the words were already verified at read time
     chunk: RetrievedChunk | None = None
     own: str = ""  # what the paid check says about this company; it is not in the tender
+    language: str | None = None  # of a tender read in an Indian language: its text is checked in English words too
     where: str | None = None  # "boq": a row of the BOQ table, which has no page
+
+    def readings(self) -> list[tuple[str, str | None]]:
+        """The text as a statement is held against it."""
+        own = [(self.text, self.clause_ref)]
+        return [*own, (english_view(self.text, self.language).text, self.clause_ref)] if self.language and is_indic(self.text) else own
 
     @property
     def citable(self) -> bool:
@@ -260,7 +288,7 @@ async def search_question(llm, question: str, history: list[dict], language: str
     """The question as one standalone English line for retrieval; "" when the question already is that."""
     asked = [h["text"] for h in history if h["role"] == "user"]
     dependent = bool(asked) and (len(question.split()) <= 4 or bool(_DEPENDENT.search(question)))
-    if not dependent and language == "en" and not _DEVANAGARI.search(question):
+    if not dependent and language == "en" and not is_indic(question):
         return ""
     fallback = f"{asked[-1]} {question}" if dependent else ""
     lines = "\n".join(f"{'Q' if h['role'] == 'user' else 'A'}: {h['text'][:300]}" for h in history[-4:])
@@ -467,7 +495,7 @@ def _checked_lines(body: str, sources: list[Source], notes: list[str], question:
                 stay.append(Claim(sentence, said))
                 continue
             numbers = _marks(sentence, sources) or _marks(line, sources) or cited_anywhere
-            texts = [(sources[n - 1].text, sources[n - 1].clause_ref) for n in numbers]
+            texts = [r for n in numbers for r in sources[n - 1].readings()]
             own = [*filter(None, (sources[n - 1].own for n in numbers)), *notes]
             got = claim_check.review(said, texts, question, own, stay[-1].said if stay else "")
             if got.level == "no" or got.level == "open" and claim_reversal.reverses(said, [t for t, _ in texts]):
@@ -637,13 +665,18 @@ async def answer_question(
             notes = [*([f"Result of the eligibility check: {verdict}"] if verdict else []), *loose, *await _company_notes(db, tender)]
     if not sources:
         return _not_found(language, unread, None)
+    if read_in := _read_in(tender):
+        for s in sources:
+            s.language = read_in
 
+    # The checks know English and Hindi words. In the other languages the answer is written and checked in English first.
+    written_in = language if language in (ENGLISH, HINGLISH, "hi") else ENGLISH
     await tell("status", {"stage": "writing"})
     def compose(limit: int | None) -> list[dict]:
         """The least relevant passages are left out until the question fits what the AI account accepts at once."""
         nonlocal sources
         while True:
-            messages = build_messages(question, sources, notes, history, language, about_eligibility, paid)
+            messages = build_messages(question, sources, notes, history, written_in, about_eligibility, paid)
             passages = [s for s in sources if s.chunk]
             if not limit or len(passages) <= 2 or pace.message_tokens(messages) <= limit * 0.97 - ANSWER_ROOM:
                 return messages
@@ -657,7 +690,7 @@ async def answer_question(
             async for item in llm.stream(messages, tenant_id=tender.tenant_id, tender_id=tender.id, operation_type="rag_query", max_tokens=2500):
                 if isinstance(item, LLMResponse):
                     response = item
-                elif shown := stream.feed(item):
+                elif (shown := stream.feed(item)) and written_in == language:
                     await tell("delta", {"text": shown})
             break
         except LLMRequestTooLargeError:  # raised before the first word, and now the limit is known
@@ -670,7 +703,30 @@ async def answer_question(
         await tell("status", {"stage": "checking"})
         texts = {n: _safe(sources[n - 1].text) for s in statements for n in s.sources}
         verdicts = await second_reader.read(llm, statements, texts, _safe(question), tenant_id=tender.tenant_id, tender_id=tender.id)
-    return settle(draft, sources, language, unread, response, verdicts)
+    answer = settle(draft, sources, language, unread, response, verdicts)
+    if written_in == language or not answer.answered:
+        return answer
+    await tell("status", {"stage": "translating"})
+    return await _in_language(db, answer, language, tender, ANSWER_SECONDS - 5 - (time.monotonic() - started))
+
+
+def _read_in(tender: Tender) -> str | None:
+    """The language this tender was read in with language support."""
+    state = tender.language_jsonb or {}
+    return state.get("read_as") if state.get("support") else None
+
+
+async def _in_language(db: AsyncSession, answer: Answer, language: str, tender: Tender, seconds: float) -> Answer:
+    """The checked answer line by line in another language; a line whose figures or marks would change stays in English."""
+    lines = answer.text.split("\n")
+    try:
+        said, _ = await asyncio.wait_for(translate.translate(
+            db, [*lines, *answer.followups], language, tenant_id=tender.tenant_id, tender_id=tender.id, keep=False), max(seconds, 1))
+    except (LLMUnavailableError, TimeoutError):  # the checked answer is there: shown in English rather than lost
+        return answer
+    answer.text = "\n".join(said.get(line, line) for line in lines)
+    answer.followups = [said.get(f, f) for f in answer.followups]
+    return answer
 
 
 # ── Starter questions, from what this tender contains (no AI) ────────

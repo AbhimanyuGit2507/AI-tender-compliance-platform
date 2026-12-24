@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useInstruments } from '../../data/phase2';
 import { InstrumentDialog } from '../instruments/InstrumentDialog';
-import { AlertTriangle, FileText, Languages } from 'lucide-react';
-import { Notice, Term, useToast } from '../../ui';
+import { AlertTriangle, FileText } from 'lucide-react';
+import { Notice, Term } from '../../ui';
 import { formatDateTime, formatINRShort } from '../../lib/format';
 import { useOpenPage } from './pdfContext';
 import { CitationChip } from './CitationChip';
-import api from '../../services/api';
+import { Localized } from './Localized';
+import { useTr } from '../../data/localized';
 
 const NF = <span className="not-found">Not found in document</span>;
 
@@ -33,7 +34,8 @@ function FactCite({ c }) {
 
 /** What the notice left unclear about a fact (summary.fact_notes): rival amounts, two closing times. */
 function FactNote({ text }) {
-  return text ? <span className="small muted" style={{ display: 'block' }}>{text}</span> : null;
+  const tr = useTr();
+  return text ? <span className="small muted" style={{ display: 'block' }}>{tr(text)}</span> : null;
 }
 
 /** How much of the document was read. Silence here would make a partial read look complete. */
@@ -51,38 +53,23 @@ export function Coverage({ c }) {
 
 export function OverviewTab({ t }) {
   const s = t.summary;
+  const sig = JSON.stringify([s.detailed_scope || s.summary, s.red_flags, s.fact_notes]);
+  return <Localized id={t.id} part="overview" sig={sig}><Overview t={t} /></Localized>;
+}
+
+function Overview({ t }) {
+  const tr = useTr();
+  const s = t.summary;
   const cites = s.citations && typeof s.citations === 'object' ? s.citations : {};
   const amended = s.corrigendum_values || {};
   const note = (key, column = key) => (amended[column] ? undefined : s.fact_notes?.[key]);
   const orUnclear = (value, text, show) => (!value && text ? 'Check the notice' : show(value));
-  const [lang, setLang] = useState('en');
-  const [localized, setLocalized] = useState(() => (s.localized && typeof s.localized === 'object' ? s.localized : {}));
-  const [translating, setTranslating] = useState(false);
-  const { toast } = useToast();
-
-  const scope = lang === 'en' ? (s.detailed_scope || s.summary) : (localized[lang]?.scope || s.detailed_scope || s.summary);
-  const flags = lang === 'en'
-    ? (Array.isArray(s.red_flags) ? s.red_flags : [])
-    : (Array.isArray(localized[lang]?.red_flags) ? localized[lang].red_flags : (Array.isArray(s.red_flags) ? s.red_flags : []));
+  const scope = s.detailed_scope || s.summary;
+  const flags = Array.isArray(s.red_flags) ? s.red_flags : [];
   const docs = Array.isArray(s.key_documents_required) ? s.key_documents_required : [];
   const cover = t.evaluationType
     ? /two|2/i.test(t.evaluationType) ? 'Two cover (technical, then price)' : /single|1/i.test(t.evaluationType) ? 'Single cover' : t.evaluationType
     : null;
-
-  const switchLang = async (next) => {
-    setLang(next);
-    if (next === 'en' || localized[next]) return;
-    setTranslating(true);
-    try {
-      const res = await api.translateTenderSummary(t.id, next);
-      setLocalized((prev) => ({ ...prev, [next]: { scope: res.scope, red_flags: res.red_flags } }));
-    } catch (e) {
-      setLang('en');
-      toast(e.message, 'error');
-    } finally {
-      setTranslating(false);
-    }
-  };
 
   return (
     <div className="ov-grid">
@@ -91,29 +78,9 @@ export function OverviewTab({ t }) {
         <section className="panel">
           <div className="panel-head">
             <h2>What the work is</h2>
-            <div className="row" role="group" aria-label="Summary language" style={{ gap: 6 }}>
-              <Languages size={14} aria-hidden="true" />
-              {[
-                ['en', 'EN'],
-                ['hi', 'हिन्दी'],
-                ['hinglish', 'Hinglish'],
-              ].map(([code, label]) => (
-                <button
-                  key={code}
-                  type="button"
-                  className={`chip-toggle${lang === code ? ' is-on' : ''}`}
-                  aria-pressed={lang === code}
-                  disabled={translating}
-                  onClick={() => switchLang(code)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
           </div>
           <div className="panel-body">
-            {translating && <p className="xsmall muted mb-2">Translating summary…</p>}
-            {scope ? <p className="prose">{scope}</p> : <p className="not-found">We couldn’t find a scope of work in this document.</p>}
+            {scope ? <p className="prose">{tr(scope)}</p> : <p className="not-found">We couldn’t find a scope of work in this document.</p>}
             {s.location && !/^india$/i.test(s.location.trim()) && <p className="small muted mt-3">Location: {s.location}</p>}
           </div>
         </section>
@@ -131,7 +98,7 @@ export function OverviewTab({ t }) {
                 return (
                   <div key={i} className="risk">
                     <AlertTriangle aria-hidden="true" />
-                    <p className="grow small">{text}</p>
+                    <p className="grow small">{tr(text)}</p>
                     <PageChip page={page} text={typeof f === 'object' ? f.snippet : undefined} />
                   </div>
                 );
