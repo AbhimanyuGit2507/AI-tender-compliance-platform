@@ -231,8 +231,22 @@ class ApiService {
     return err;
   }
 
+  /** Sign-in calls: a server that can't be reached gives a message a person can act on, not the browser's own error. */
+  async _authFetch(endpoint, init) {
+    try {
+      return await fetch(this._resolveUrl(endpoint), init);
+    } catch {
+      throw new ApiError(0, 'network_error', 'Could not reach BidBharo. Check your internet connection and try again.', null);
+    }
+  }
+
+  /** Start waking a sleeping server while the person is still typing their email. */
+  wakeServer() {
+    this._fetchWithWakeRetry(this._resolveUrl('/api/health'), { method: 'GET' }).catch(() => {});
+  }
+
   async login(email, password) {
-    const res = await fetch(this._resolveUrl('/api/auth/login'), {
+    const res = await this._authFetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
@@ -248,7 +262,7 @@ class ApiService {
   }
 
   async register(companyName, name, email, password, gstin = null, marketingOptIn = false, tenderAlertsOptIn = true) {
-    const res = await fetch(this._resolveUrl('/api/auth/register'), {
+    const res = await this._authFetch('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -272,7 +286,7 @@ class ApiService {
   }
 
   async sendOtp(email) {
-    const res = await fetch(this._resolveUrl('/api/auth/otp/send'), {
+    const res = await this._authFetch('/api/auth/otp/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email }),
@@ -286,7 +300,7 @@ class ApiService {
   }
 
   async verifyOtp(email, otp, companyName = null, marketingOptIn = false, tenderAlertsOptIn = true) {
-    const res = await fetch(this._resolveUrl('/api/auth/otp/verify'), {
+    const res = await this._authFetch('/api/auth/otp/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -308,7 +322,7 @@ class ApiService {
   }
 
   async loginWithGoogle(credential, companyName = null, marketingOptIn = false, tenderAlertsOptIn = true) {
-    const res = await fetch(this._resolveUrl('/api/auth/google'), {
+    const res = await this._authFetch('/api/auth/google', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -329,7 +343,7 @@ class ApiService {
   }
 
   async forgotPassword(email) {
-    const res = await fetch(this._resolveUrl('/api/auth/forgot-password'), {
+    const res = await this._authFetch('/api/auth/forgot-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email }),
@@ -343,7 +357,7 @@ class ApiService {
   }
 
   async resetPassword(email, otp, newPassword) {
-    const res = await fetch(this._resolveUrl('/api/auth/reset-password'), {
+    const res = await this._authFetch('/api/auth/reset-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, otp, new_password: newPassword }),

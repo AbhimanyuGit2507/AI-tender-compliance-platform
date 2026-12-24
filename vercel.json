@@ -8,7 +8,7 @@
       "destination": "https://bidkaro-backend.onrender.com/api/:match*"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!assets/).*)",
       "destination": "/index.html"
     }
   ]

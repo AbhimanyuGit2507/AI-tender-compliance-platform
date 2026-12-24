@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   forgotPassword: vi.fn(),
   login: vi.fn(),
   migrateGuestSession: vi.fn(),
+  wakeServer: vi.fn(),
 }));
 vi.mock('../../services/api', () => ({ default: api }));
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ refreshUser: vi.fn(), isAuthenticated: false }) }));

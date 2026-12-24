@@ -72,6 +72,8 @@ export default function SignIn({ mode = 'login' }) {
     return () => clearTimeout(t);
   }, [resendIn]);
 
+  useEffect(() => { api.wakeServer(); }, []);
+
   // One Tap / ID-token flow, initialised once.
   useEffect(() => {
     let tries = 0;
