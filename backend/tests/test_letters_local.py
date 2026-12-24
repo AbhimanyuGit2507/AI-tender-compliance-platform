@@ -56,7 +56,7 @@ def test_emd_and_validity_are_said_only_as_known():
     assert "12,40,000" not in said(ctx(emd_claim="mse"))
     assert "निविदेत नमूद केल्याप्रमाणे 120 दिवस" in said(ctx())
     none = {k: v for k, v in VALUES.items() if k != "bid_validity_days"}
-    assert "निश्चित केलेला कालावधी" in said(ctx(validity=None), none) and "3 months" in said(ctx(validity={"months": "3 months"}), none)
+    assert "निश्चित केलेला कालावधी" in said(ctx(validity=None), none) and "3 महिने" in said(ctx(validity={"months": "3 months"}), none)
 
 
 @pytest.mark.asyncio

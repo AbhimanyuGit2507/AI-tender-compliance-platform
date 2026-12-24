@@ -137,6 +137,8 @@ def role_forbidden(message: str) -> HTTPException:
 # What a viewer may still change: their own account, their own companies, and what they have read.
 _VIEWER_MAY = ("/api/auth/logout", "/api/auth/me", "/api/workspaces", "/api/team/invites/accept", "/api/team/invites/preview", "/api/team/leave",
                "/api/notifications/", "/api/newsletter/", "/api/whatsapp/preferences", "/api/admin/", "/api/trial/")
+# Reading results in another language is a POST, but changes nothing of the company's.
+_VIEWER_MAY_READ = re.compile(r"^/api/tenders/[^/]+/localized$")
 # What a member may delete (their own notes and searches; each endpoint checks whose they are).
 _MEMBER_MAY_DELETE = re.compile(r"^/api/(tenders/[^/]+/comments/|alerts/searches/|admin/)")
 
@@ -145,7 +147,7 @@ def _enforce_role(role: str, method: str, path: str) -> None:
     """Applies to every endpoint, so a new one is closed to viewers without having to remember it."""
     if method in ("GET", "HEAD", "OPTIONS") or role in ("owner", "admin"):
         return
-    if role == "viewer" and not path.startswith(_VIEWER_MAY):
+    if role == "viewer" and not path.startswith(_VIEWER_MAY) and not _VIEWER_MAY_READ.match(path):
         raise role_forbidden("You can view this company but not change anything. Ask its owner for more access.")
     if role == "member" and method == "DELETE" and not _MEMBER_MAY_DELETE.match(path):
         raise role_forbidden("Only the owner or an admin of this company can delete.")

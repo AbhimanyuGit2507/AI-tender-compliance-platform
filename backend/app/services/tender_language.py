@@ -14,6 +14,8 @@ tenders.language_jsonb, NULL for a tender nobody chose or found a language for:
   sure        the user keeps the chosen language although the file looks like another one
   given_back  credits returned because the file was in English after all
   reread      a finished tender is being read again in a language; if that fails the old read stays
+  read        a notice of this tender was read in the language it is paid for
+  before      the state a read in another language started from; it comes back if that read fails
   switches    how often the language was changed (each one is a new read we pay for)
 """
 from __future__ import annotations
@@ -88,11 +90,9 @@ def check_code(code: str | None) -> str | None:
     return code
 
 
-async def choose(db: AsyncSession, tender: Tender, user_id, code: str) -> credits.ChargeResult:
-    """The user picked a language at upload: charge the extra and remember it. Does not commit."""
-    charge = await credits.charge(db, tender.tenant_id, user_id, "language", tender.id)
+def choose(tender: Tender, code: str) -> None:
+    """The user picked a language before the read. The caller charges it with the read (credits.charge_read)."""
     tender.language_jsonb = {"chosen": code, "support": True, "read_as": code}
-    return charge
 
 
 async def ask(db: AsyncSession, tender: Tender, doc_id: uuid.UUID, detected: str) -> None:
@@ -106,11 +106,39 @@ async def ask(db: AsyncSession, tender: Tender, doc_id: uuid.UUID, detected: str
     await db.flush()
 
 
-async def was_english(db: AsyncSession, tender: Tender) -> None:
-    """The chosen language was wrong and the file is in English: it is read as usual and the extra goes back."""
+async def settle(db: AsyncSession, tender_id: uuid.UUID, read_in: str | None = None) -> None:
+    """
+    A file was read (`read_in`: a notice, read in this language) or failed. Once no notice is left to read and none was
+    read in the language, the extra goes back: all of them were in English, or the one in the language could not be read.
+    In a short transaction of its own, because a refund locks the company's wallet.
+    """
+    tender = (await db.execute(select(Tender).where(Tender.id == tender_id).with_for_update())).scalar_one_or_none()
+    s = state_of(tender)
+    if not s.get("support"):
+        return
+    if read_in:
+        s.pop("before", None)
+        tender.language_jsonb = {**s, "read": True, "reread": False}
+        return
+    docs = (await db.execute(select(TenderDocument).where(TenderDocument.tender_id == tender_id))).scalars().all()
+    statuses = [d.processing_status for d in docs if d.doc_category in _notices()] or [d.processing_status for d in docs]
+    if s.get("read") or not statuses or any(x in ("queued", "processing", WAITING) for x in statuses):
+        return
+    if any(x != "done" for x in statuses):
+        await _gave_up(db, tender, "language_read_failed")
+        return
     back = await credits.refund(db, tender.tenant_id, tender.id, "language", "written_in_english")
-    tender.language_jsonb = {"chosen": state_of(tender).get("chosen"), "detected": ENGLISH, "given_back": back}
-    await db.flush()
+    tender.language_jsonb = {"chosen": s.get("chosen"), "detected": ENGLISH, "given_back": back}
+
+
+async def _gave_up(db: AsyncSession, tender: Tender, reason: str) -> None:
+    """The read in the language did not work. A language paid for and read before stays; otherwise the extra goes back."""
+    s = state_of(tender)
+    if s.get("before"):
+        tender.language_jsonb = {**s["before"], "failed": True}
+        return
+    back = await credits.refund(db, tender.tenant_id, tender.id, "language", reason)
+    tender.language_jsonb = {"detected": s.get("detected"), "declined": True, "given_back": back, "failed": True}
 
 
 async def answer(db: AsyncSession, tender: Tender, user_id, action: str, code: str | None) -> dict[str, Any]:
@@ -127,6 +155,9 @@ async def answer(db: AsyncSession, tender: Tender, user_id, action: str, code: s
     if not question and (tender.status in ("pending", "processing") or await jobs.has_pending_jobs(db, [tender.id])):
         raise HTTPException(status_code=409, detail={"code": "read_in_progress", "message": "This tender is being read. Try again when it is done."})
 
+    if waiting and await jobs.running(db, [str(d.id) for d in waiting]):  # parked a moment ago: its job is just ending
+        raise HTTPException(status_code=409, detail={"code": "read_in_progress", "message": "This tender is just being prepared. Try again in a moment."})
+
     charged = 0
     if action == "decline":
         if not question:
@@ -140,6 +171,7 @@ async def answer(db: AsyncSession, tender: Tender, user_id, action: str, code: s
             raise HTTPException(status_code=422, detail={"code": "language_missing", "message": "Choose the language of the notice."})
         if s.get("support") and s.get("read_as") == code and not question:
             return {"credits_charged": 0, "queued": 0}
+        before = {k: v for k, v in s.items() if k not in ("before", "ask", "failed")} if s.get("support") and s.get("read") else None
         if s.get("support"):
             if int(s.get("switches") or 0) >= MAX_SWITCHES:
                 raise HTTPException(status_code=409, detail={"code": "too_many_switches", "message": "The language of this tender was changed too often. Upload it again to choose another one."})
@@ -148,6 +180,9 @@ async def answer(db: AsyncSession, tender: Tender, user_id, action: str, code: s
         read_before = any(d.processing_status == "done" and d.doc_category in _notices() for d in docs)
         s.update(support=True, read_as=code, ask=None, declined=False, given_back=0, reread=read_before and not waiting,
                  sure=not question and s.get("detected") not in (None, ENGLISH, code))
+        s.pop("before", None)
+        if before:
+            s.update(before=before, read=False)
         again = waiting or [d for d in docs if not d.filename.lower().endswith((".xls", ".xlsx"))]
     tender.language_jsonb = s
     if again:
@@ -171,10 +206,8 @@ def _notices() -> tuple[str, ...]:
 
 
 async def reread_failed(db: AsyncSession, tender: Tender, reason: str) -> None:
-    """Reading a finished tender in a language did not work: the read it had stays, and the extra goes back."""
-    back = await credits.refund(db, tender.tenant_id, tender.id, "language", reason)
-    s = state_of(tender)
-    tender.language_jsonb = {"detected": s.get("detected"), "declined": True, "given_back": back, "failed": True}
+    """Reading a finished tender in a language did not work: the read it had stays, and an extra charged for this goes back."""
+    await _gave_up(db, tender, reason)
     tender.status = "ready"
     await db.execute(update(TenderDocument).where(
         TenderDocument.tender_id == tender.id, TenderDocument.processing_status.in_(("queued", "processing", "error")),

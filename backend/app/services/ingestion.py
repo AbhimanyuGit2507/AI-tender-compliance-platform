@@ -442,6 +442,7 @@ class IngestionEngine:
     def __init__(self, db: AsyncSession):
         self.db = db
         self.last_text = ""  # full text of the last ingested PDF/DOCX (used for corrigendum detection)
+        self._views: dict[tuple[str, str], str] = {}  # pages with their tender words in English, by language
         self.settings = get_settings()
         self.llm = get_llm_router()
         self.embedder = get_embedding_service()
@@ -487,6 +488,7 @@ class IngestionEngine:
         if tender_row is not None:
             await self.db.refresh(tender_row, ["language_jsonb"])
         self.language, language_known = None, False
+        self._views.clear()
         cached = await self._get_cached_read(file_sha256, wants_facts)
         cache_used = cached is not None
         tender_facts: TenderFacts | None = None
@@ -581,7 +583,7 @@ class IngestionEngine:
 
         # ── Step 3: is this a tender at all? ─────────────────────────
         if wants_facts:
-            classification = classify_document("\n".join(self._in_english(p.text) for p in page_irs[:10]), filename=filename)
+            classification = classify_document("\n".join(await self._all_in_english([p.text for p in page_irs[:10]])), filename=filename)
             if not classification.is_tender:
                 return await self._reject_document(classification, tenant_id, tender_id, doc_id, filename, page_irs, _report)
 
@@ -591,7 +593,7 @@ class IngestionEngine:
         if wants_facts and tender_facts is None:
             _report("Lexical Sieve scoring & requirement extraction", 50)
             readable = [(p.page_number, p.text) for p in page_irs if (p.text or "").strip()]
-            key_pages, page_scores = sieve_pages([self._in_english(t) for t in page_texts], top_n=24, always_include_first_n=5)
+            key_pages, page_scores = sieve_pages(await self._all_in_english(page_texts), top_n=24, always_include_first_n=5)
             scores = {s.page_number: s.score for s in page_scores}
             header_pages = [(n, page_texts[n - 1]) for n in key_pages if page_texts[n - 1].strip()]
             for again in (False, True):
@@ -681,7 +683,6 @@ class IngestionEngine:
         await self._drop_checkpoint(file_sha256)
         if self.language:
             await self._drop_checkpoint(read_key)
-            await self._language_done(tender_id, wants_facts)
 
         _report("Analysis ready & readiness score calculation", 100, {
             "chunks": chunk_count,
@@ -695,6 +696,7 @@ class IngestionEngine:
 
         return {
             "cache_used": cache_used,
+            "language": self.language if wants_facts else None,
             "pages": len(page_irs),
             "chunks": chunk_count,
             "requirements": req_count,
@@ -709,6 +711,16 @@ class IngestionEngine:
         Only the notice asks. Another file of a tender with language support is read in its own language.
         """
         self.language = None
+        if tender is not None and (tender.language_jsonb or found not in (None, language_pages.ENGLISH)):
+            # The user may have answered while this file was being looked at. Kept locked only until the commit below.
+            await self.db.refresh(tender, ["language_jsonb", "status"], with_for_update=True)
+            try:
+                return await self._choose_language(tender, doc_id, found, is_notice)
+            finally:
+                await self.db.commit()
+        return await self._choose_language(tender, doc_id, found, is_notice)
+
+    async def _choose_language(self, tender: Tender | None, doc_id: uuid.UUID, found: str | None, is_notice: bool) -> bool:
         state = tender_language.state_of(tender)
         if not is_notice:
             if state.get("support") and found in language_pages.LANGUAGES:
@@ -722,17 +734,21 @@ class IngestionEngine:
         if step == "ask":
             await tender_language.ask(self.db, tender, doc_id, code)
             return False
-        if step == "english":
-            await tender_language.was_english(self.db, tender)
+        if step == "english":  # read as usual; tender_language.settle returns the extra if no other notice needs it
             return True
         self.language = code
         if found and state.get("detected") != found:
             tender.language_jsonb = {**state, "detected": found}
         return True
 
-    def _in_english(self, text: str) -> str:
-        """Page text with its tender words in English, for rules that look for them. An English file passes unchanged."""
-        return language_read.english_view(text, self.language).text if self.language else text
+    async def _all_in_english(self, texts: list[str]) -> list[str]:
+        """Page texts with their tender words in English, for rules that look for them. An English file passes unchanged."""
+        if not self.language:
+            return texts
+        for text in texts:
+            if (self.language, text) not in self._views:  # away from the event loop: a long page takes a while
+                self._views[self.language, text] = (await asyncio.to_thread(language_read.english_view, text, self.language)).text
+        return [self._views[self.language, t] for t in texts]
 
     async def _read_in_language(self, key: str, page_irs: list[PageIR], content: bytes, is_pdf: bool,
                                 tenant_id: uuid.UUID, tender_id: uuid.UUID) -> list[PageIR]:
@@ -759,12 +775,6 @@ class IngestionEngine:
             local_limit=self.settings.language_local_pages)
         await save(pages)
         return pages
-
-    async def _language_done(self, tender_id: uuid.UUID, is_notice: bool) -> None:
-        tender = await self.db.get(Tender, tender_id)
-        if tender is not None and is_notice and (tender.language_jsonb or {}).get("reread"):
-            tender.language_jsonb = {**tender.language_jsonb, "reread": False}
-            await self.db.flush()
 
     async def _reject_document(self, classification, tenant_id, tender_id, doc_id, filename, page_irs, _report) -> dict[str, Any]:
         """Not a tender. The file is refused; the tender itself is only marked when no other file can stand for it."""
@@ -1471,10 +1481,10 @@ class IngestionEngine:
         for page_ir in page_irs:
             if not page_ir.text.strip():
                 continue
-            page_score = score_page(page_ir.page_number, self._in_english(page_ir.text)).score
+            page_score = score_page(page_ir.page_number, (await self._all_in_english([page_ir.text]))[0]).score
             for part in split_page(page_ir.text, tracker):
                 refs = extract_cross_refs(part.text)
-                english = language_read.searchable(part.text, self.language) if self.language else ""
+                english = await asyncio.to_thread(language_read.searchable, part.text, self.language) if self.language else ""
                 chunks.append(KnowledgeChunk(
                     id=uuid.uuid4(),
                     tenant_id=tenant_id,
@@ -1880,6 +1890,13 @@ async def fail_document(tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid
         )).scalar_one_or_none()
         stands_alone = category in PRIMARY_DOC_CATEGORIES or await _is_primary_doc(db, tender_id, doc_id)
         failed = stands_alone and not await IngestionEngine(db)._other_primary_doc(tender_id, doc_id)
+        if not failed:
+            await tender_language.settle(db, tender_id)
+            left = (await db.execute(select(TenderDocument.id).where(
+                TenderDocument.tender_id == tender_id,
+                TenderDocument.processing_status.in_(("queued", "processing", tender_language.WAITING))).limit(1))).first()
+            if stands_alone and left is None:  # nothing else will say so: the tender is what its other notice made it
+                await db.execute(update(Tender).where(Tender.id == tender_id, Tender.status.in_(("pending", "processing"))).values(status="ready"))
     if failed:
         await fail_tender_and_refund(tenant_id, tender_id, message, reason)
 
@@ -2109,6 +2126,10 @@ async def run_direct_ingestion(
                 tender = await db.get(Tender, t_uuid)
                 if tender is not None:
                     tender.summary_jsonb = {**(tender.summary_jsonb or {}), "credits_refunded": int(refunded)}
+
+        if not result.get("is_invalid_doc") or result.get("tender_kept"):
+            async with db_session() as db:
+                await tender_language.settle(db, t_uuid, result.get("language"))
 
         if is_corrigendum and not result.get("is_invalid_doc"):
             await _run_corrigendum_detection(tenant_uuid, t_uuid, d_uuid, engine.last_text)

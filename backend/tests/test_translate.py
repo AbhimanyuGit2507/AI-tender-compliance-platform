@@ -40,6 +40,9 @@ class Words:
     ("A turnover of ₹5 L is needed.", "₹5 લાખ ટર્નઓવર જરૂરી છે.", True),
     ("A turnover of ₹5 lakh is needed.", "₹5 કરોડ ટર્નઓવર જરૂરી છે.", False),
     ("A penalty of 10% applies.", "10 ટકા દંડ લાગે છે.", True),
+    ("Check it yourself.", "自行 તપાસો.", False),  # a real answer of a live model
+    ("Check it yourself.", "स्वयं તપાસો.", False),
+    ("Read “Annexure A” – ½ page, café.", "“Annexure A” વાંચો – ½ પાનું, café.", True),
     ("The work must be finished in twelve months, or a penalty is charged for each week of delay.", "કામ.", False),
 ])
 def test_only_a_faithful_translation_is_used(source, said, ok):
@@ -135,3 +138,24 @@ async def test_an_answer_in_marathi_is_checked_in_english_first(shop, monkeypatc
     assert "૧૬,૦૦૦" in got.citations[0]["snippet"]  # the tender's own words behind it
     assert "Write in plain English" in prompts[0]
     assert ("status", {"stage": "translating"}) in events and not any(k == "delta" for k, _ in events)
+
+
+@pytest.mark.parametrize("language, source, translated, good", [
+    ("hi", "EMD is Rs. 5 lakh and the work value is Rs. 2 crore.", "EMD 5 करोड़ रुपये है और कार्य का मूल्य 2 लाख रुपये है।", False),
+    ("hi", "EMD is Rs. 5 lakh and the work value is Rs. 2 crore.", "कार्य का मूल्य 2 करोड़ रुपये है और EMD 5 लाख रुपये है।", True),
+    ("hi", "The bid must stay valid for 90 days.", "निविदा 90 महीने तक वैध रहनी चाहिए।", False),
+    ("hi", "The fee is Rs. 50 thousand.", "शुल्क 50 रुपये है।", False),
+    ("hi", "Closes at 3:00 PM on 15 Jan 2027.", "15 जनवरी 2027 को सुबह 3:00 बजे बंद।", False),
+    ("hi", "Closes at 3:00 PM on 15 Jan 2027.", "15 जनवरी 2027 को दोपहर 3:00 बजे बंद।", True),
+    ("hi", "Closes on 15 Jan 2027.", "15 जून 2027 को बंद।", False),
+    ("hi", "You are not eligible for this tender.", "आप इस निविदा के लिए पात्र हैं।", False),
+    ("hi", "You are not eligible for this tender.", "आप इस निविदा के लिए पात्र नहीं हैं।", True),
+    ("mr", "You are not eligible for this tender.", "तुम्ही या निविदेसाठी पात्र नाही.", True),
+    ("gu", "You are not eligible for this tender.", "તમે આ ટેન્ડર માટે પાત્ર નથી.", True),
+    ("kn", "Work must follow the tender specifications.", "ಕೆಲಸವು ಟೆಂಡರ್ ವಿಶೇಷಣಗಳಂತೆ ಇರಬೇಕು.", True),
+    ("gu", "The road must be durable.", "રસ્તો ટકાઉ હોવો જોઈએ.", True),
+    ("hi", "EMD is needed [1, 2].", "EMD चाहिए [1,2].", True),
+    ("mr", "You need 80% of the value.", "मूल्याच्या 80 टक्के आवश्यक आहे.", True),
+])
+def test_a_translation_keeps_each_figure_with_its_unit_its_month_and_its_not(language, source, translated, good):
+    assert translate.faithful(source, translated, language) is good

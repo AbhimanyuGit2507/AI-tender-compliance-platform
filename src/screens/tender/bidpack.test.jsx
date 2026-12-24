@@ -5,6 +5,8 @@ import { renderWithProviders } from '../../test/render';
 import api from '../../services/api';
 import { BidFileTab } from './BidFileTab';
 import { BoqTab } from './BoqTab';
+import { speak } from '../../lib/i18n';
+import hi from '../../lib/messages/hi.json';
 
 const t = { id: 't1', title: 'Road', refNo: 'R/1', unlocked: ['eligibility', 'bid_file'] };
 const item = (x) => ({ kind: 'form', cover: 1, state: 'ready', note: '', who: null, needs: [], source: null, fields: [], attachments: [], files: [], signed_off: false, ai: false, has_document: true, blank_count: 0, ...x });
@@ -173,4 +175,15 @@ it('keeps the last rate when the user leaves the tab at once', async () => {
   await userEvent.type(await screen.findByLabelText('Your rate for item 2'), '7');
   view.unmount();
   await waitFor(() => expect(save).toHaveBeenCalledWith('t1', [{ item_id: 'b', quoted_rate: '7' }]));
+});
+
+it('goes to the next rate on Enter in every language of the app', async () => {
+  vi.spyOn(api, 'getBOQ').mockResolvedValue(boq);
+  speak(hi);
+  renderWithProviders(<BoqTab t={t} />);
+  const [first, second] = await waitFor(() => { const x = document.querySelectorAll('.rate-input'); expect(x).toHaveLength(2); return x; });
+  first.focus();
+  await userEvent.keyboard('{Enter}');
+  expect(second).toHaveFocus();
+  speak(null);
 });

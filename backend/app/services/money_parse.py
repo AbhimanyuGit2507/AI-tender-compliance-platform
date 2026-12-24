@@ -84,6 +84,10 @@ _HUNDRED = {"hundred", "सौ"}
 _WORD_SCALES = {"crore": 10_000_000, "crores": 10_000_000, "lakh": 100_000, "lakhs": 100_000,
                 "lac": 100_000, "lacs": 100_000, "thousand": 1_000, _hi("करोड़"): 10_000_000, "लाख": 100_000,
                 _hi("हज़ार"): 1_000}
+# Said before a number ("साढ़े तीन लाख" is 3.5 lakh), and one and a half, two and a half. The Latin names are those a
+# notice in another language is given in its English view (tender_glossary).
+_PARTS = {_hi("सवा"): 0.25, "sava": 0.25, _hi("साढ़े"): 0.5, "sade": 0.5, _hi("पौने"): -0.25, "paune": -0.25}
+_HALVES = {_hi("डेढ़"): 1.5, "dedh": 1.5, _hi("ढाई"): 2.5, _hi("अढ़ाई"): 2.5, "dhai": 2.5}
 _CURRENCY_WORDS = {"rupees", "rupee", "rs", "inr", "रुपये", "रूपये", "रुपए", "रूपए", "रुपया", "रु", "रू"}
 _FILLERS = {"and", "एव", "और", "only", "मात्र"}
 _WORD_RE = re.compile(r"[a-z]+|[ऀ-ॣ]+", re.I)
@@ -113,6 +117,11 @@ def _to_int(num: str, unit: str | None) -> int:
     return int(round(float(re.sub(r"[,\s]", "", num)) * _scale(unit)))
 
 
+def word_value(word: str) -> int | None:
+    """What a Hindi number word is worth; None for any other word."""
+    return _SMALL.get(_hi(word)) if word and word[0] > "z" else None
+
+
 def _word_amounts(text: str) -> list[Money]:
     """Runs of number words that name a currency or a scale ("Rupees One Crore Thirty Five Lakh only")."""
     out: list[Money] = []
@@ -122,31 +131,33 @@ def _word_amounts(text: str) -> list[Money]:
         while run and run[-1][0] in _FILLERS:
             run.pop()
         words = [w for w, _, _ in run]
-        numeric = [w for w in words if w in _SMALL or w in _HUNDRED or w in _WORD_SCALES]
+        numeric = [w for w in words if w in _SMALL or w in _HUNDRED or w in _WORD_SCALES or w in _PARTS or w in _HALVES]
         marked = any(w in _CURRENCY_WORDS or w in _WORD_SCALES or w in _HUNDRED for w in words)
         # "crore" alone (from "1.35 Crore") is a scale of a figure, not an amount in words
-        if marked and any(w in _SMALL for w in numeric):
+        if marked and any(w in _SMALL or w in _HALVES or w in _PARTS for w in numeric):
             total = current = 0
             for w in numeric:
                 if w in _SMALL:
                     current += _SMALL[w]
+                elif w in _PARTS or w in _HALVES:
+                    current += _PARTS.get(w) or _HALVES[w]
                 elif w in _HUNDRED:
                     current = (current or 1) * 100
                 else:
-                    total += (current or 1) * _WORD_SCALES[w]
+                    total += (current if current > 0.5 else 1 + current) * _WORD_SCALES[w]  # "सवा लाख" is 1.25 lakh
                     current = 0
-            out.append(Money(total + current, run[0][1], run[-1][2]))
+            out.append(Money(int(round(total + current)), run[0][1], run[-1][2]))
         run.clear()
 
     last_end = None
     for m in _WORD_RE.finditer(text):
         word = _hi(m.group().lower())
-        known = word in _SMALL or word in _HUNDRED or word in _WORD_SCALES or word in _CURRENCY_WORDS
+        known = word in _SMALL or word in _PARTS or word in _HALVES or word in _HUNDRED or word in _WORD_SCALES or word in _CURRENCY_WORDS
         gap = text[last_end:m.start()] if last_end is not None else ""
         if run and re.search(r"[^\s\-,./]", gap):
             close()
         if known or (run and word in _FILLERS):
-            if word in _CURRENCY_WORDS and any(w in _SMALL for w, _, _ in run):
+            if word in _CURRENCY_WORDS and any(w in _SMALL or w in _HALVES or w in _WORD_SCALES for w, _, _ in run):
                 run.append((word, m.start(), m.end()))
                 close()
             else:

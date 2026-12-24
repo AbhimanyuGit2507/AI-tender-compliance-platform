@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../services/api';
 import { postSSE } from '../services/sse';
 import { invalidateBilling } from './hooks';
+import { tx } from '../lib/i18n';
 
 const keys = { messages: (id) => ['ask', id], suggestions: (id) => ['ask-suggestions', id] };
 
@@ -56,7 +57,7 @@ export function useAskStream(id) {
           else if (type === 'delta') setLive((s) => s && { ...s, stage: 'writing', text: s.text + (data.text || '') });
           else if (type === 'error') {
             finished = true;
-            fail(`${data.detail || 'The answer stopped before it finished.'}${data.refunded ? ' You were not charged.' : ''}`, data.code);
+            fail(`${data.detail || tx('The answer stopped before it finished.')}${data.refunded ? ` ${tx('You were not charged.')}` : ''}`, data.code);
           } else if (type === 'done') {
             finished = true;
             qc.setQueryData(keys.messages(id), (old = []) => [
@@ -68,7 +69,7 @@ export function useAskStream(id) {
           }
         },
       });
-      if (!finished) fail('The connection dropped before the answer finished. Reopen this page in a moment: if it was saved, it will be here.', 'dropped');
+      if (!finished) fail(tx('The connection dropped before the answer finished. Reopen this page in a moment: if it was saved, it will be here.'), 'dropped');
     } catch (e) {
       if (c.signal.aborted) {
         // Stopped by the user. The server still finishes and saves the answer, so pick it up later.

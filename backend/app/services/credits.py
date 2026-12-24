@@ -45,6 +45,7 @@ from app.models import (
     PaymentOrder,
     PaymentReversal,
     Tenant,
+    Tender,
     TenantEntitlement,
 )
 from app.services.credit_lots import Lot, replay
@@ -230,8 +231,12 @@ async def charge(
         return ChargeResult(stage, 0, await _balance(db, tenant_id), idempotent=True)
 
     await require_spender(db, tenant_id, user_id)
-    if stage in LANGUAGE_PRICED_STAGES and await has_language(db, tenant_id, tender_id):
-        cost = with_language(cost)
+    if stage in LANGUAGE_PRICED_STAGES:
+        if await db.scalar(select(Tender.id).where(Tender.id == tender_id, Tender.status == "needs_language")):
+            raise HTTPException(status_code=409, detail={
+                "code": "needs_language", "message": "Choose the language of this tender first. It has not been read yet."})
+        if await has_language(db, tenant_id, tender_id):
+            cost = with_language(cost)
     daily_key, discounted_irn = None, None
     if stage == "stage1_screening" and tender_id is not None:
         await lock_tenant(db, tenant_id)
@@ -287,6 +292,22 @@ async def charge(
     if cost > 0 and balance < threshold:
         _schedule_low_credit_warning(tenant_id, balance, threshold)
     return ChargeResult(stage, cost, balance, daily_pass_used=bool(daily_key), ledger_id=entry.id)
+
+
+async def charge_read(db: AsyncSession, tenant_id, user_id, tender_id, *, in_language: bool) -> tuple[ChargeResult, ChargeResult | None]:
+    """The read of a tender and, with it, its language extra. When credits are short the 402 names the price of both. Does NOT commit."""
+    read = None
+    try:
+        read = await charge(db, tenant_id, user_id, "read", tender_id)
+        return read, await charge(db, tenant_id, user_id, "language", tender_id) if in_language else None
+    except HTTPException as exc:
+        short = exc.detail if isinstance(exc.detail, dict) else {}
+        if not in_language or short.get("code") != "insufficient_credits":
+            raise
+        if read is not None:  # the caller rolls the read back: its credits are still there
+            raise insufficient(short["stage"], short["required"] + read.cost, short["available"] + read.cost) from exc
+        extra = 0 if await has_language(db, tenant_id, tender_id) else PRODUCT_COSTS["language"]
+        raise insufficient(short["stage"], short["required"] + extra, short["available"]) from exc
 
 
 def _schedule_low_credit_warning(tenant_id, balance: int, threshold: int) -> None:

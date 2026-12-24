@@ -168,10 +168,10 @@ function ListView({ list, showDone }) {
                 <Link to={`/tenders/${t.id}/overview`} className="strong">{t.title}</Link>
                 <div className="xsmall faint">{[t.authority, t.refNo].filter(Boolean).join(' · ') || tx('Added {createdAt}', { createdAt: formatDate(t.createdAt) })}</div>
               </td>
-              <td data-label="Closes"><Countdown at={t.closingAt} /></td>
-              <td className="num" data-label="Value"><Money value={t.value} fallback="—" /></td>
-              <td data-label="Status"><TenderStatus tender={t} /></td>
-              <td data-label="Stage"><StageSelect tender={t} /></td>
+              <td data-label={tx('Closes')}><Countdown at={t.closingAt} /></td>
+              <td className="num" data-label={tx('Value')}><Money value={t.value} fallback="—" /></td>
+              <td data-label={tx('Status')}><TenderStatus tender={t} /></td>
+              <td data-label={tx('Stage')}><StageSelect tender={t} /></td>
               <td>{!DONE_STAGES.includes(t.stage) && <NextActionButton tender={t} size="sm" variant="ghost" />}</td>
             </tr>
           ))}

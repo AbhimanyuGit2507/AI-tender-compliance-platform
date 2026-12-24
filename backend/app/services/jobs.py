@@ -131,6 +131,12 @@ async def has_pending_jobs(db: AsyncSession, tender_ids: list[uuid.UUID]) -> set
     return {uuid.UUID(v) for v in res.scalars().all() if v}
 
 
+async def running(db: AsyncSession, dedupe_keys: list[str]) -> bool:
+    """Is one of these files being worked on right now? Queueing it again would be lost."""
+    return (await db.execute(select(Job.id).where(
+        Job.kind == KIND_INGEST_DOCUMENT, Job.status == "running", Job.dedupe_key.in_(dedupe_keys)).limit(1))).first() is not None
+
+
 async def let_others_first() -> None:
     """
     Called between pages by a read in an Indian language, which may take many minutes on this server: when an ordinary
@@ -260,7 +266,10 @@ async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
                     "locked_by=NULL, updated_at=now() WHERE id=:id AND locked_by=:w"))
         raise
     except JobYield:
+        # Marked as a read in a language, whoever queued it: it must not count as the ordinary read others wait for, or it
+        # would keep giving way to itself.
         await _finish(job_id, worker_id, "UPDATE jobs SET status='queued', attempts=GREATEST(attempts-1,0), run_after=now(), "
+                              "payload = payload || '{\"language\": true}'::jsonb, "
                               "locked_at=NULL, locked_by=NULL, updated_at=now() WHERE id=:id AND locked_by=:w")
         log.info("job_yielded")
     except JobHandledFailure as exc:

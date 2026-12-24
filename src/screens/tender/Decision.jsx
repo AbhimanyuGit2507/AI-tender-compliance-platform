@@ -200,7 +200,7 @@ const PARTNER = [
   ['partner_net_worth_inr', msg('Partner’s net worth')],
 ];
 const WORD = {
-  COMPLIANT: 'meets', EXEMPTION_AVAILABLE: 'exempt', NON_COMPLIANT: msg('falls short'), MISSING: msg('not in your papers'), NOT_APPLICABLE: msg('does not apply'),
+  COMPLIANT: msg('meets'), EXEMPTION_AVAILABLE: msg('exempt'), NON_COMPLIANT: msg('falls short'), MISSING: msg('not in your papers'), NOT_APPLICABLE: msg('does not apply'),
 };
 const word = (s) => tx(WORD[s] || 'needs a check');
 

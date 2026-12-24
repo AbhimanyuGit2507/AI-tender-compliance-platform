@@ -58,14 +58,14 @@ def sample(pages: list["PageIR"], content: bytes, is_pdf: bool) -> Written | Non
     if len(known) < ENOUGH_PAGES * len(texts):
         return None
     found = written_in(known)
-    if found.code not in (None, ENGLISH) and _has_english_version(pages[SAMPLE_PAGES:], len(pages)):
+    if found.code not in (None, ENGLISH) and _has_english_version(pages, len(pages)):
         return Written(ENGLISH, found.share)
     return found
 
 
-def _has_english_version(rest: list["PageIR"], total: int) -> bool:
+def _has_english_version(pages: list["PageIR"], total: int) -> bool:
     """Central offices print the whole notice in Hindi and then again in English: the English half says everything."""
-    english = sum(1 for p in rest if written_in([p.text or ""]).code == ENGLISH and reads_as_english(p.text))
+    english = sum(1 for p in pages if written_in([p.text or ""]).code == ENGLISH and reads_as_english(p.text))
     return english >= 0.35 * total
 
 

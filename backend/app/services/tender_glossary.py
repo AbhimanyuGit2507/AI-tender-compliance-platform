@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from app.services.languages import INDIC, fold_digits
+from app.services.money_parse import word_value
 
 # English on the left, as the rules expect it; then the words of each language, separated by "|". A space may be any gap.
 # "~" at the end: the word may carry an ending ("ટેન્ડરમાં", "നിവിദയുടെ"), which is dropped.
@@ -98,7 +99,7 @@ _TERMS: dict[str, dict[str, str]] = {
     "hrs": {"mr": "वाजेपर्यंत|वाजता|वा.", "gu": "કલાકે|કલાક|વાગ્યે|વાગ્યા|ક.", "ta": "மணிக்குள்|மணிக்கு|மணி", "te": "గంటలకు|గంటల|గం.లకు|గం.", "kn": "ಗಂಟೆಗೆ|ಗಂಟೆಯ|ಗಂಟೆ", "ml": "മണിക്ക്|മണിയ്ക്ക്|മണിവരെ|മണി", "bn": "ঘটিকায়|ঘটিকা|টায়|টার", "pa": "ਵਜੇ", "or": "ଘଣ୍ଟା|ଟାରେ", "as": "বজাত|বজালৈ|বজা", "hi": "बजे"},
 }
 _AM = {"hi": "प्रातः|प्रात:|सुबह|पूर्वाह्न|पूर्वान्ह", "mr": "सकाळी", "gu": "સવારે|સવારના", "ta": "காலை|முற்பகல்", "te": "ఉదయం|ఉ.", "kn": "ಬೆಳಿಗ್ಗೆ|ಬೆಳಗ್ಗೆ", "ml": "രാവിലെ|പൂർവ്വാഹ്നം", "bn": "সকাল|সকালে|পূর্বাহ্ন", "pa": "ਸਵੇਰੇ", "or": "ସକାଳ", "as": "পুৱা"}
-_PM = {"hi": "दोपहर|अपराह्न|अपरान्ह|सायं|सांय|शाम", "mr": "दुपारी|सायंकाळी|सायं.", "gu": "બપોરે|બપોરના|સાંજે|સાંજના", "ta": "மாலை|பிற்பகல்|மதியம்", "te": "మధ్యాహ్నం|సాయంత్రం|సా.|మ.", "kn": "ಮಧ್ಯಾಹ್ನ|ಸಂಜೆ|ಸಾಯಂಕಾಲ", "ml": "ഉച്ചയ്ക്ക്|ഉച്ചക്ക്|വൈകീട്ട്|വൈകുന്നേരം|വൈകിട്ട്|അപരാഹ്നം", "bn": "দুপুর|বিকেল|বিকাল|অপরাহ্ন|বেলা", "pa": "ਦੁਪਹਿਰ|ਸ਼ਾਮ|ਬਾਅਦ ਦੁਪਹਿਰ", "or": "ଅପରାହ୍ନ|ସନ୍ଧ୍ୟା", "as": "আবেলি|দুপৰীয়া|গধূলি"}
+_PM = {"hi": "दोपहर|अपराह्न|अपरान्ह|सायं|सांय|शाम", "mr": "दुपारी|सायंकाळी|सायं.", "gu": "બપોરે|બપોરના|સાંજે|સાંજના", "ta": "மாலை|பிற்பகல்|மதியம்", "te": "మధ్యాహ్నం|సాయంత్రం|సా.|మ.", "kn": "ಮಧ್ಯಾಹ್ನ|ಸಂಜೆ|ಸಾಯಂಕಾಲ", "ml": "ഉച്ചയ്ക്ക്|ഉച്ചക്ക്|വൈകീട്ട്|വൈകുന്നേരം|വൈകിട്ട്|അപരാഹ്നം", "bn": "দুপুর|বিকেল|বিকাল|অপরাহ্ন", "pa": "ਦੁਪਹਿਰ|ਸ਼ਾਮ|ਬਾਅਦ ਦੁਪਹਿਰ", "or": "ଅପରାହ୍ନ|ସନ୍ଧ୍ୟା", "as": "আবেলি|দুপৰীয়া|গধূলি"}
 # "the last three years" is written in words more often than not. "-" where the word means something else as well.
 _ENGLISH_NUMBERS = "two three four five six seven ten".split()
 _NUMBERS = {
@@ -107,6 +108,36 @@ _NUMBERS = {
     "ml": "രണ്ട് മൂന്ന് നാല് അഞ്ച് ആറ് ഏഴ് പത്ത്", "bn": "দুই তিন চার পাঁচ ছয় সাত দশ", "pa": "ਦੋ ਤਿੰਨ ਚਾਰ ਪੰਜ - ਸੱਤ ਦਸ",
     "or": "ଦୁଇ ତିନି ଚାରି ପାଞ୍ଚ ଛଅ ସାତ ଦଶ", "as": "দুই তিনি চাৰি পাঁচ ছয় সাত দহ",
 }
+# The stems of the words for 1,000, 1 lakh and 1 crore. With an ending they count only behind a figure or a currency
+# ("12.50 ಲಕ್ಷಗಳು", "(रु. लाखात)"): "लक्षात" by itself is "in mind".
+_SCALE_STEMS = {
+    "thousand": {"hi": "हजार|हज़ार", "mr": "हजार", "gu": "હજાર", "ta": "ஆயிர", "te": "వేల|వెయ్యి", "kn": "ಸಾವಿರ", "ml": "ആയിര", "bn": "হাজার", "pa": "ਹਜ਼ਾਰ|ਹਜਾਰ", "or": "ହଜାର", "as": "হাজাৰ"},
+    "lakh": {"hi": "लाख", "mr": "लाख|लक्ष", "gu": "લાખ", "ta": "இலட்ச|லட்ச", "te": "లక్ష", "kn": "ಲಕ್ಷ", "ml": "ലക്ഷ", "bn": "লক্ষ|লাখ", "pa": "ਲੱਖ", "or": "ଲକ୍ଷ|ଲାଖ", "as": "লাখ|লক্ষ"},
+    "crore": {"hi": "करोड़|करोड", "mr": "कोटी|कोटि", "gu": "કરોડ", "ta": "கோடி", "te": "కోటి|కోట్ల", "kn": "ಕೋಟಿ", "ml": "കോടി", "bn": "কোটি", "pa": "ਕਰੋੜ", "or": "କୋଟି", "as": "কোটি"},
+}
+_AFTER_FIGURE = re.compile(r"(?:\d|[(\[₹]|\bRs\.?)\s{0,3}(?:in\s)?\Z")
+# Halves and quarters said before a number, under names money_parse knows ("sade three lakh" is 3.5 lakh).
+_PARTS = {
+    "sava": {"hi": "सवा", "mr": "सव्वा", "gu": "સવા", "bn": "সওয়া", "pa": "ਸਵਾ"},
+    "sade": {"hi": "साढ़े|साढे", "mr": "साडे", "gu": "સાડા", "bn": "সাড়ে", "pa": "ਸਾਢੇ", "or": "ସାଢ଼େ|ସାଢେ", "as": "চাৰে"},
+    "paune": {"hi": "पौने", "mr": "पावणे", "gu": "પોણા", "bn": "পৌনে", "pa": "ਪੌਣੇ"},
+    "dedh": {"hi": "डेढ़|डेढ", "mr": "दीड", "gu": "દોઢ", "bn": "দেড়", "pa": "ਡੇਢ", "or": "ଦେଢ଼"},
+    "dhai": {"hi": "ढाई|अढ़ाई", "mr": "अडीच", "gu": "અઢી", "bn": "আড়াই", "pa": "ਢਾਈ", "or": "ଅଢେଇ"},
+    "sade three": {"mr": "साडेतीन", "gu": "સાડાત્રણ"}, "sade four": {"mr": "साडेचार", "gu": "સાડાચાર"},
+    "sade five": {"mr": "साडेपाच", "gu": "સાડાપાંચ"}, "sade seven": {"mr": "साडेसात", "gu": "સાડાસાત"},
+}
+IN_WORDS = "(in words)"  # stands in a view for an amount written in words that we cannot work out
+_HUNDREDS = {"mr": "शे", "gu": "સો", "ta": "நூறு", "te": "వందల", "kn": "ನೂರು", "ml": "നൂറ്", "bn": "শত", "pa": "ਸੌ", "or": "ଶହ", "as": "শ"}
+_FUSED = {"ta": "ாயிர", "ml": "ായിര"}  # "ஐம்பதாயிரம்": fifty thousand in one word
+_ONLY = {"mr": "फक्त मात्र केवळ", "gu": "પૂરા માત્ર ફક્ત", "ta": "மட்டும்", "te": "మాత్రమే", "kn": "ಮಾತ್ರ", "ml": "മാത്രം", "bn": "মাত্র", "pa": "ਸਿਰਫ਼ ਕੇਵਲ", "or": "ମାତ୍ର", "as": "মাত্ৰ"}
+# Parts of the day that count only beside a clock time. "daytime" is before or after noon, as the hour says.
+_CLOCK_WORDS = {
+    "PM": {"hi": "सायंकाल|रात्रि|रात|मध्याह्न|मध्यान्ह|सां.|अप.", "mr": "दु.|सायं|सा.|संध्याकाळी|रात्री|रात्रौ", "gu": "રાત્રે|રાત્રિના|સાં.|બ.", "ta": "நண்பகல்|இரவு|பி.ப.", "te": "రాత్రి",
+           "kn": "ಅಪರಾಹ್ನ|ರಾತ್ರಿ|ಮ.|ಸಂ.", "ml": "രാത്രി", "bn": "রাত|সন্ধ্যা|বৈকাল", "pa": "ਰਾਤ|ਸ਼ਾਮੀਂ", "or": "ରାତି", "as": "সন্ধিয়া|নিশা|ৰাতি|অপৰাহ্ন"},
+    "AM": {"hi": "पूर्वाहन|प्रातःकाल", "mr": "स.|सकाळ", "gu": "સ.", "ta": "மு.ப.", "or": "ପୂର୍ବାହ୍ନ"},
+    "daytime": {"hi": "दिन के|दिन में|दिन", "ta": "பகல்", "bn": "বেলা", "or": "ଦିନ", "as": "দিনৰ", "pa": "ਦਿਨ ਦੇ"},
+}
+_BESIDE_TIME = re.compile(r"\s{0,3}\d{1,2}(?:\s?[.:]\s?[0-5]\d(?!\d|[./-]\d)|\s*(?:hrs|बजे|[\u0900-\u0dff]))")
 _MONTHS = {
     "hi": "जनवरी फरवरी,फ़रवरी मार्च अप्रैल मई जून जुलाई अगस्त सितंबर,सितम्बर अक्टूबर,अक्तूबर नवंबर,नवम्बर दिसंबर,दिसम्बर",
     "mr": "जानेवारी फेब्रुवारी मार्च एप्रिल मे जून जुलै ऑगस्ट सप्टेंबर,सप्टेम्बर ऑक्टोबर,ऑक्टोंबर नोव्हेंबर,नोव्हेम्बर डिसेंबर,डिसेम्बर",
@@ -147,13 +178,13 @@ def _word_rx(word: str) -> str:
 
 
 @lru_cache(maxsize=None)
-def _matcher(language: str) -> tuple[re.Pattern, dict[str, str]]:
+def _matcher(language: str, clock: bool = True) -> tuple[re.Pattern, dict[str, str]]:
     names: dict[str, str] = {}
     options: list[tuple[int, str, str]] = []
 
-    def add(english: str, words: str) -> None:
-        for word in words.split("|"):
-            options.append((len(word), english, _word_rx(word)))
+    def add(english: str, words: str, unless: str = "") -> None:
+        for word in filter(None, words.split("|")):
+            options.append((len(word), english, _word_rx(word) + unless))
 
     for english, by_language in _TERMS.items():
         if language in by_language:
@@ -164,12 +195,83 @@ def _matcher(language: str) -> tuple[re.Pattern, dict[str, str]]:
         add(english, words.replace(",", "|"))
     for english, words in zip(_ENGLISH_NUMBERS, _NUMBERS[language].split()):
         if words != "-":
-            add(english, words.replace(",", "|"))
+            add(english, words.replace(",", "|"), r"(?!\.)")  # "सहा. अभियंता" is an assistant engineer, not six
+    for english, by_language in _PARTS.items():
+        add(english, by_language.get(language) or "")
+    for english, by_language in _CLOCK_WORDS.items() if clock else ():
+        add("clock " + english, by_language.get(language) or "")
+    for english, by_language in _SCALE_STEMS.items():  # shorter than any whole word above, so tried after them
+        for stem in by_language[language].split("|"):
+            options.append((0, "scale " + english, _word_rx(stem + "~")))
     parts = []
     for i, (_, english, rx) in enumerate(sorted(options, key=lambda o: -o[0])):  # the longest term first
         names[f"t{i}"] = english
         parts.append(f"(?P<t{i}>{rx})")
     return re.compile(rf"(?<![{INDIC}])(?:{'|'.join(parts)})"), names
+
+
+_SCALE_WORDS = ("thousand", "lakh", "crore")
+_NATIVE = re.compile("[\u0900-\u0963\u0966-\u0dff\u200c\u200d]+")
+_TOGETHER = re.compile(r"[ \t\u00a0-]{0,3}")
+
+Hit = tuple[int, int, str]
+
+
+def _spelt_out(plain: str, hits: list[Hit], language: str) -> list[Hit]:
+    """
+    Amounts written in words. Those we can work out keep their English words ("sade three lakh"); any other becomes
+    IN_WORDS as a whole, because half of one is a wrong amount: "इक्कीस लाख" must not turn into one lakh.
+    """
+    if language == "hi":  # money_parse knows every Hindi number
+        return hits
+    numbers = {*_ENGLISH_NUMBERS, *(p for p in _PARTS if " " in p), "dedh", "dhai"}
+    only, hundred, fused = _ONLY.get(language, "").split(), _HUNDREDS.get(language), _FUSED.get(language)
+    tokens: list[tuple[int, int, str]] = []  # (start, end, kind)
+    for i, (s, e, english) in enumerate(hits):
+        tokens.append((s, e, "scale" if english in _SCALE_WORDS else "number" if english in numbers else "part" if english in _PARTS
+                       else "money" if english == "Rs." else "term"))
+    covered = [(s, e) for s, e, _ in hits]
+    at = 0
+    for m in _NATIVE.finditer(plain):
+        while at < len(covered) and covered[at][1] <= m.start():
+            at += 1
+        if at < len(covered) and covered[at][0] < m.end():
+            continue
+        word = m.group()
+        tokens.append((m.start(), m.end(), "number" if word_value(word) is not None else "scale" if (hundred and word.endswith(hundred) and len(word) > len(hundred))
+                       or (fused and fused in word) else "only" if word in only else "word"))
+    tokens.sort()
+    veiled: list[tuple[int, int]] = []
+    i = 0
+    while i < len(tokens):
+        j = i
+        while j + 1 < len(tokens) and _TOGETHER.fullmatch(plain, tokens[j][1], tokens[j + 1][0]) and tokens[j][2] not in ("term", "money"):
+            j += 1
+        run = [t for t in tokens[i:j + 1] if t[2] not in ("term", "money")]
+        scales = [n for n, t in enumerate(run) if t[2] == "scale"]
+        if scales:
+            first, last = scales[0], scales[-1]
+            figure = re.search(r"\d[\d,.]*\s{0,3}\Z", plain[max(0, run[0][0] - 24):run[0][0]]) if first == 0 else None
+            paid = tokens[i - 1][2] == "money" and _TOGETHER.fullmatch(plain, tokens[i - 1][1], run[0][0]) if i else False
+            paid = paid or tokens[j][2] == "money"
+            tail = [t[2] for t in run[last + 1:]]
+            kinds = [t[2] for t in run]
+            before = kinds[max(0, first - 2):first]
+            clear = (first == 0 and (figure or not tail)) or before[-1:] == ["number"] and before[:-1] in ([], ["part"], ["only"]) or kinds[:first] == ["part"]
+            between = " ".join(kinds[first:last + 1])
+            clear = clear and not re.search(r"word|only|number number|scale scale|part scale", between) and not (paid and not figure and tail and tail[0] != "only")
+            if first == 0 and not figure and last == 0 and not tail:
+                clear = True  # "lakh" with nothing before it is no amount
+            if not clear:
+                start = run[max(0, first - 3)][0]
+                if figure:
+                    start = max(0, run[0][0] - 24) + figure.start()
+                veiled.append((start, run[-1][1] if paid else run[last][1]))
+        i = j + 1
+    if not veiled:
+        return hits
+    kept = [h for h in hits if not any(s < h[1] and h[0] < e for s, e in veiled)]
+    return sorted([*kept, *((s, e, IN_WORDS) for s, e in veiled)])
 
 
 @dataclass(frozen=True)
@@ -199,9 +301,37 @@ class View:
         return " ".join(self.page[self._back(m.start(), False):self._back(m.end(), True)].split())
 
 
+def _is_clock(plain: str, m: re.Match, english: str, hits: list[Hit]) -> bool:
+    """Whether a part of the day belongs to a clock time: right before one, or (afternoon) right after it."""
+    figure_before = re.search(r"(?:^|[^\d./-])\d{1,3}\s{0,3}\Z", plain[max(0, m.start() - 10):m.start()])  # not the year of a date
+    if _BESIDE_TIME.match(plain, m.end()) and not figure_before:
+        return True
+    return english == "clock PM" and bool(figure_before or (hits and hits[-1][2] == "hrs" and m.start() - hits[-1][1] <= 3))
+
+
 def english_view(text: str, language: str) -> View:
     rx, names = _matcher(language)
     plain = fold_digits(text)  # same length, so positions stay
+    hits: list[Hit] = []
+    at = 0
+    while m := rx.search(plain, at):
+        english, at = names[m.lastgroup], m.end()
+        if english.startswith("clock ") and not _is_clock(plain, m, english, hits):
+            rx_words, words = _matcher(language, clock=False)  # "15 दिन के भीतर": days, not the time of day
+            m = rx_words.match(plain, m.start())
+            if m is None:
+                continue
+            english, at = words[m.lastgroup], m.end()
+        if english.startswith("scale "):
+            before = plain[max(hits[-1][1] if hits else 0, m.start() - 12):m.start()]
+            if hits and not before.strip(" \t([") and m.start() - hits[-1][1] <= 3 and hits[-1][2] == "Rs.":
+                before = "Rs."
+            if not _AFTER_FIGURE.search(before):
+                continue
+            english = english[6:]
+        hits.append((m.start(), m.end(), english.removeprefix("clock ")))
+    at = 0
+    hits = _spelt_out(plain, hits, language)
     out: list[str] = []
     pieces: list[tuple[int, int, bool]] = []
     at = length = 0
@@ -213,12 +343,11 @@ def english_view(text: str, language: str) -> View:
             out.append(piece)
             length += len(piece)
 
-    for m in rx.finditer(plain):
-        put(plain[at:m.start()], at, False)
-        english = names[m.lastgroup]
-        before = plain[m.start() - 1:m.start()]
-        put((" " if before.isalnum() else "") + english + (" " if plain[m.end():m.end() + 1].isalnum() else ""), m.start(), True)
-        at = m.end()
+    for start, end, english in hits:
+        put(plain[at:start], at, False)
+        before = plain[start - 1:start] if start else ""
+        put((" " if before.isalnum() else "") + english + (" " if plain[end:end + 1].isalnum() else ""), start, True)
+        at = end
     put(plain[at:], at, False)
     return View("".join(out), text, tuple(pieces) or ((0, 0, False),))
 

@@ -7,7 +7,7 @@ import { useEmailPrefs, useUpdateEmailPrefs } from '../data/company';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useTitle } from '../lib/useTitle';
-import { APP_LANGUAGES, appLanguage, onAppLanguage, setAppLanguage, tx } from '../lib/i18n';
+import { APP_LANGUAGES, appLanguage, isSpeaking, onAppLanguage, setAppLanguage, tx } from '../lib/i18n';
 import api from '../services/api';
 import { Team } from './settings/Team';
 
@@ -158,11 +158,18 @@ function Appearance() {
   );
 }
 
+// Every screen is drawn anew in the new language, this one too: the list then gets its focus back.
+let justPicked = false;
+
 /** The language of menus, buttons and messages. Names of languages are in their own script, so anyone can find theirs. */
-function AppLanguagePanel() {
+export function AppLanguagePanel() {
   const chosen = useSyncExternalStore(onAppLanguage, appLanguage);
   const box = useRef(null);
   const { hash } = useLocation();
+  useEffect(() => {
+    if (justPicked) box.current?.querySelector('select')?.focus();
+    justPicked = false;
+  }, []);
   useEffect(() => { if (hash === '#language') box.current?.scrollIntoView?.({ block: 'center' }); }, [hash]);
   return (
     <section className="panel" aria-labelledby="st-app-language" id="language" ref={box}>
@@ -170,11 +177,16 @@ function AppLanguagePanel() {
       <div className="panel-body">
         <Field label={tx('Show menus, buttons and messages in')} hint={tx('Remembered on this device. Tenders, the bid file and Ask are translated. Company, Find, Billing and some notes from our checks are still in English.')}>
           {(p) => (
-            <select className="select" value={chosen} onChange={(e) => setAppLanguage(e.target.value)} {...p}>
+            <select className="select" value={chosen} onChange={(e) => { justPicked = true; setAppLanguage(e.target.value); }} {...p}>
               {APP_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
             </select>
           )}
         </Field>
+        {chosen !== 'en' && !isSpeaking() && (
+          <Notice tone="warn" className="mt-3" action={<Button size="sm" onClick={() => window.location.reload()}>Reload</Button>}>
+            This language could not be loaded. Check your connection and reload the page.
+          </Notice>
+        )}
       </div>
     </section>
   );
@@ -313,10 +325,10 @@ export default function Settings() {
         </div>
       </div>
       <div className="stack">
+        <AppLanguagePanel />
         <Profile key={user?.display_name || ''} user={user} refreshUser={refreshUser} />
         <Team company={user?.company_name} />
         <EmailPrefs />
-        <AppLanguagePanel />
         <ChannelAndLanguagePrefs />
         <Appearance />
         <section className="panel" aria-labelledby="st-signout">

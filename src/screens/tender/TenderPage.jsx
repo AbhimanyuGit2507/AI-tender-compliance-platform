@@ -7,6 +7,7 @@ import { useCredits, useDeleteTender, useReadAgain, useTender } from '../../data
 import { costState } from '../../lib/costState';
 import { readLabel, readStep } from '../../lib/waiting';
 import { formatDateTime, formatINRShort } from '../../lib/format';
+import { LANGUAGE_COSTS } from '../../data/tender';
 import { useTitle } from '../../lib/useTitle';
 import { ACTION_LABELS } from '../../lib/resume';
 import { useShell } from '../../app/shellContext';
@@ -237,25 +238,35 @@ function Failed({ t }) {
   // The files are still here after a failure on our side, so the user need not find and upload them again.
   const canReadAgain = t.status === 'error' && t.documents.length > 0;
   const cost = costState('read', { costs: credits.data?.costs, unlocked: t.unlocked, dailyFree: credits.data?.dailyFreeAvailable });
+  // With language support its extra went back too, and is charged again.
+  // Read without language support, and nothing usable came out: offer to read it in its language.
+  const found = t.isInvalidDoc && !t.language?.support && t.language?.declined ? t.language.detected : null;
+  const withLanguage = cost.credits == null ? undefined : { ...cost, reason: 'charge', credits: cost.credits + (credits.data?.languageCosts?.language ?? LANGUAGE_COSTS.language), note: tx('Refunded if it fails') };
+  const start = (language) => again.mutate(language, { onError: (e) => e.status !== 402 && toast(e.message, 'error') });
   return (
     <div className="panel panel-pad processing">
       <Notice tone="fail">
         <span className="strong">{tx('We couldn’t read this tender.')}</span>{' '}
-        {t.failureReason || (t.isInvalidDoc ? tx('This file doesn’t look like a tender document.') : tx('The file may be scanned, locked or damaged.'))}
+        {found ? tx('It is in {name}, and without {name} support we could not make sense of it.', { name: tx(found.name) }) : t.failureReason || (t.isInvalidDoc ? tx('This file doesn’t look like a tender document.') : tx('The file may be scanned, locked or damaged.'))}
       </Notice>
       {t.status === 'error' || refunded != null ? (
         <p className="small muted mt-3">
           {refunded > 0 ? tx('{refunded} credits were returned to your balance.', { refunded }) : tx('Your free read for today was returned.')}
         </p>
       ) : null}
-      {!t.failureReason && <p className="muted mt-3">{tx('Upload the PDF or Word file downloaded from the tender portal, not a scan or photo.')}</p>}
+      {!found && !t.failureReason && <p className="muted mt-3">{tx('Upload the PDF or Word file downloaded from the tender portal, not a scan or photo.')}</p>}
       <div className="row mt-4">
-        {canReadAgain && (
-          <Button variant="primary" icon={RotateCcw} cost={cost} loading={again.isPending} busyLabel={tx('Starting…')} onClick={() => again.mutate(undefined, { onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
+        {found && (
+          <Button variant="primary" icon={Languages} cost={withLanguage} loading={again.isPending} busyLabel={tx('Starting…')} onClick={() => start(found.code)}>
+            {tx('Read in {name}', { name: tx(found.name) })}
+          </Button>
+        )}
+        {canReadAgain && !found && (
+          <Button variant="primary" icon={RotateCcw} cost={t.language?.support ? withLanguage : cost} loading={again.isPending} busyLabel={tx('Starting…')} onClick={() => start()}>
             {tx('Read again')}
           </Button>
         )}
-        <Button variant={canReadAgain ? 'secondary' : 'primary'} onClick={openAddTender}>{canReadAgain ? tx('Upload another file') : tx('Upload again')}</Button>
+        <Button variant={canReadAgain || found ? 'secondary' : 'primary'} onClick={openAddTender}>{canReadAgain ? tx('Upload another file') : tx('Upload again')}</Button>
       </div>
     </div>
   );

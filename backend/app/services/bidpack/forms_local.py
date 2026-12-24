@@ -28,8 +28,8 @@ TEXT: dict[str, dict[str, str]] = {
         "p_bidder": "निविदाकार का नाम", "p_work": "कार्य का नाम", "p_no": "निविदा संख्या",
         "letterhead": "(निविदाकार के लेटरहेड पर)",
         "stamp": "(राज्य में लागू मूल्य के नॉन-ज्यूडिशियल स्टाम्प पेपर पर, नोटरी के समक्ष शपथ लेकर)",
-        "validity_days": "आपकी शर्तों के अनुसार {bid_validity_days} दिन", "validity_ask": "{bid_validity_days} दिन",
-        "validity_months": "आपकी शर्तों में दी गई {months} की अवधि", "validity_none": "निर्धारित अवधि",
+        "validity_days": "आपकी शर्तों के अनुसार {since}{bid_validity_days} दिन", "validity_ask": "{bid_validity_days} दिन",
+        "validity_months": "आपकी शर्तों में दी गई {since}{months} की अवधि", "validity_none": "निर्धारित अवधि",
         # covering letter
         "cl_title": "आवरण पत्र", "cl_subject": "“{tender_title}” कार्य हेतु निविदा प्रस्तुत करने के संबंध में।",
         "cl_read": "हमने उपरोक्त कार्य के निविदा प्रपत्र पढ़ लिए हैं और उनके अनुसार अपनी निविदा प्रस्तुत कर रहे हैं।",
@@ -48,7 +48,7 @@ TEXT: dict[str, dict[str, str]] = {
         "nb_title": "ब्लैकलिस्ट न होने का घोषणा पत्र", "nb_title_stamp": "ब्लैकलिस्ट न होने का शपथ पत्र",
         "nb_who": "मैं, {signatory_name}, पुत्र / पुत्री / पत्नी {signatory_father}, आयु {signatory_age} वर्ष, निवासी {signatory_address}, सत्यनिष्ठा से घोषणा करता / करती हूँ कि:",
         "nb_1": "मैं मेसर्स {company_name} (“निविदाकार”) का / की अधिकृत हस्ताक्षरकर्ता हूँ और उसकी ओर से यह कथन करने हेतु सक्षम हूँ।",
-        "nb_2": "निविदा संख्या {tender_ref} के लिए निविदा प्रस्तुत करने की तिथि को निविदाकार केंद्र या राज्य सरकार के किसी विभाग, सार्वजनिक उपक्रम, स्वायत्त संस्था या स्थानीय निकाय द्वारा प्रतिबंधित (debarred), काली सूची में दर्ज (blacklisted) या निलंबित नहीं है।",
+        "nb_2": "निविदा संख्या {tender_ref} के लिए निविदा प्रस्तुत करने की तिथि तक निविदाकार को केंद्र या राज्य सरकार के किसी विभाग, सार्वजनिक उपक्रम, स्वायत्त संस्था या स्थानीय निकाय द्वारा प्रतिबंधित (debarred), काली सूची में दर्ज (blacklisted) या निलंबित नहीं किया गया है।",
         "nb_2_years": "पिछले {years} वर्षों में निविदाकार को केंद्र या राज्य सरकार के किसी विभाग, सार्वजनिक उपक्रम, स्वायत्त संस्था या स्थानीय निकाय द्वारा प्रतिबंधित (debarred), काली सूची में दर्ज (blacklisted) या निलंबित नहीं किया गया है, और निविदा संख्या {tender_ref} के लिए निविदा प्रस्तुत करने की तिथि को ऐसा कोई आदेश प्रभावी नहीं है।",
         "nb_3": "यह कथन असत्य पाए जाने पर निविदा आमंत्रणकर्ता प्राधिकारी निविदा निरस्त कर सकता है और निविदा प्रपत्रों के अनुसार कार्यवाही कर सकता है।",
         "deponent": "शपथकर्ता", "verification": "सत्यापन",
@@ -72,8 +72,8 @@ TEXT: dict[str, dict[str, str]] = {
         "p_bidder": "निविदाकाराचे नाव", "p_work": "कामाचे नाव", "p_no": "निविदा क्रमांक",
         "letterhead": "(निविदाकाराच्या लेटरहेडवर)",
         "stamp": "(राज्यात लागू असलेल्या किमतीच्या नॉन-ज्युडिशियल स्टॅम्प पेपरवर, नोटरीसमोर शपथ घेऊन)",
-        "validity_days": "निविदेत नमूद केल्याप्रमाणे {bid_validity_days} दिवस", "validity_ask": "{bid_validity_days} दिवस",
-        "validity_months": "निविदेत नमूद केलेला कालावधी ({months})", "validity_none": "निविदा कागदपत्रांत निश्चित केलेला कालावधी",
+        "validity_days": "निविदेत नमूद केल्याप्रमाणे {since}{bid_validity_days} दिवस", "validity_ask": "{bid_validity_days} दिवस",
+        "validity_months": "निविदेत नमूद केलेला कालावधी ({since}{months})", "validity_none": "निविदा कागदपत्रांत निश्चित केलेला कालावधी",
         "cl_title": "निविदा सादरीकरण पत्र", "cl_subject": "“{tender_title}” या कामासाठी निविदा सादर करण्याबाबत.",
         "cl_read": "वरील कामाची निविदा कागदपत्रे आम्ही वाचली आहेत आणि त्यांनुसार आमची निविदा सादर करत आहोत.",
         "cl_read_covers": "वरील कामाची निविदा कागदपत्रे आम्ही वाचली आहेत आणि त्यांनुसार आमची निविदा {covers} लिफाफ्यांत सादर करत आहोत.",
@@ -90,7 +90,7 @@ TEXT: dict[str, dict[str, str]] = {
         "nb_title": "काळ्या यादीत नसल्याचे घोषणापत्र", "nb_title_stamp": "काळ्या यादीत नसल्याचे प्रतिज्ञापत्र",
         "nb_who": "मी, {signatory_name}, वडिलांचे / पतीचे नाव {signatory_father}, वय {signatory_age} वर्षे, राहणार {signatory_address}, सत्यप्रतिज्ञेवर खालीलप्रमाणे घोषित करतो / करते:",
         "nb_1": "मी मेसर्स {company_name} (“निविदाकार”) यांचा / यांची अधिकृत स्वाक्षरीकर्ता असून त्यांच्या वतीने हे विधान करण्यास सक्षम आहे.",
-        "nb_2": "निविदा क्रमांक {tender_ref} साठी निविदा सादर करण्याच्या दिनांकास निविदाकार केंद्र किंवा राज्य शासनाचा कोणताही विभाग, सार्वजनिक उपक्रम, स्वायत्त संस्था किंवा स्थानिक स्वराज्य संस्था यांच्याकडून प्रतिबंधित (debarred), काळ्या यादीत समाविष्ट (blacklisted) किंवा निलंबित नाही.",
+        "nb_2": "निविदा क्रमांक {tender_ref} साठी निविदा सादर करण्याच्या दिनांकापर्यंत निविदाकारास केंद्र किंवा राज्य शासनाचा कोणताही विभाग, सार्वजनिक उपक्रम, स्वायत्त संस्था किंवा स्थानिक स्वराज्य संस्था यांनी प्रतिबंधित (debarred), काळ्या यादीत समाविष्ट (blacklisted) किंवा निलंबित केलेले नाही.",
         "nb_2_years": "मागील {years} वर्षांत निविदाकारास केंद्र किंवा राज्य शासनाचा कोणताही विभाग, सार्वजनिक उपक्रम, स्वायत्त संस्था किंवा स्थानिक स्वराज्य संस्था यांनी प्रतिबंधित (debarred), काळ्या यादीत समाविष्ट (blacklisted) किंवा निलंबित केलेले नाही, आणि निविदा क्रमांक {tender_ref} साठी निविदा सादर करण्याच्या दिनांकास असा कोणताही आदेश अंमलात नाही.",
         "nb_3": "हे विधान खोटे आढळल्यास निविदा मागविणारे प्राधिकरण निविदा नाकारू शकते आणि निविदा कागदपत्रांनुसार कारवाई करू शकते.",
         "deponent": "प्रतिज्ञाकर्ता", "verification": "सत्यापन",
@@ -112,8 +112,8 @@ TEXT: dict[str, dict[str, str]] = {
         "p_bidder": "ટેન્ડર ભરનારનું નામ", "p_work": "કામનું નામ", "p_no": "ટેન્ડર નંબર",
         "letterhead": "(ટેન્ડર ભરનારના લેટરહેડ પર)",
         "stamp": "(રાજ્યમાં લાગુ પડતી કિંમતના નોન-જ્યુડિશિયલ સ્ટેમ્પ પેપર પર, નોટરી સમક્ષ સોગંદ લઈને)",
-        "validity_days": "ટેન્ડરમાં જણાવ્યા મુજબ {bid_validity_days} દિવસ", "validity_ask": "{bid_validity_days} દિવસ",
-        "validity_months": "ટેન્ડરમાં જણાવેલી મુદત ({months})", "validity_none": "ટેન્ડર દસ્તાવેજોમાં નક્કી કરેલી મુદત",
+        "validity_days": "ટેન્ડરમાં જણાવ્યા મુજબ {since}{bid_validity_days} દિવસ", "validity_ask": "{bid_validity_days} દિવસ",
+        "validity_months": "ટેન્ડરમાં જણાવેલી મુદત ({since}{months})", "validity_none": "ટેન્ડર દસ્તાવેજોમાં નક્કી કરેલી મુદત",
         "cl_title": "ટેન્ડર રજૂઆત પત્ર", "cl_subject": "“{tender_title}” કામ માટે ટેન્ડર રજૂ કરવા બાબત.",
         "cl_read": "ઉપરોક્ત કામના ટેન્ડર દસ્તાવેજો અમે વાંચ્યા છે અને તે મુજબ અમારું ટેન્ડર રજૂ કરીએ છીએ.",
         "cl_read_covers": "ઉપરોક્ત કામના ટેન્ડર દસ્તાવેજો અમે વાંચ્યા છે અને તે મુજબ અમારું ટેન્ડર {covers} કવરમાં રજૂ કરીએ છીએ.",
@@ -130,7 +130,7 @@ TEXT: dict[str, dict[str, str]] = {
         "nb_title": "બ્લેકલિસ્ટ ન હોવાનું જાહેરનામું", "nb_title_stamp": "બ્લેકલિસ્ટ ન હોવાનું સોગંદનામું",
         "nb_who": "હું, {signatory_name}, પિતા / પતિનું નામ {signatory_father}, ઉંમર {signatory_age} વર્ષ, રહેવાસી {signatory_address}, સત્ય પ્રતિજ્ઞા પર નીચે મુજબ જાહેર કરું છું:",
         "nb_1": "હું મેસર્સ {company_name} (“ટેન્ડર ભરનાર”) વતી અધિકૃત સહી કરનાર છું અને તેમના વતી આ નિવેદન કરવા સક્ષમ છું.",
-        "nb_2": "ટેન્ડર નંબર {tender_ref} માટે ટેન્ડર રજૂ કરવાની તારીખે ટેન્ડર ભરનાર કેન્દ્ર કે રાજ્ય સરકારના કોઈ વિભાગ, જાહેર સાહસ, સ્વાયત્ત સંસ્થા કે સ્થાનિક સંસ્થા દ્વારા પ્રતિબંધિત (debarred), બ્લેકલિસ્ટ (blacklisted) કે સસ્પેન્ડ થયેલ નથી.",
+        "nb_2": "ટેન્ડર નંબર {tender_ref} માટે ટેન્ડર રજૂ કરવાની તારીખ સુધી ટેન્ડર ભરનારને કેન્દ્ર કે રાજ્ય સરકારના કોઈ વિભાગ, જાહેર સાહસ, સ્વાયત્ત સંસ્થા કે સ્થાનિક સંસ્થાએ પ્રતિબંધિત (debarred), બ્લેકલિસ્ટ (blacklisted) કે સસ્પેન્ડ કરેલ નથી.",
         "nb_2_years": "છેલ્લાં {years} વર્ષમાં ટેન્ડર ભરનારને કેન્દ્ર કે રાજ્ય સરકારના કોઈ વિભાગ, જાહેર સાહસ, સ્વાયત્ત સંસ્થા કે સ્થાનિક સંસ્થાએ પ્રતિબંધિત (debarred), બ્લેકલિસ્ટ (blacklisted) કે સસ્પેન્ડ કરેલ નથી, અને ટેન્ડર નંબર {tender_ref} માટે ટેન્ડર રજૂ કરવાની તારીખે આવો કોઈ હુકમ અમલમાં નથી.",
         "nb_3": "આ નિવેદન ખોટું જણાય તો ટેન્ડર મંગાવનાર સત્તાધિકારી ટેન્ડર નામંજૂર કરી શકે છે અને ટેન્ડર દસ્તાવેજો મુજબ પગલાં લઈ શકે છે.",
         "deponent": "સોગંદ લેનાર", "verification": "ખરાઈ",
@@ -145,12 +145,25 @@ TEXT: dict[str, dict[str, str]] = {
         "nd_2": "અમારા ટેન્ડરમાં કોઈ ફેરફાર (deviation) કે કોઈ શરત નથી. અમારા કાગળોમાં આવો ફેરફાર જણાય તો તે પાછો ખેંચેલો ગણવો.",
     },
 }
+# From when the tender counts the validity (validity._SINCE), and the word for months.
+SINCE = {
+    "hi": {"the last date of submission of bids": "निविदा जमा करने की अंतिम तिथि से ", "the date of opening of price bids": "वित्तीय निविदा खुलने की तिथि से ",
+           "the date of opening of technical bids": "तकनीकी निविदा खुलने की तिथि से ", "the date of opening of bids": "निविदा खुलने की तिथि से ",
+           "the date of submission of the bid": "निविदा प्रस्तुत करने की तिथि से ", "the date of the tender notice": "निविदा सूचना की तिथि से "},
+    "mr": {"the last date of submission of bids": "निविदा सादर करण्याच्या अंतिम दिनांकापासून ", "the date of opening of price bids": "आर्थिक निविदा उघडण्याच्या दिनांकापासून ",
+           "the date of opening of technical bids": "तांत्रिक निविदा उघडण्याच्या दिनांकापासून ", "the date of opening of bids": "निविदा उघडण्याच्या दिनांकापासून ",
+           "the date of submission of the bid": "निविदा सादर केल्याच्या दिनांकापासून ", "the date of the tender notice": "निविदा सूचनेच्या दिनांकापासून "},
+    "gu": {"the last date of submission of bids": "ટેન્ડર રજૂ કરવાની છેલ્લી તારીખથી ", "the date of opening of price bids": "પ્રાઈસ બિડ ખોલવાની તારીખથી ",
+           "the date of opening of technical bids": "ટેકનિકલ બિડ ખોલવાની તારીખથી ", "the date of opening of bids": "ટેન્ડર ખોલવાની તારીખથી ",
+           "the date of submission of the bid": "ટેન્ડર રજૂ કર્યાની તારીખથી ", "the date of the tender notice": "ટેન્ડર નોટિસની તારીખથી "},
+}
+MONTHS = {"hi": "माह", "mr": "महिने", "gu": "માસ"}
 _SLOT = re.compile(r"\{(\w+)\}")
 
 
 class _Letter:
     def __init__(self, f: Filler, c: FormContext, language: str):
-        self.f, self.c, self.text = f, c, TEXT[language]
+        self.f, self.c, self.text, self.language = f, c, TEXT[language], language
 
     def say(self, key: str, **given) -> list[dict]:
         """The runs of one text: {slot} is a given value, else a field of the bid file."""
@@ -180,10 +193,11 @@ class _Letter:
 
     def validity(self) -> list[dict]:
         v = self.c.validity or {}
+        since = SINCE[self.language].get(v.get("since"), "")
         if days := self.f.value("bid_validity_days"):
-            return self.say("validity_days" if str(v.get("days")) == days else "validity_ask")
+            return self.say("validity_days", since=since) if str(v.get("days")) == days else self.say("validity_ask")
         if v.get("months") and not v.get("conflict"):
-            return self.say("validity_months", months=str(v["months"]))
+            return self.say("validity_months", since=since, months=re.sub(r"\s*months?", " " + MONTHS[self.language], str(v["months"]), flags=re.I))
         return self.say("validity_none")
 
     def emd(self) -> list[list[dict]]:

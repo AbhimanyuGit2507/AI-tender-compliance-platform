@@ -47,6 +47,9 @@ export function speak(next) {
   texts = next;
 }
 
+/** False while a chosen language could not be loaded, and in English. */
+export const isSpeaking = () => texts !== null;
+
 /** Marks a text that is translated later, where it is shown: `tx(label)`. */
 export const msg = (text) => text;
 

@@ -4,6 +4,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app.core.database import db_session
@@ -201,6 +202,23 @@ async def test_a_failed_read_returns_both_charges(shop, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_notice_that_makes_no_sense_without_the_language_can_be_read_with_it(shop, monkeypatch):
+    AI(GUJARATI_AI).install(monkeypatch)
+    tid = (await upload(shop, docx("આ ગામની શાળાના બાળકો રોજ સવારે મેદાનમાં રમે છે અને પછી ઘરે જાય છે. " * 12), name="file.docx"))["tender_id"]
+    before = await wallet(shop)
+    await answer(shop, tid, "decline")
+    t = await look(shop, tid)
+    assert t["status"] == "invalid_document" and t["language"]["declined"] and t["language"]["detected"]["code"] == "gu"
+    assert await wallet(shop) == before + 15  # nothing useful was read
+    r = await shop.post(f"/api/tenders/{tid}/process?language=gu")
+    assert r.status_code == 200 and await wallet(shop) == before - 3
+    await jobs.drain(uuid.UUID(tid))
+    assert (await look(shop, tid))["language"]["support"]
+    ready = (await upload(shop, docx(GUJARATI_NIT), "gu"))["tender_id"]
+    assert (await shop.post(f"/api/tenders/{ready}/process?language=hi")).status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_a_later_language_read_that_fails_keeps_the_old_one(shop, monkeypatch):
     AI(GUJARATI_AI).install(monkeypatch)
     tid = (await upload(shop, docx(GUJARATI_NIT)))["tender_id"]
@@ -225,6 +243,25 @@ async def test_no_credits_no_language(shop, monkeypatch):
     r = await answer(shop, tid, "add")
     assert r.status_code == 402 and r.json()["detail"]["code"] == "insufficient_credits"
     assert (await look(shop, tid))["language"]["ask"] is not None  # still asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("balance", [16, 10])
+async def test_a_short_balance_is_told_the_price_of_read_and_language_together(shop, balance):
+    async with db_session() as db:
+        (await db.get(Tenant, shop.tenant)).credit_balance = balance
+    r = await shop.post("/api/tenders/upload", files={"files": ("nit.docx", docx(GUJARATI_NIT))}, data={"language": "gu"})
+    assert r.status_code == 402 and (r.json()["detail"]["required"], r.json()["detail"]["available"]) == (18, balance)
+    assert await wallet(shop) == balance
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_may_read_results_in_another_language():
+    from app.core.security import _enforce_role
+    _enforce_role("viewer", "POST", f"/api/tenders/{uuid.uuid4()}/localized")
+    for path in ("language", "process", "localized/x"):
+        with pytest.raises(HTTPException):
+            _enforce_role("viewer", "POST", f"/api/tenders/{uuid.uuid4()}/{path}")
 
 
 @pytest.mark.asyncio
@@ -337,3 +374,138 @@ async def test_answers_change_only_what_they_say():
     assert tender_language.next_step({"support": True, "read_as": "hi"}, "mr") == ("ask", "mr")
     assert tender_language.next_step({"support": True, "read_as": "hi", "sure": True}, "mr") == ("read", "hi")
     assert tender_language.next_step({"support": True, "read_as": "hi"}, "en") == ("english", None)
+
+
+# ── Several files, and reads that go wrong ───────────────────────────
+
+async def upload_two(shop, files, language=None):
+    r = await shop.post("/api/tenders/upload", files=[("files", f) for f in files], data={"language": language} if language else {})
+    assert r.status_code == 202, r.text
+    await jobs.drain(uuid.UUID(r.json()["tender_id"]))
+    return r.json()["tender_id"]
+
+
+async def attach(shop, tid, name, content):
+    r = await shop.post(f"/api/tenders/{tid}/documents", files={"files": (name, content)})
+    assert r.status_code in (200, 202), r.text
+    await jobs.drain(uuid.UUID(tid))
+
+
+def ai_goes_down(monkeypatch):
+    async def down(self, *a, **kw):
+        raise LLMUnavailableError(LLMTier.FAST_TEXT, "down")
+    monkeypatch.setattr("app.services.llm_router.LLMRouter.complete", down)
+    monkeypatch.setattr(jobs, "retry_delay", lambda *a: 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("english_first", [True, False])
+async def test_an_english_file_beside_the_notice_does_not_end_language_support(shop, monkeypatch, english_first):
+    AI(GUJARATI_AI).install(monkeypatch)
+    files = [("nit.docx", docx(GUJARATI_NIT)), ("tender.pdf", pdf([NIT_TEXT * 2]))]
+    tid = await upload_two(shop, files[::-1] if english_first else files, "gu")
+    t = await look(shop, tid)
+    assert t["status"] == "ready" and t["language"]["support"] and t["language"]["ask"] is None
+    assert t["costs"]["bid_file"] == 72 and await wallet(shop) == 182
+    await attach(shop, tid, "tender.pdf", pdf([NIT_TEXT * 3]))  # nor does one added later bring the price down
+    assert (await look(shop, tid))["costs"]["bid_file"] == 72 and await wallet(shop) == 182
+
+
+@pytest.mark.asyncio
+async def test_two_english_files_give_the_extra_back_once(shop, monkeypatch):
+    AI().install(monkeypatch)
+    tid = await upload_two(shop, [("nit.pdf", pdf([NIT_TEXT * 2])), ("tender.pdf", pdf([NIT_TEXT * 3]))], "hi")
+    t = await look(shop, tid)
+    assert t["language"]["given_back"] == 3 and not t["language"]["support"] and await wallet(shop) == 185
+
+
+@pytest.mark.asyncio
+async def test_a_language_file_that_fails_beside_a_good_notice_gives_the_extra_back(shop, monkeypatch):
+    AI().install(monkeypatch)
+    tid = (await upload(shop, pdf([NIT_TEXT]), name="nit.pdf"))["tender_id"]
+    await attach(shop, tid, "tender.docx", docx(GUJARATI_NIT))
+    ai_goes_down(monkeypatch)
+    assert (await answer(shop, tid, "add")).json()["credits_charged"] == 3
+    t = await look(shop, tid)
+    assert t["status"] == "ready" and not t["language"]["support"] and t["costs"]["bid_file"] == 60
+    assert await wallet(shop) == 185 and t["stage_billing"]["read"]["paid"]
+
+
+@pytest.mark.asyncio
+async def test_a_switch_that_fails_keeps_the_language_it_had(shop, monkeypatch):
+    AI(GUJARATI_AI).install(monkeypatch)
+    tid = (await upload(shop, docx(GUJARATI_NIT), "gu"))["tender_id"]
+    ai_goes_down(monkeypatch)
+    assert (await answer(shop, tid, "switch", "mr")).status_code == 200
+    t = await look(shop, tid)
+    assert t["status"] == "ready" and t["language"]["support"] and t["language"]["read_as"]["code"] == "gu"
+    assert await wallet(shop) == 182 and t["costs"]["bid_file"] == 72
+
+
+@pytest.mark.asyncio
+async def test_no_paid_stage_before_the_language_is_settled(shop, monkeypatch):
+    AI(GUJARATI_AI).install(monkeypatch)
+    tid = (await upload(shop, docx(GUJARATI_NIT)))["tender_id"]
+    r = await shop.post(f"/api/compliance/{tid}/check")
+    assert r.status_code == 409 and await wallet(shop) == 185
+
+
+@pytest.mark.asyncio
+async def test_an_answer_while_the_file_is_still_being_parked_is_refused(shop, monkeypatch):
+    AI(GUJARATI_AI).install(monkeypatch)
+    tid = (await upload(shop, docx(GUJARATI_NIT)))["tender_id"]
+    async with db_session() as db:
+        job = (await db.execute(select(Job).where(Job.payload["tender_id"].astext == tid))).scalar_one()
+        job.status = "running"
+    assert (await answer(shop, tid, "add", drain=False)).status_code == 409 and await wallet(shop) == 185
+    async with db_session() as db:
+        (await db.get(Job, job.id)).status = "done"
+    assert (await answer(shop, tid, "add")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_an_answer_given_while_another_file_is_looked_at_counts_for_that_file_too(shop, monkeypatch):
+    AI(GUJARATI_AI).install(monkeypatch)
+    from app.services import language_pages
+    tid = str(uuid.uuid4())
+    real = language_pages.sample
+
+    def sample(pages, content, is_pdf):
+        if "બીજી ફાઇલ" in pages[0].text:  # the user answers now, about the first file
+            import asyncio
+            asyncio.run_coroutine_threadsafe(answers(), loop).result(20)
+        return real(pages, content, is_pdf)
+
+    async def answers():
+        async with db_session() as db:
+            t = (await db.execute(select(Tender).where(Tender.tenant_id == shop.tenant))).scalar_one()
+            await credits.charge(db, shop.tenant, None, "language", t.id)
+            t.language_jsonb = {**t.language_jsonb, "ask": None, "support": True, "read_as": "gu"}
+    import asyncio
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(language_pages, "sample", sample)
+    tid = await upload_two(shop, [("nit.docx", docx(GUJARATI_NIT)), ("tender.docx", docx("બીજી ફાઇલ\n" + GUJARATI_NIT))])
+    docs = {d["filename"]: d["status"] for d in (await look(shop, tid))["documents"]}
+    assert docs["tender.docx"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_language_read_nobody_marked_gives_way_once_and_then_finishes(shop):
+    kind, runs = jobs.KIND_INGEST_DOCUMENT, []
+    keep = jobs._handlers[kind]
+    tid = str(uuid.uuid4())
+
+    async def run(payload, ctx):
+        runs.append(payload["n"])
+        await jobs.let_others_first()
+    jobs.register(kind, run)
+    try:
+        async with db_session() as db:
+            for n in range(2):
+                await jobs.enqueue(db, kind, {"tender_id": tid, "n": n}, dedupe_key=f"{tid}{n}")
+        assert await jobs.drain(uuid.UUID(tid), max_jobs=30) <= 4 and set(runs) == {0, 1}
+        async with db_session() as db:
+            done = (await db.execute(select(Job.status).where(Job.payload["tender_id"].astext == tid))).scalars().all()
+        assert done == ["done", "done"]
+    finally:
+        jobs._handlers[kind] = keep

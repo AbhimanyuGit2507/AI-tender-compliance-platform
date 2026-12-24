@@ -7,7 +7,7 @@ from app.services.ingestion import TenderFacts, reader_version
 from app.services.languages import LANGUAGES, fold_digits, scrambled, written_in
 from app.services.money_parse import fold_digits as money_digits
 from app.services.search_text import tokens
-from app.services.tender_glossary import english_view
+from app.services.tender_glossary import english_view, to_english
 
 HINDI = "लोक निर्माण विभाग द्वारा सड़क निर्माण कार्य हेतु निविदा आमंत्रित की जाती है। निविदाकार को आवश्यक प्रपत्र जमा करने होंगे और धरोहर राशि देनी होगी। " * 3
 MARATHI = "सार्वजनिक बांधकाम विभाग यांचे वतीने रस्ता दुरुस्ती कामाचे निविदा मागविण्यात येत आहे. ठेकेदाराने बयाणा रक्कम भरणे आवश्यक आहे आणि मुदत राहील. " * 3
@@ -186,3 +186,116 @@ def test_a_notice_printed_again_in_english_is_an_english_notice():
     assert found(*[hindi] * 50, *[english] * 50) == "en"
     assert found(*[hindi] * 50, *[english] * 10) == "hi"  # only an annexure in English
     assert found(*[hindi] * 60) == "hi"
+
+
+def test_a_shortened_word_is_not_a_number():
+    assert "six" not in to_english("सहा. अभियंता, सहा.आयुक्त", "mr")
+    assert to_english("सहा महिने", "mr").startswith("six")
+
+
+# ── Amounts and dates as real notices write them ─────────────────────
+
+def settled(language: str, page: str, **ai):
+    from app.services import language_read
+    from app.services.extraction.schemas import LegacyHeaderFacts
+    from app.services.ingestion import TenderFacts
+    assert LegacyHeaderFacts
+    facts = TenderFacts(title="Road", **ai)
+    language_read.settle(facts, [page], language)
+    return facts
+
+
+@pytest.mark.parametrize("language, text, rupees", [
+    ("kn", "ಅಂದಾಜು ಮೊತ್ತ ರೂ. 12.50 ಲಕ್ಷಗಳು", 1_250_000), ("mr", "अंदाजपत्रकीय रक्कम रु. १५० लाखांच्या कामासाठी", 15_000_000),
+    ("ta", "மதிப்பீட்டுத் தொகை ரூ. 45.00 இலட்சங்கள்", 4_500_000), ("gu", "અંદાજીત રકમ રૂ. ૨.૫૦ કરોડની", 25_000_000),
+    ("te", "అంచనా విలువ రూ. 12.50 లక్షలకు", 1_250_000), ("mr", "अंदाजपत्रकीय रक्कम सव्वा दोन कोटी रुपये", 22_500_000),
+    ("mr", "अंदाजपत्रकीय रक्कम रुपये साडेतीन लाख", 350_000), ("hi", "अनुमानित लागत साढ़े तीन लाख रुपये", 350_000),
+    ("hi", "अनुमानित लागत डेढ़ करोड़ रुपये", 15_000_000), ("gu", "અંદાજીત રકમ સાડા ત્રણ લાખ રૂપિયા", 350_000),
+    ("hi", "अनुमानित लागत (रु. लाख में) : 1250.00", 125_000_000), ("mr", "अंदाजपत्रकीय रक्कम (रु. लाखात) : २४.९९", 2_499_000),
+    # written in words we cannot work out: nothing, never a part of it
+    ("ta", "மதிப்பீட்டுத் தொகை இருபத்து ஐந்து இலட்சம் ரூபாய்", None), ("gu", "અંદાજીત રકમ બે લાખ પચાસ હજાર રૂપિયા", None),
+    ("mr", "अंदाजपत्रकीय रक्कम २ कोटी पन्नास लाख रुपये", None), ("te", "అంచనా విలువ మూడున్నర లక్షలు", None),
+])
+def test_an_amount_is_read_whole_or_not_at_all(language, text, rupees):
+    assert settled(language, text).estimated_value_inr == rupees
+
+
+def test_the_ai_amount_stays_when_the_notice_writes_it_in_words():
+    facts = settled("ta", "மதிப்பீட்டுத் தொகை இருபத்து ஐந்து இலட்சம் ரூபாய்", estimated_value_inr=2_500_000)
+    assert facts.estimated_value_inr == 2_500_000 and "in words" in facts.fact_notes["estimated_value"]
+
+
+@pytest.mark.parametrize("language, page", [
+    ("mr", "बयाणा रक्कम : निरंक\nकामाची किंमत रु. ५,००,०००/-"),
+    ("gu", "અર્નેસ્ટ મની : લાગુ પડતી નથી\nકામની રકમ રૂ. ૫,૦૦,૦૦૦/-"),
+    ("mr", "कामाची किंमत रु. १२,५०,०००/- बयाणा रक्कम १%"),
+    ("gu", "અર્નેસ્ટ મની ૧% અથવા વધુમાં વધુ રૂ. ૫,૦૦,૦૦૦/-"),
+    ("mr", "अ.क्र. कामाचे नाव निविदा शुल्क रुपये इसारा रक्कम रुपये\n१ मौजे वडगाव येथे रस्ता १,१८०/- २५,०००/-"),
+])
+def test_another_amount_does_not_become_the_emd(language, page):
+    assert settled(language, page).emd_inr is None
+
+
+def test_headings_above_their_figures_are_not_guessed():
+    facts = settled("gu", "અંદાજીત રકમ (રૂ.)   અર્નેસ્ટ મની   ટેન્ડર ફી\n૧૨,૫૦,૦૦૦/-   ૧૨,૫૦૦/-   ૯૦૦/-", estimated_value_inr=1_250_000, emd_inr=12_500)
+    assert (facts.estimated_value_inr, facts.emd_inr, facts.tender_fee_inr) == (1_250_000, 12_500, None)
+
+
+def test_a_figure_without_a_unit_does_not_replace_the_ai_amount():
+    import json
+
+    from app.services import language_read
+    from app.services.extraction.schemas import parse_header
+    said = parse_header(language_read.english_amounts(json.dumps({"estimated_value_text": "1250.00", "estimated_value_inr": 125_000_000, "emd_text": "रु. 25,000/-"}), "hi"))
+    assert said.estimated_value_inr == 125_000_000 and said.emd_inr == 25_000
+
+
+@pytest.mark.parametrize("language, page, closing, opening", [
+    ("bn", "দরপত্র জমা দেওয়ার শেষ তারিখ ১৫/০১/২০২৭ বেলা ১১.৩০ ঘটিকা", "2027-01-15T11:30:00", None),
+    ("mr", "निविदा सादर करण्याची अंतिम तारीख १५/०१/२०२७ रोजी दु. ३.०० वाजता", "2027-01-15T15:00:00", None),
+    ("hi", "निविदा जमा करने की अंतिम तिथि 15.01.2027 रात्रि 8:00 बजे तक", "2027-01-15T20:00:00", None),
+    ("hi", "निविदा जमा करने की अंतिम तिथि 15.01.2027 को 3:00 बजे अपराह्न तक", "2027-01-15T15:00:00", None),
+    ("hi", "निविदा खोलने की तिथि 16.01.2027 दिन के 3.00 बजे", None, "2027-01-16T15:00"),
+    ("gu", "ટેન્ડર ખોલવાની તારીખ ૧૬/૦૧/૨૦૨૭ ૪.૦૦ કલાકે", None, "2027-01-16T00:00"),  # nobody opens at four in the morning
+    ("mr", "निविदा सादर करण्याची अंतिम तारीख १५/०१/२०२७ रोजी सकाळी ११.०० ते दुपारी ३.०० वाजेपर्यंत", "2027-01-15T15:00:00", None),
+    ("mr", "निविदा सादर करण्याची अंतिम तारीख १५/०१/२०२७ ऐवजी २२/०१/२०२७ दुपारी ३.०० वाजेपर्यंत", "2027-01-22T15:00:00", None),
+    ("mr", "अंतिम तारीख १५/०१/२०२७ दुपारी ३.००\nनिविदा उघडण्याचा दिनांक : नंतर कळविण्यात येईल", "2027-01-15T15:00:00", None),
+    ("mr", "दिनांक १०/०३/२०२६ रोजी दुपारी १२.०० वाजता कार्यालयात\nनिविदा उघडण्यात येतील.", None, "2026-03-10T12:00"),
+    ("mr", "निविदा प्रसिद्धी दिनांक ०१/०१/२०२७\nअंतिम तारीख : पोर्टलवर पहावी", None, None),
+])
+def test_dates_and_clock_words(language, page, closing, opening):
+    facts = settled(language, page)
+    assert (facts.closing_at, facts.bid_opening_date) == (closing, opening)
+
+
+def test_days_stay_days():
+    from app.services.tender_glossary import to_english
+    assert "days" in to_english("15 दिन के भीतर", "hi") and "lakh" not in to_english("हे लक्षात घ्यावे", "mr")
+
+
+def test_a_threshold_of_a_few_rupees_is_not_kept():
+    from app.services.language_read import settle_requirements
+    row = {"exact_snippet": "उलाढाल रु. ५० असावी", "numeric_value": 50, "unit": "rupee"}
+    assert settle_requirements([row], "mr")[0]["numeric_value"] is None
+
+
+def test_an_english_half_anywhere_makes_the_file_english_and_a_hindi_list_is_hindi():
+    from app.services import language_pages
+    from app.services.ingestion import PageIR
+    from app.services.languages import written_in
+    hindi = "निविदा जमा करने की अंतिम तिथि तक सभी ठेकेदार अपनी निविदा तथा धरोहर राशि कार्यालय में जमा करेंगे और शर्तों का पालन करेंगे। " * 3
+    english = "The bidder shall submit the tender with the earnest money deposit to the office before the last date and the work shall be done as per the conditions of the contract. " * 4
+    for n in (15, 22, 30):
+        pages = [PageIR(page_number=i, text=t, char_count=len(t)) for i, t in enumerate([hindi] * n + [english] * n, 1)]
+        assert language_pages.sample(pages, b"", False).code == "en"
+    assert written_in(["सड़क व नाली निर्माण दिनांक 05.01.2027 वार्ड नाली व खड़ंजा निर्माण दिनांक 06.01.2027 " * 5]).code == "hi"
+
+
+def test_the_bold_figures_of_an_old_font_are_converted_with_it():
+    import types
+    spans = [("KrutiDev010", "vuqekfur ykxr :i;s"), ("KrutiDev010-Bold", "12]50]000@&"), ("Arial", "12@2")]
+    page = types.SimpleNamespace(get_text=lambda kind: {"blocks": [{"lines": [{"spans": [{"font": f, "text": t}]} for f, t in spans]}]},
+                                 get_fonts=lambda: [(0, "", "", "KrutiDev010")])
+    from app.services import legacy_fonts
+    out = legacy_fonts.convert_page(page, "vuqekfur ykxr :i;s 12]50]000@&")
+    assert "12,50,000/-" in out and "12@2" in out

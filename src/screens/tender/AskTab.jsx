@@ -190,7 +190,7 @@ function Starters({ t, onPick }) {
 function Answer({ m, active, onSource, children }) {
   const cites = m.citations || [];
   const [copied, setCopied] = useState(false);
-  const aloud = useReadAloud(m.text, m.language || 'en');
+  const aloud = useReadAloud(m.text, spokenIn(m));
   const compare = m.answered !== false && cites.length > 0 ? COMPARE_TEXT[m.confidence] : null;
   const copy = async () => {
     const pages = [...new Set(cites.map((c) => c.page_number).filter(Boolean))];
@@ -230,11 +230,17 @@ function Answer({ m, active, onSource, children }) {
   );
 }
 
+/** An answer that could not be translated stays in English, and is read in English. */
+const spokenIn = (m) => (!m.language || (m.language !== 'hinglish' && !/[\u0900-\u0dff]/.test(m.text)) ? 'en' : m.language);
+
 function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, onProblem, jump }) {
   const credits = useCredits();
   const cost = costState('question', { costs: { question: 1, ...credits.data?.costs } });
   const ref = useRef(null);
   const voice = useDictation(lang, onChange, onProblem);
+  const { cancel } = voice;
+  useEffect(() => { if (busy) cancel(); }, [busy, cancel]); // also when a suggested question was picked
+  const submit = () => { cancel(); onSend(); };
 
   // Grow with the question, up to six lines.
   useEffect(() => {
@@ -247,14 +253,14 @@ function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, onProbl
   const onKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      onSend();
+      submit();
     }
   };
 
   return (
     <div className="composer-wrap">
       {jump && <button type="button" className="jump" onClick={jump}><ArrowDown aria-hidden="true" />{tx('Latest')}</button>}
-      <form className="composer" onSubmit={(e) => { e.preventDefault(); onSend(); }}>
+      <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <label htmlFor="ask-input" className="visually-hidden">{tx('Your question')}</label>
         <textarea
           id="ask-input"
@@ -271,7 +277,7 @@ function Composer({ value, onChange, onSend, onStop, busy, lang, onLang, onProbl
             {SHOWN_IN.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
           </select>
           {voice.can && !busy && (
-            <button type="button" className={`mic${voice.on ? ' is-on' : ''}`} aria-pressed={voice.on} aria-label={voice.on ? tx('Stop listening') : tx('Speak your question')} title={tx('Your browser turns your speech into text')} onClick={voice.on ? voice.stop : voice.start}>
+            <button type="button" className={`mic${voice.on ? ' is-on' : ''}`} aria-pressed={voice.on} aria-label={voice.on ? tx('Stop listening') : tx('Speak your question')} title={tx('Your browser turns your speech into text')} onClick={() => (voice.on ? voice.stop() : voice.start(value.trim()))}>
               {voice.on ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
             </button>
           )}

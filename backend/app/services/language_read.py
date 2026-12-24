@@ -11,18 +11,19 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
 from app.services.citations import RELOCATED, VERIFIED, PageIndex, verify
 from app.services.dates_parse import find_dates
 from app.services.languages import LANGUAGES, fold_digits, name_of
-from app.services.money_parse import find_money, format_inr
-from app.services.nit_facts import LABELS, same_amount
-from app.services.tender_glossary import _TERMS, View, english_view, to_english
+from app.services.money_parse import find_money, format_inr, header_scale
+from app.services.nit_facts import _LEAST, LABELS, same_amount
+from app.services.tender_glossary import _CLOCK_WORDS, _PARTS, _SCALE_STEMS, _TERMS, IN_WORDS, View, english_view, to_english
 
-GLOSSARY = hashlib.sha256(repr(sorted((k, sorted(v.items())) for k, v in _TERMS.items())).encode()).hexdigest()[:8]
-RULES = 1  # raise when the checks below change what a read says
+GLOSSARY = hashlib.sha256(repr([sorted((k, sorted(v.items())) for k, v in t.items()) for t in (_TERMS, _SCALE_STEMS, _PARTS, _CLOCK_WORDS)]).encode()).hexdigest()[:8]
+RULES = 2  # raise when the checks below change what a read says
 
 
 def reader_version(standard: str, language: str) -> str:
@@ -62,6 +63,9 @@ THIS DOCUMENT IS WRITTEN IN {name.upper()}. In addition:
 - Also list clauses that relax a rule or allow another way: exemptions for MSEs and start-ups, joint ventures, sub-contracting."""
 
 
+_TEXT_OF = {"estimated_value_text": "estimated_value_inr", "emd_text": "emd_inr", "tender_fee_text": "tender_fee_inr", "amount_text": "numeric_value_inr"}
+
+
 def english_amounts(raw: str, language: str) -> str:
     """The AI's answer with the amounts and dates it copied from the page in words and digits our parsers know."""
     from app.services.extraction.schemas import _load_object
@@ -70,6 +74,10 @@ def english_amounts(raw: str, language: str) -> str:
         if isinstance(node, list):
             return [fix(x) for x in node]
         if isinstance(node, dict):
+            # "1250.00" copied from a column headed "in lakh": a figure without Rs. or lakh says less than the AI's own amount
+            for text, amount in _TEXT_OF.items():
+                if node.get(amount) and isinstance(node.get(text), str) and not find_money(to_english(node[text], language)):
+                    node = {**node, text: None}
             return {k: to_english(v, language) if isinstance(v, str) and (k.endswith("_text") or k in ("publish_date", "pre_bid_meeting_date", "tender_fee_display"))
                     else fix(v) for k, v in node.items()}
         return node
@@ -116,15 +124,21 @@ def _true_sentences(text: str | None, source: str) -> str:
 _MONEY = ("estimated", "emd", "fee", "other_money")
 _DATES = ("closing", "opening", "pre_bid", "other_date")
 _AFTER, _BEFORE = 80, 45
-_STOP = re.compile(r"[.।;](?=\s+\D)|\n\s*\n|>")
-_LAST_STOP = re.compile(r"[.।;]\s|\n\s*\n|>")
+_STOP = re.compile(r"(?<!\bRs)[.।;](?=\s+\D)|\n\s*\n|>")
+_LAST_STOP = re.compile(r"(?<!\bRs)[.।;]\s|\n\s*\n|>")
 
+_NOTHING = re.compile(r"\b(?:nil|not\s+(?:required|applicable)|n\.?\s?a\.)(?!\w)|निल\b|लागू\s*(?:नहीं|नाही|नही)|नाही|नहीं|નથી|નિલ|இல்லை|లేదు|వర్తించదు|ಇಲ್ಲ|ಅನ್ವಯಿಸುವುದಿಲ್ಲ|ഇല്ല|ബാധകമല്ല|নেই|নয়|নাই|ਨਹੀਂ|ନାହିଁ|নহয়", re.I)
+_PERCENT = re.compile(r"\d\s*\)?\s*(?:%|percent|per\s*cent)", re.I)
+_WORDS = re.compile(r"[^\W\d_]{3,}")
 _CLOCK_BEFORE = re.compile(r"(?<![\d./-])\d{1,2}(?:[.:]\d\d)?\s*\Z")
 
 
 def _plain(view: View) -> str:
     """The view with clock times as the date rules know them: "PM 2.30" -> "2.30 PM", "5-00 hrs" -> "5:00 hrs"."""
     t = re.sub(r"(?<![\d./-])(\d{1,2})[-–](\d\d)(?=\s*(?:hrs|AM|PM)\b)", r"\1:\2", view.text)
+    # "daytime" is before noon at 11 and after it at 3; "3.00 hrs PM" is written "3.00 PM"
+    t = re.sub(r"\bdaytime(?=\s*(\d{1,2}))", lambda m: "AM" if 7 <= int(m[1]) <= 11 else "PM", t)
+    t = re.sub(r"(\d{1,2}(?:[.:][0-5]\d)?)\s*hrs\s*PM\b(?!\s*\d)", r"\1 PM", t)
     # "05 PM\n12": the time is already there, and the 12 is the number of the next line of the list.
     return re.sub(r"\b(AM|PM)(\s+)(\d{1,2}(?:[.:][0-5]\d)?)(?![\d]|[./-]\d)",
                   lambda m: m[0] if _CLOCK_BEFORE.search(t, max(0, m.start() - 12), m.start()) else m[3] + m[2] + m[1], t)
@@ -163,14 +177,35 @@ Found = dict[str, list[tuple[Any, int, str]]]  # name -> (value, page number, wo
 def amounts_named(views: list[View]) -> Found:
     out: Found = {}
     for n, view in enumerate(views, start=1):
+        text = view.text
+        free = 0  # where a money name without an amount of its own last ended; 0 when there is none
         taken = 0  # an amount that follows one name is not also the amount before the next one
-        for k, before, after, s, e in _windows(view.text, _MONEY):
+        for k, before, after, s, e in _windows(text, _MONEY):
             nxt, prev = find_money(after), find_money(before)
+            headed, free = bool(free) and not re.search(r"\n\s*\n", text[free:s]), 0
+            here = after[:nxt[0].start] if nxt else after
+            if _NOTHING.search(here) or (m := re.match(r"[\s:=\-–().]*nil\b", after)):
+                continue
+            if _PERCENT.search(re.sub(r"\([^()\n]{0,30}\)", " ", here)):  # "EMD (2%) Rs. 2 lakh" is fine
+                continue  # "1% of the estimated cost": the amount beside it is the cost, or a ceiling
+            scale = header_scale(after[:40])
+            if scale > 1 and (m := re.match(r"[^\d\n]{0,30}(?<![\d.,])(\d[\d,]*(?:\.\d+)?)(?![\d./-]*\d|\s*(?:%|percent))", after)):
+                taken = e + m.end()  # "estimated cost (Rs. in lakh): 1250.00"
+                out.setdefault(k, []).append((round(_value(m[1]) * scale), n, text[s:e + m.end()]))
+                continue
+            line = after.find("\n")
+            if line >= 0:  # the amounts of a table stand below all its headings: which one is ours cannot be told from here
+                below = after[line:nxt[0].start] if nxt and nxt[0].start > line else ""
+                heads = headed or any(a != k for _, _, a in _names(text[text.rfind("\n", 0, s) + 1:s], _MONEY))
+                if (nxt and nxt[0].start > line and (heads or _WORDS.search(below.replace("rupees", "")))) or (not nxt and heads):
+                    nxt, after = [], after[:line]
             gap = before[prev[-1].end:] if prev else ""
             leads = prev and len(gap) <= 22 and "\n" not in gap and s - len(before) + prev[-1].start >= taken
             if leads and nxt and "+" in after[:nxt[0].start]:
                 nxt = []  # "₹1,500 as tender fee + ₹270 GST"
             bare = re.match(r"[\s:=\-–().₹]*(?:Rs\.?\s*)?(\d[\d,]{2,}(?:\.\d+)?)(?![\d./-]*\d|\s*(?:percent|%|days|months|years))", after)
+            if not (nxt or bare or leads):
+                free = e
             if nxt and nxt[0].start <= 60:
                 m = nxt[0]
                 taken = e + m.end
@@ -180,34 +215,73 @@ def amounts_named(views: list[View]) -> Found:
                 out.setdefault(k, []).append((round(_value(bare.group(1))), n, view.text[s:e + bare.end()]))
             if leads:
                 out.setdefault(k, []).append((prev[-1].value, n, view.text[s - len(before) + prev[-1].start:e]))
-    return out
+    least = {k: [x for x in v if x[0] >= _LEAST.get(k, 0)] for k, v in out.items()}  # a serial number is no amount
+    return {k: v for k, v in least.items() if v}
+
+
+_INSTEAD = re.compile(r"\binstead\s+of\b|बजाय|की\s*जगह|ਦੀ\s*ਥਾਂ|બદલે|ବଦଳରେ|బదులు|ಬದಲ", re.I)
+_TIME = r"\d{1,2}(?:\s?[.:]\s?[0-5]\d)?\s*(?:hrs\b\s*)?(?:AM|PM)?"
+_FROM_TO = re.compile(rf"(?<![\d./-]){_TIME}\s*(?:to|ते|से|થી|முதல்|నుండి|ರಿಂದ|മുതൽ|থেকে|ਤੋਂ|ରୁ|পৰা)\s+(?=(?:AM|PM)?\s*\d{{1,2}}\s?(?:[.:]\s?[0-5]\d|hrs|AM|PM)\b)")
+
+
+def _sure_of_time(when: Any, words: str) -> Any:
+    """"4.00 hrs" with no word for morning or afternoon is four in the afternoon, or a misreading: only the day is kept."""
+    if when.has_time and 0 < when.value.hour < 8 and not re.search(r"\bAM\b|a\.\s?m\b", words, re.I):
+        return replace(when, value=when.value.replace(hour=0, minute=0), has_time=False)
+    return when
+
+
+def _starts_line(text: str, at: int, end: int, gap: str) -> bool:
+    """A name at the start of its line has its date behind it; a day on the line above belongs to something else. Unless
+    the name ends the sentence: "on 10/03/2026 at 12:00 in the office\\ntenders will be opened."."""
+    return "\n" in gap and not re.match(r"\s*[.।]", text[end:end + 5]) and not _WORDS.search(text[text.rfind("\n", 0, at) + 1:at])
 
 
 def dates_named(views: list[View]) -> Found:
     out: Found = {}
     for n, view in enumerate(views, start=1):
         text = _plain(view)
+        taken = 0  # a day that follows one name does not belong to the next one as well
         for k, before, after, s, e in _windows(text, _DATES):
+            if k == "closing":  # "from 11.00 AM to 3.00 PM" closes at three
+                after = _FROM_TO.sub(lambda m: " " * len(m[0]), after)
             if nxt := find_dates(after):
-                out.setdefault(k, []).append((nxt[0], n, text[s:e + nxt[0].end]))
-            elif (prev := find_dates(before)) and len(before) - prev[-1].end <= 30:
-                out.setdefault(k, []).append((prev[-1], n, text[s - len(before) + prev[-1].start:e]))
+                day = nxt[1] if len(nxt) > 1 and _INSTEAD.search(after[nxt[0].end:nxt[1].start]) else nxt[0]
+                taken = e + day.end
+                words = text[s:taken]
+                out.setdefault(k, []).append((_sure_of_time(day, words), n, words))
+            elif (prev := find_dates(before)) and len(before) - prev[-1].end <= 30 and s - len(before) + prev[-1].start >= taken \
+                    and not _starts_line(text, s, e, before[prev[-1].end:]):
+                words = text[s - len(before) + prev[-1].start:e]
+                out.setdefault(k, []).append((_sure_of_time(prev[-1], words), n, words))
         # a sentence with one day and one name: "On 10/03/2026 at 12:00, if possible, in the office, the tender is opened"
         for sentence in re.split(r"(?<=[^\d][.।;])\s+(?=\D)|(?<=\d[।;])\s+|\n\s*\n", text):
-            kinds = {k for _, _, k in _names(sentence, _DATES)}
+            named = _names(sentence, _DATES)
+            kinds = {k for _, _, k in named}
             days = find_dates(sentence)
             if len(kinds) == 1 and len({d.value.date() for d in days}) == 1 and len(sentence) < 500:
                 k = kinds.pop()
-                if not any(p == n for _, p, _ in out.get(k, [])):
-                    out.setdefault(k, []).append((days[0], n, sentence))
+                above = days[0].end <= named[0][0] and _starts_line(sentence, named[0][0], named[0][1], sentence[days[0].end:named[0][0]])
+                if not above and not any(p == n for _, p, _ in out.get(k, [])):
+                    out.setdefault(k, []).append((_sure_of_time(days[0], sentence), n, sentence))
     return out
 
 
 # ── Settling the header facts ────────────────────────────────────────
 
 def _pages_with(amount: float, views: list[View]) -> list[int]:
-    return [n for n, v in enumerate(views, start=1)
-            if any(same_amount(m.value, amount) for m in find_money(v.text)) or float(amount) in figures_of(v.text)]
+    def on(text: str) -> bool:
+        if any(same_amount(m.value, amount) for m in find_money(text)):
+            return True
+        figures = figures_of(text)
+        scale = header_scale(text)  # "Rs. in lakh" over a column
+        return float(amount) in figures or (scale > 1 and any(same_amount(f * scale, amount) for f in figures))
+    return [n for n, v in enumerate(views, start=1) if on(v.text)]
+
+
+def _in_words(label: str, views: list[View]) -> bool:
+    """The amount beside this name is written in words we cannot work out."""
+    return any(k == label and IN_WORDS in before + after for v in views for k, before, after, _, _ in _windows(v.text, _MONEY))
 
 
 def settle(facts: Any, pages: list[str], language: str, doubtful: dict[int, list[str]] | None = None) -> None:
@@ -238,6 +312,10 @@ def settle(facts: Any, pages: list[str], language: str, doubtful: dict[int, list
                                     ("emd_inr", "emd", "emd", "EMD"), ("tender_fee_inr", "tender_fee", "fee", "tender fee")):
         value, own = getattr(facts, name), amounts.get(label, [])
         if value and not _pages_with(value, views):
+            if value >= _LEAST[label] and not own and _in_words(label, views):
+                facts.fact_notes[key] = f"The notice writes the {title} in words. Compare it before you use it."
+                setattr(facts, name, value)
+                continue
             drop(name, key, None)
             value = None
         if value and not any(same_amount(v, value) for v, _, _ in own):
@@ -295,8 +373,11 @@ def _settle_closing(facts, views, dates, cites, quoted, cite, drop) -> None:
             pass
     own = dates.get("closing", [])
     texts = [_plain(v) for v in views]
-    written = [(d, n, texts[n - 1]) for n, t in enumerate(texts, start=1) for d in find_dates(t)]
+    written = [(d, n, texts[n - 1]) for n, t in enumerate(texts, start=1) for d in (_sure_of_time(x, t[max(0, x.start - 12):x.end + 12]) for x in find_dates(t))]
     days = sorted({w.value.date() for w, _, _ in own})
+    if said and 0 < said.hour < 8 and not any(w.has_time and w.value == said for w, _, _ in own):
+        said = said.replace(hour=0, minute=0)  # nobody closes a tender at four in the morning
+        facts.fact_notes["closing_at"] = "The notice does not clearly say the closing time. Check it yourself."
     if said and not any(d.value.date() == said.date() for d, _, _ in written):
         drop("closing_at", "closing_at", None)
         said = None
@@ -341,6 +422,9 @@ def _say_doubtful(facts, cites: dict, doubtful: dict[int, list[str]]) -> None:
 
 # ── Clauses ──────────────────────────────────────────────────────────
 
+LEAST_THRESHOLD = 100  # rupees; no clause asks for less
+
+
 def settle_requirements(rows: list[dict], language: str) -> list[dict]:
     """
     A meaning line whose figures are not in the clause is dropped, and so is a threshold the clause does not state: the
@@ -353,6 +437,8 @@ def settle_requirements(rows: list[dict], language: str) -> list[dict]:
         value = r.get("numeric_value")
         if value and float(value) > SPELT_OUT and unknown_figures(f"{float(value):.2f}".rstrip("0").rstrip("."), quote):
             r["numeric_value"], r["unit"] = None, None
+        if r.get("unit") == "rupee" and r.get("numeric_value") is not None and 0 < float(r["numeric_value"]) < LEAST_THRESHOLD:
+            r["numeric_value"], r["unit"] = None, None  # "50 lakh" of which only the 50 was understood
     return rows
 
 

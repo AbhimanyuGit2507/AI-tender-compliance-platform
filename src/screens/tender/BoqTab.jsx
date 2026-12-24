@@ -192,7 +192,7 @@ function Items({ t, data }) {
     return draft[i.id] === '' || i.quantity == null ? null : Number(draft[i.id]) * Number(i.quantity);
   };
   const onKey = (e, n) => {
-    if (![tx('Enter'), 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+    if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
     e.preventDefault();
     const inputs = e.currentTarget.closest('tbody').querySelectorAll('.rate-input');
     const next = inputs[n + (e.key === 'ArrowUp' ? -1 : 1)];

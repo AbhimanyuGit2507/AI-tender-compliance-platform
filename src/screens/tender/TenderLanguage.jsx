@@ -38,7 +38,7 @@ export function LanguageQuestion({ t }) {
         ) : (
           <>
             <p>
-              {tx('Turn on {name} support? We then read the notice in {name}, check its amounts and dates in its own words, and explain the results in English. It works for scans and old fonts too.', { name: tx(found.name) })}
+              {tx('Turn on {name} support? We then read the notice in {name}, check its amounts and dates in its own words, and show the results in the language you choose. It works for scans and old fonts too.', { name: tx(found.name) })}
             </p>
             <p className="muted">
               {costs

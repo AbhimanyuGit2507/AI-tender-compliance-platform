@@ -559,8 +559,9 @@ class ApiService {
     return await this.request(`/api/tenders/${tenderId}/work`);
   }
 
-  async readTenderAgain(tenderId) {
-    return await this.request(`/api/tenders/${tenderId}/process`, { method: 'POST' });
+  /** `language`: a code, to read it with language support this time (charged by the server). */
+  async readTenderAgain(tenderId, language = null) {
+    return await this.request(`/api/tenders/${tenderId}/process${language ? `?language=${language}` : ''}`, { method: 'POST' });
   }
 
   async getTenderDetail(tenderId) {

@@ -249,8 +249,9 @@ async def upload_tender(
     await db.flush()
 
     # Server-side metering: one "read" charge per uploaded tender (raises 402 and rolls back).
-    charge = await credits_svc.charge(db, tenant_id, user.user_id, "read", tender.id)
-    extra = await tender_language.choose(db, tender, user.user_id, code) if code else None
+    charge, extra = await credits_svc.charge_read(db, tenant_id, user.user_id, tender.id, in_language=bool(code))
+    if code:
+        tender_language.choose(tender, code)
 
     stored = await _store_documents(db, tenant_id, tender.id, payloads)
     # Documents, charge and jobs commit together: a crash after this point cannot lose the work.
@@ -665,11 +666,13 @@ async def work_in_progress(tender_id: uuid.UUID, db: AsyncSession = Depends(get_
 @router.post("/{tender_id}/process")
 async def process_tender(
     tender_id: uuid.UUID,
+    language: str | None = None,
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_registered_user),
 ):
     """
     Trigger or retry background analysis for the tender's documents (durable job queue).
+    `language`: read a notice that could not be read in the ordinary way with language support, which adds its charge.
     """
     res = await db.execute(
         select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
@@ -686,10 +689,13 @@ async def process_tender(
         raise HTTPException(status_code=422, detail={"code": "no_documents", "message": "This tender has no files to read. Upload the notice first."})
     triggered = []
 
-    # Re-analysis is a "read": free if this tender's read is still paid, charged again if it was refunded.
-    charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "read", tender_id)
-    if (lang := tender_language.state_of(tender)).get("support") and not await credits_svc.has_language(db, user.tenant_id, tender_id):
-        await credits_svc.charge(db, user.tenant_id, user.user_id, "language", tender_id)  # it went back with the failed read
+    if code := tender_language.check_code(language):
+        if tender.status not in ("invalid_document", "error"):  # a tender that was read is changed with POST /language
+            raise HTTPException(status_code=409, detail={"code": "not_failed", "message": "Choose the language on the tender page."})
+        tender_language.choose(tender, code)
+    lang = tender_language.state_of(tender)
+    # Re-analysis is a "read": free if this tender's read is still paid, charged again if it was refunded. So is its language.
+    charge, extra = await credits_svc.charge_read(db, user.tenant_id, user.user_id, tender_id, in_language=bool(lang.get("support")))
     tender.status = "pending"
     progress.end("read", tender_id)  # a new read has its own clock
 
@@ -713,7 +719,7 @@ async def process_tender(
         "ok": True,
         "tender_id": str(tender_id),
         "triggered_documents": triggered,
-        "credits_charged": charge.cost,
+        "credits_charged": charge.cost + (extra.cost if extra else 0),
         "message": f"Triggered analysis for {len(triggered)} document(s).",
     }
 

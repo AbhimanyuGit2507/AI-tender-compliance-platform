@@ -405,7 +405,7 @@ export function ToastProvider({ children }) {
           <div key={t.id} className={cx('toast', `toast-${t.tone}`)} role={t.tone === 'error' ? 'alert' : 'status'}>
             {t.tone === 'error' ? <AlertCircle aria-hidden="true" /> : t.tone === 'info' ? <Info aria-hidden="true" /> : <CheckCircle2 aria-hidden="true" />}
             <span>{t.message}</span>
-            <IconButton label={tx('Dismiss')} icon={X} onClick={() => remove(t.id)} />
+            <IconButton label={tx('Close')} icon={X} onClick={() => remove(t.id)} />
           </div>
         ))}
       </div>

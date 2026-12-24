@@ -48,7 +48,7 @@ export function useWork(id, enabled) {
 export function useReadAgain(id) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.readTenderAgain(id),
+    mutationFn: (language) => api.readTenderAgain(id, language),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.tender(id) });
       qc.invalidateQueries({ queryKey: qk.tenders });

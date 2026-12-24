@@ -50,7 +50,7 @@ _ENGLISH = frozenset("the of and to in for be is by on or shall with as will at 
                      "tender bid work date name no rs amount cost contractor bidder".split())
 # Words that only one of two languages sharing a script uses.
 _ONLY = {
-    "mr": re.compile(rf"(?<![{INDIC}])(?:आहे|आहेत|आणि|किंवा|नाही|करणे|करण्यात|येईल|येतील|यांचे|यांच्या|व|दिनांक|निविदेची|रक्कम|कामाचे|असणे|राहील|मुदत|ठेकेदाराने|शासन)(?![{INDIC}])"),
+    "mr": re.compile(rf"(?<![{INDIC}])(?:आहे|आहेत|आणि|किंवा|नाही|करणे|करण्यात|येईल|येतील|यांचे|यांच्या|निविदेची|रक्कम|कामाचे|असणे|राहील|मुदत|ठेकेदाराने|शासन)(?![{INDIC}])"),
     "hi": re.compile(rf"(?<![{INDIC}])(?:है|हैं|और|नहीं|करने|किया|की|का|के|को|से|होगा|होगी|गया|जायेगा|जाएगा|एवं|हेतु|द्वारा|कार्य|तक)(?![{INDIC}])"),
 }
 _ASSAMESE = re.compile("[ৰৱ]")

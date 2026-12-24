@@ -91,6 +91,8 @@ def convert_page(page: Any, text: str) -> str | None:
     for font, piece in _spans(page):
         said.setdefault(font, []).append(piece)
     fonts = {font for font, pieces in said.items() if is_legacy(" ".join(pieces), font)}
+    if fonts:  # its bold sister may print nothing but figures: "12]50]000@&" is 12,50,000/-
+        fonts |= {font for font, pieces in said.items() if _NAMED.search(font) and not re.search("[A-Za-z\u0900-\u097f]", "".join(pieces))}
     if not fonts:
         return None
     out = []
