@@ -299,3 +299,17 @@ def test_the_bold_figures_of_an_old_font_are_converted_with_it():
     from app.services import legacy_fonts
     out = legacy_fonts.convert_page(page, "vuqekfur ykxr :i;s 12]50]000@&")
     assert "12,50,000/-" in out and "12@2" in out
+
+
+@pytest.mark.parametrize("block, kept", [
+    ({"layout_tag": "header", "text": "This image contains no readable text. It is a seal or logo featuring two figures holding hands."}, False),
+    ({"layout_tag": "image", "text": "This image contains a signature. It does not contain any text.", "bbox_norm": [0.1, 0.1, 0.9, 0.9]}, False),
+    ({"layout_tag": "image", "text": "हे चित्र एका स्वाक्षरीचे आहे.", "bbox_norm": [0.66, 0.76, 0.77, 0.81]}, False),
+    ({"layout_tag": "image", "text": "कार्यकारी अभियंता", "bbox_norm": [0.66, 0.76, 0.77, 0.81]}, False),  # a round seal
+    ({"layout_tag": "image", "text": "निविदा सादर करण्याची अंतिम तारीख 15/01/2027", "bbox_norm": [0.05, 0.1, 0.95, 0.8]}, True),  # a pasted notice
+    ({"layout_tag": "image-caption", "text": "निविदा सूचना", "bbox_norm": [0.48, 0.14, 0.59, 0.16]}, True),
+    ({"layout_tag": "paragraph", "text": "The image of the deposit receipt is uploaded with the bid."}, True),
+    ({"layout_tag": "paragraph", "text": "या कामाचा कालावधी 12 महिने आहे."}, True),
+])
+def test_what_sarvam_says_about_a_picture_is_not_the_notice(block, kept):
+    assert bool(sarvam.page_text({"blocks": [block]})) is kept

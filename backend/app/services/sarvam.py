@@ -42,10 +42,31 @@ def table_text(markup: str) -> str:
     return "\n".join(r for r in rows if r.strip(" |"))
 
 
+# Its own words about a picture ("This image contains a signature."), which the notice never said.
+_ABOUT_A_PICTURE = re.compile(
+    r"\s*(?:this (?:image|picture|logo|photo)\b.{0,60}?\b(?:is|contains|shows|depicts|features|displays|appears|does|has)\b"
+    r"|the (?:image|picture|logo|photo) (?:contains|shows|depicts|features|displays|appears)\b"
+    r"|(?:यह|इस|हे|ही|हा|या) (?:चित्र|छवि|तस्वीर|प्रतिमा|प्रतिमे|इमेज|फोटो)"
+    r"|આ (?:ચિત્ર|છબી|ઇમેજ|ઈમેજ|ફોટો)|(?:இந்த|இப்) ?(?:படம்|படத்தி|உருவ)|ఈ (?:చిత్ర|ఇమేజ్)|ಈ (?:ಚಿತ್ರ|ಇಮೇಜ್)|ഈ (?:ചിത്ര|ഇമേജ)"
+    r"|এই (?:ছবি|চিত্র)|ਇਹ (?:ਤਸਵੀਰ|ਚਿੱਤਰ)|ਇਸ (?:ਤਸਵੀਰ|ਚਿੱਤਰ)|ଏହି (?:ଚିତ୍ର|ଛବି))", re.I | re.S)
+PASTED = 0.2  # of the page: a picture this large may be a pasted notice; a smaller one is a seal, logo or signature
+
+
+def _is_picture(block: dict[str, Any], text: str) -> bool:
+    if _ABOUT_A_PICTURE.match(text):
+        return True
+    if block.get("layout_tag") != "image":
+        return False
+    box = block.get("bbox_norm") or []
+    return len(box) != 4 or (box[2] - box[0]) * (box[3] - box[1]) < PASTED
+
+
 def page_text(page: dict[str, Any]) -> str:
     parts = []
     for block in sorted(page.get("blocks") or [], key=lambda b: b.get("reading_order") or 0):
         text = block.get("text") or ""
+        if _is_picture(block, text):
+            continue
         text = table_text(text) if "<table" in text.lower() else html.unescape(re.sub(r"<[^>]+>", " ", text))
         if text.strip():
             parts.append(text.strip())

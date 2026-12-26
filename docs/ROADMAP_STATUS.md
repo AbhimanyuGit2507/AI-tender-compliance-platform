@@ -62,7 +62,8 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 - Ask answers in the 11 languages and Hinglish. Except for Hindi and Hinglish the answer is written and checked in English first, then translated under the same rules.
 - Bid file: our cover letter and the declarations on blacklisting, relatives and deviations can be made in Hindi, Marathi or Gujarati (`services/bidpack/forms_local.py`, option `letter_language`, English unless chosen). The other forms stay in English and the pack says so. Papers a notice asks for in another language are found through the clause's English meaning; the tender's own words are cited.
 - App screens in Hindi, Marathi and Gujarati, chosen in Settings or the account menu and kept on the device. English text is the key: write `tx('…')` (or `msg('…')` for a constant) and add it to `src/lib/messages/{hi,mr,gu}.json`; `src/lib/i18n.test.jsx` fails for a missing or left-over line. Public pages, Billing, Company, Find, EMD tracker, Admin and all text the server writes (rejection checks, errors) are in English.
-- Open: `SARVAM_API_KEY` (and their written terms on how long they keep files; their documentation says 8 days), native speakers to check the wording of each language, a paid language reading with the live AI.
+- Sarvam was tried with real scans on 26 December 2026 (8 notices, 21 pages, 6 to 12 seconds a notice). Its own descriptions of seals, logos and signatures are left out (`sarvam.page_text`). If it fails, the server's own reader takes over.
+- Open: `SARVAM_API_KEY` on the live server (and their written terms on how long they keep files; their documentation says 8 days), native speakers to check the wording of each language, a paid language reading with the live AI.
 
 ## Phase 1: trustworthy core
 
