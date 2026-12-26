@@ -24,6 +24,7 @@ logger = structlog.get_logger(__name__)
 
 CONVERTED = "old_font"
 FROM_PICTURE = ("local_ocr", "sarvam_ocr")
+WHOLE_NOTICE = 6     # pages; a shorter file is not taken for a notice printed twice
 ENOUGH_PAGES = 0.5  # of the file must have text before its language is judged without reading the pictures
 
 
@@ -64,7 +65,12 @@ def sample(pages: list["PageIR"], content: bytes, is_pdf: bool) -> Written | Non
 
 
 def _has_english_version(pages: list["PageIR"], total: int) -> bool:
-    """Central offices print the whole notice in Hindi and then again in English: the English half says everything."""
+    """
+    Central offices print the whole notice in Hindi and then again in English: the English half says everything.
+    In a file of a few pages the English page is as likely a table of dates beside conditions in Hindi, so we ask.
+    """
+    if total < WHOLE_NOTICE:
+        return False
     english = sum(1 for p in pages if written_in([p.text or ""]).code == ENGLISH and reads_as_english(p.text))
     return english >= 0.35 * total
 

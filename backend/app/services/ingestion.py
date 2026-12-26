@@ -420,6 +420,21 @@ _COMPACT = "\nWrite the JSON on one line, without line breaks or extra spaces, a
 _INSTRUCTION_TOKENS = 1_100  # the longest extraction prompt without any page text
 
 
+_EARNEST = re.compile(r"earnest|\bE\.?M\.?D\b|bid\s+security|धरोहर|बयान[ाे]|बयाणा|इसारा|અર્નેસ્ટ|બાનાની", re.I)
+_SECURITY = re.compile(r"perform|guarantee|\bP\.?B\.?G\b|security\s+(?:deposit|money|amount)|retention|\bSD\b|सुरक्ष|सिक्यु|सिक्यो|निष्पादन|परफॉर|गारंटी|हमी|अनामत"
+                       r"|સુરક્ષા|સિક્યુ|સિક્યો|પરફોર|ગેરંટી|બાંયધરી|અનામત", re.I)
+
+
+def drop_borrowed_security(facts: "TenderFacts") -> None:
+    """A performance security read out of the earnest money line ("Earnest money deposit (2%)") is not one."""
+    cites = facts.citations if isinstance(facts.citations, dict) else {}
+    quote = (cites.get("pbg") or {}).get("source_snippet") if isinstance(cites.get("pbg"), dict) else None
+    if facts.pbg_percent is not None and quote and _EARNEST.search(quote) and not _SECURITY.search(quote):
+        facts.pbg_percent = None
+        facts.unverified_facts.append("pbg_percent")
+        cites.pop("pbg")
+
+
 class IngestionEngine:
     """
     Called by Celery worker-fast after upload. Fully async except PyMuPDF
@@ -1665,6 +1680,7 @@ class IngestionEngine:
             except (ValueError, Exception):
                 pass
 
+        drop_borrowed_security(facts)
         est_inr = normalize_tender_value_to_inr(facts.estimated_value_inr)
         emd_inr = normalize_emd_to_inr(facts.emd_inr, est_inr)
 

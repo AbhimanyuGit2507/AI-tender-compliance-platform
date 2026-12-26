@@ -288,6 +288,9 @@ def test_an_english_half_anywhere_makes_the_file_english_and_a_hindi_list_is_hin
     for n in (15, 22, 30):
         pages = [PageIR(page_number=i, text=t, char_count=len(t)) for i, t in enumerate([hindi] * n + [english] * n, 1)]
         assert language_pages.sample(pages, b"", False).code == "en"
+    # one Hindi page with the conditions and one English table: the user is asked
+    pages = [PageIR(page_number=i, text=t, char_count=len(t)) for i, t in enumerate([hindi, english[:len(hindi) // 2]], 1)]
+    assert language_pages.sample(pages, b"", False).code == "hi"
     assert written_in(["सड़क व नाली निर्माण दिनांक 05.01.2027 वार्ड नाली व खड़ंजा निर्माण दिनांक 06.01.2027 " * 5]).code == "hi"
 
 
@@ -313,3 +316,15 @@ def test_the_bold_figures_of_an_old_font_are_converted_with_it():
 ])
 def test_what_sarvam_says_about_a_picture_is_not_the_notice(block, kept):
     assert bool(sarvam.page_text({"blocks": [block]})) is kept
+
+
+@pytest.mark.parametrize("quote, percent", [
+    ("Earnest money deposit (2%) Rs. 2 lacs", None), ("EMD @ 2% of the estimated cost", None), ("धरोहर राशि 2 प्रतिशत", None),
+    ("Performance security 5% of the contract value", 5), ("EMD of the successful bidder is kept as security deposit (5%)", 5),
+    ("बयाणा रक्कम १%, सुरक्षा रक्कम ५%", 5), ("5% of the contract value", 5),
+])
+def test_a_performance_security_is_not_taken_from_the_earnest_money(quote, percent):
+    from app.services.ingestion import TenderFacts, drop_borrowed_security
+    facts = TenderFacts(title="x", pbg_percent=percent or 2, citations={"pbg": {"source_snippet": quote, "page_number": 1}})
+    drop_borrowed_security(facts)
+    assert facts.pbg_percent == percent and ("pbg" in facts.citations) is (percent is not None)
