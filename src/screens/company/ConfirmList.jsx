@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Check, ClipboardCheck, Pencil } from 'lucide-react';
 import { Button, Field, Notice, useToast } from '../../ui';
-import { useConfirmFact, usePendingFacts, useRejectFact } from '../../data/verdict';
-import { parseINR } from '../../lib/format';
+import { useConfirmFact, useConfirmFacts, usePendingFacts, useRejectFact } from '../../data/verdict';
+import { parseINR, pluralize } from '../../lib/format';
 import { factSummary, missingText, readyToConfirm } from '../../lib/verdict';
 import { amountError, amountText, currentFyEnd, fyLabel } from './shared';
 import { MoneyField } from './MoneyField';
@@ -54,7 +54,7 @@ function EditForm({ fact, onSave, onCancel, saving }) {
           if (k === 'msme_category') return select(k, 'Category on the certificate', ['Micro', 'Small', 'Medium'].map((v) => [v, v]));
           if (k === 'activity') return select(k, 'Main activity', [['manufacturing', 'Manufacturing'], ['services', 'Services'], ['trading', 'Trading']]);
           return (
-            <Field key={k} label={TEXT[k] || DATE[k]} error={errorOf(k)}>
+            <Field key={k} label={(k === 'number' && !['gstin', 'pan', 'udyam'].includes(fact.key) && fact.label) || TEXT[k] || DATE[k]} error={errorOf(k)}>
               {(p) => <input className="input" type={DATE[k] ? 'date' : 'text'} value={form[k]} onChange={(e) => set(k)(e.target.value)} {...p} />}
             </Field>
           );
@@ -81,7 +81,7 @@ function Row({ fact }) {
     <li className="co-confirm stack-sm">
       <div className="co-docrow-head">
         <div className="grow stack-sm">
-          <span className="small"><span className="strong">{fact.label}</span>{factSummary(fact) && `: ${factSummary(fact)}`}</span>
+          <span className="small"><span className="strong">{fact.type === 'turnover' && fact.fields.year ? 'Turnover' : fact.label}</span>{factSummary(fact) && `: ${factSummary(fact)}`}</span>
           <span className="xsmall faint co-file-name">
             {fact.filename ? `From ${fact.filename}` : 'Read from a file you uploaded'}
             {fact.replaces && `. Replaces ${fact.replaces}`}
@@ -91,7 +91,7 @@ function Row({ fact }) {
         </div>
         {!editing && (
           <div className="row co-docrow-side">
-            {ready && <Button size="sm" variant="primary" icon={Check} loading={confirm.isPending} onClick={() => save({})}>Correct</Button>}
+            {ready && <Button size="sm" variant="secondary" icon={Check} loading={confirm.isPending} onClick={() => save({})}>Correct</Button>}
             <Button size="sm" variant={ready ? 'secondary' : 'primary'} icon={Pencil} onClick={() => setEditing(true)}>{ready ? 'Edit' : 'Fill in'}</Button>
             <Button size="sm" variant="ghost" loading={reject.isPending} onClick={() => reject.mutate(fact.id, { onSuccess: () => toast('Removed') })}>Not ours</Button>
           </div>
@@ -106,7 +106,12 @@ function Row({ fact }) {
 /** Details read from papers. None of them count in an eligibility check until the user says yes. */
 export function ConfirmList() {
   const pending = usePendingFacts();
+  const all = useConfirmFacts();
+  const { toast } = useToast();
   const list = Array.isArray(pending.data) ? pending.data : [];
+  // `sure`: complete, replaces nothing saved, and no other paper says something else.
+  const sure = list.filter((f) => f.sure);
+  const confirmAll = () => all.mutate(sure.map((f) => f.id), { onSuccess: (r) => toast(`${pluralize(r.confirmed, 'detail')} confirmed`) });
   if (pending.isError) {
     return <Notice tone="warn" action={<Button size="sm" onClick={() => pending.refetch()}>Try again</Button>}>We couldn’t load the details waiting for you to confirm.</Notice>;
   }
@@ -118,7 +123,13 @@ export function ConfirmList() {
           <h2 id="co-confirm" className="row"><ClipboardCheck aria-hidden="true" className="co-file-icon" />Confirm these <span className="muted small">({list.length})</span></h2>
           <p className="xsmall muted">We read these from your papers. They count in eligibility checks only after you say they are correct.</p>
         </div>
+        {sure.length > 1 && (
+          <Button size="sm" variant="primary" icon={Check} loading={all.isPending} onClick={confirmAll}>
+            {sure.length === list.length ? `All ${sure.length} are correct` : `The ${sure.length} complete ones are correct`}
+          </Button>
+        )}
       </div>
+      {all.isError && <div className="panel-body"><Notice tone="fail">{all.error.message}</Notice></div>}
       <ul className="ledger co-doclist">{list.map((f) => <Row key={f.id} fact={f} />)}</ul>
     </section>
   );

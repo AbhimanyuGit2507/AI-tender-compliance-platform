@@ -65,6 +65,8 @@ export function toTender(t) {
     portal: s.portal || null,
     sourceUrl: s.source_url || null,
     requirementsCount: t.requirements_count ?? (t.requirements || []).length,
+    // The read found no condition: there is nothing to check, and the server refuses to charge for it.
+    noConditions: t.status === 'ready' && (t.requirements_count ?? t.requirements?.length) === 0 && !unlocked.includes('eligibility'),
     summary: s,
     documents: t.documents || [],
     requirements: t.requirements || [],
@@ -81,7 +83,8 @@ export function nextAction(t) {
   if (t.processing) return { key: 'wait', label: 'Reading tender…' };
   if (t.needsLanguage) return { key: 'language', label: 'Choose language' };
   if (t.failed) return { key: 'reupload', label: 'Upload again' };
-  if (!t.unlocked.includes('eligibility')) return { key: 'eligibility', label: 'Check eligibility', costKey: 'eligibility' };
+  if (t.noConditions && !t.unlocked.includes('bid_file')) return null; // the Eligibility tab says what to do
+  if (!t.unlocked.includes('eligibility') && !t.noConditions) return { key: 'eligibility', label: 'Check eligibility', costKey: 'eligibility' };
   if (!t.unlocked.includes('bid_file')) return { key: 'bid_file', label: 'Make bid file', costKey: 'bid_file' };
   return { key: 'download', label: 'Download bid file' };
 }

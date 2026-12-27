@@ -149,8 +149,8 @@ function Find() {
         {saveOpen && <AlertEditor alert={{ filters }} onClose={() => setSaveOpen(false)} />}
 
         {first && first.profile_complete === false && (
-          <Notice tone="info" action={<Button as={Link} to="/company/finances" size="sm">Add turnover and works</Button>}>
-            Add your turnover and completed works to see which tenders you likely qualify for.
+          <Notice tone="info" action={<Button as={Link} to="/company/details" size="sm">Add what’s missing</Button>}>
+            With your turnover and completed works, we can show which tenders you likely qualify for.
           </Notice>
         )}
 

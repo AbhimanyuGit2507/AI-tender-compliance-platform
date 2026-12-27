@@ -62,7 +62,7 @@ export function FindBox({ t }) {
           {items.length > 0 && (
             <ul>
               {items.map((i, n) => (
-                <li key={n}><PageChip page={i.page_number} text={i.snippet.replace(/^… | …$/g, '')} /><span className="small"><Marked text={i.snippet} words={[find, ...find.split(/\s+/)]} /></span></li>
+                <li key={n}><PageChip page={i.page_number} docId={i.doc_id} text={i.snippet.replace(/^… | …$/g, '')} /><span className="small"><Marked text={i.snippet} words={[find, ...find.split(/\s+/)]} /></span></li>
               ))}
             </ul>
           )}

@@ -5,9 +5,10 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from app.models import CreditLedgerEntry, NewsletterSubscriber, PaymentOrder, SavedSearch, Tenant, Tender, User
+from app.models import CreditLedgerEntry, PaymentOrder, SavedSearch, Tenant, Tender, User
+from app.services.messages import consent
 from app.services.messages.prefs import wants_email, wants_whatsapp
 
 SEGMENTS: dict[str, str] = {
@@ -71,13 +72,12 @@ async def people(db, segment: str, channel: str = "email", audience: dict[str, A
         if channel == "whatsapp":
             if wants_whatsapp(u, "tips") and u.whatsapp_verified_at is not None:
                 out.setdefault(u.whatsapp_phone, Person(u.whatsapp_phone, u.id, t.id, u.display_name or t.name))
-        elif wants_email(u, stream):
+        elif wants_email(u, stream) and u.email_verified:  # never to an address nobody has proven to be theirs
             address = u.email.strip().lower()
             out.setdefault(address, Person(address, u.id, t.id, u.display_name or t.name))
     if segment == "newsletter" and channel == "email":
-        for address, name in (await db.execute(select(func.lower(NewsletterSubscriber.email), NewsletterSubscriber.name).where(
-                NewsletterSubscriber.is_active.is_(True)))).all():
-            out.setdefault(address.strip(), Person(address.strip(), None, None, name or ""))
+        for address, name in (await consent.newsletter_readers(db)).items():
+            out.setdefault(address, Person(address, None, None, name))
 
     state, work = (audience or {}).get("state"), (audience or {}).get("work")
     chosen = list(out.values())

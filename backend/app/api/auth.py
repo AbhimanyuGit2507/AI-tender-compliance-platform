@@ -16,6 +16,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -214,6 +215,8 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
     await db.flush()
 
     # Create user
+    already = HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+        "message": "An account with this email already exists.", "code": "ACCOUNT_EXISTS", "suggested_method": "password", "email": clean_email})
     user = User(
         id=uuid.uuid4(),
         tenant_id=tenant.id,
@@ -227,6 +230,11 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
         newsletter_opt_in=False,  # newsletter needs its own double opt-in
     )
     db.add(user)
+    try:  # the same form sent twice at once
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise already from exc
     _note_signup_choice(db, user, "signup")
 
     # No signup bonus yet: it is granted once the email is verified (OTP sign-in, Google, password reset).
@@ -429,9 +437,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
     else:
         # Provision new Tenant + User
         is_new = True
-        company_name = body.company_name.strip() if body.company_name else (
-            (google_user.name + " EPC Infra") if google_user.name else (clean_email.split("@")[0].capitalize() + " Infra")
-        )
+        company_name = (body.company_name or "").strip()  # not given: Today asks for it. Never made up: bid papers carry it.
 
         tenant = Tenant(
             id=uuid.uuid4(),
@@ -569,7 +575,7 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
     is_new = False
     if not user:
         is_new = True
-        company_name = body.company_name.strip() if body.company_name else clean_email.split("@")[0].capitalize() + " Infra"
+        company_name = (body.company_name or "").strip()  # as above
 
         tenant = Tenant(
             id=uuid.uuid4(),
@@ -984,6 +990,7 @@ async def get_me(
         "weekly_summary_opt_in": u.weekly_summary_opt_in if u else True,
         "credit_balance": tenant.credit_balance if tenant else 0,
         "plan_tier": tenant.plan_tier if tenant else "free",
+        "award_data": bool((get_settings().itr_api_key or "").strip()),  # the page is offered only when it has something to show
     }
 
 

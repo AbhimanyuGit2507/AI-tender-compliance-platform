@@ -6,6 +6,7 @@ import { useSavePricing, useSaveRates } from '../../data/bidpack';
 import { cleanRate, pasteRates, rateAtPercent } from '../../lib/bidpack';
 import api from '../../services/api';
 import { AddFilesButton } from './AddFilesButton';
+import { FileNotes } from './FileNotes';
 import { Source } from './bidfile/Source';
 import { msg, tx, txCount } from '../../lib/i18n';
 import './bidfile/bidfile.css';
@@ -21,9 +22,11 @@ export function BoqTab({ t }) {
   const boq = useBOQ(t.id);
   if (boq.isLoading) return <SkeletonList rows={6} h={40} />;
   if (boq.isError) return <ErrorState error={boq.error} onRetry={boq.refetch} />;
+  const notes = <FileNotes t={t} only={(d) => d.category === 'boq'} />;
   if (!boq.data?.items?.length) {
     return (
       <div className="stack">
+        {notes}
         <EmptyState icon={Table2} title={tx('No BOQ found')}
           actions={<AddFilesButton tenderId={t.id} unlocked={t.unlocked} category="boq" accept=".xls,.xlsx,.pdf" label={tx('Upload BOQ')} variant="primary" />}>
           {tx('The bill of quantities wasn’t in the files you uploaded. Upload the BOQ file (.xls or .xlsx) from the portal. You can enter a percentage or lump sum without it.')}
@@ -34,6 +37,7 @@ export function BoqTab({ t }) {
   }
   return (
     <div className="stack">
+      {notes}
       <Pricing t={t} data={boq.data} />
       <Items t={t} data={boq.data} />
     </div>

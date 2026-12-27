@@ -25,6 +25,13 @@ _BRIEF = {
 }
 
 
+def _period(years) -> str:
+    """0.12 years is 45 days; two decimals are kept, so days are rounded to 5."""
+    if not years:
+        return "not stated"
+    return f"{years} years" if float(years) >= 1 else f"about {max(1, round(float(years) * 73) * 5)} days"
+
+
 def scope_lines(corpus: Corpus, limit: int = 9000) -> str:
     out, size = [], 0
     for s in corpus.items:
@@ -63,7 +70,7 @@ async def write(kind: str, tender: Any, company_name: str, equipment: list[str],
 <tender>
 Name of work: {tender.title}
 Authority: {tender.authority or 'not stated'}
-Period of completion: {f'{tender.contract_period_years} years' if tender.contract_period_years else 'not stated'}
+Period of completion: {_period(tender.contract_period_years)}
 Lines from the tender document:
 {scope_lines(corpus) or '(none could be read)'}
 Changes by corrigendum:

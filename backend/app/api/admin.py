@@ -10,7 +10,6 @@ Protected by: require_admin_user dependency (admin / superadmin RBAC).
 """
 from __future__ import annotations
 
-import hashlib
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -40,8 +39,9 @@ from app.models import (
 )
 from app.services import credits as credits_svc
 from app.services.audit_service import log_audit_event
-from app.services.email_service import HELD
+from app.services.messages import campaigns
 from app.services.messages.control import get_control, is_on
+from app.services.messages.segments import SEGMENTS
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -81,8 +81,8 @@ class PlanUpsertRequest(BaseModel):
     id: str = Field(..., min_length=2, max_length=32)
     name: str = Field(..., min_length=2, max_length=128)
     badge: str | None = None
-    price_inr: float = Field(..., gt=0)
-    credits: int = Field(..., ge=1)
+    price_inr: float = Field(..., gt=0, le=10_000_000)
+    credits: int = Field(..., ge=1, le=10_000_000)
     effective_per_tender: str | None = None
     features: list[str] = Field(default_factory=list)
     is_popular: bool = False
@@ -203,7 +203,7 @@ async def list_admin_tenants(
     q: str = Query("", description="Search company name, email, or gstin"),
     plan: str = Query("", description="Filter by plan tier"),
     status_filter: str = Query("all", description="all | active | suspended"),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=100_000),
     limit: int = Query(25, ge=1, le=100),
     user: CurrentUser = Depends(require_admin_user),
     db: AsyncSession = Depends(get_db),
@@ -706,7 +706,7 @@ async def get_verdict_accuracy(user: CurrentUser = Depends(require_admin_user), 
 async def get_global_audit_logs(
     action: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=1_000_000),
     user: CurrentUser = Depends(require_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -756,7 +756,7 @@ async def get_global_email_logs(
     recipient: str | None = Query(None),
     template_type: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=1_000_000),
     user: CurrentUser = Depends(require_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -803,7 +803,7 @@ async def get_admin_newsletter_subscribers(
     q: str = Query("", max_length=120),
     active_only: bool = Query(False),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=1_000_000),
     user: CurrentUser = Depends(require_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1100,6 +1100,9 @@ async def get_admin_cost_analytics(
 
 # ── Comms, Broadcast Campaigns & WhatsApp Readiness Center ──────────
 
+BROADCAST_SECONDS = 20  # the web server in front gives up on a request after about 30
+
+
 class AdminBroadcastRequest(BaseModel):
     subject: str = Field(..., min_length=3, max_length=255)
     body: str = Field(..., min_length=5, max_length=12000)
@@ -1191,9 +1194,12 @@ async def send_admin_broadcast(
         raise HTTPException(status_code=422, detail={"code": "idempotency_key_required", "message": "Reload the page and send again."})
     if (await get_control(db)).marketing_paused or not await is_on("broadcast", "email", db):
         raise HTTPException(status_code=409, detail={"code": "switched_off", "message": "Tips and campaigns are switched off in Messages."})
+    if body.segment not in SEGMENTS:
+        raise HTTPException(status_code=422, detail=f"Unknown segment: {body.segment}")
+    # One sender for every campaign (messages/campaigns.py), so this older button keeps the same hours, limits and choices.
     await db.execute(pg_insert(EmailCampaign).values(
-        id=uuid.uuid4(), subject=body.subject.strip()[:255], body_markdown=body.body, segment=body.segment,
-        total_recipients=0, sent_count=0, failed_count=0, status="sending",
+        id=uuid.uuid4(), subject=body.subject.strip()[:255], body_markdown=body.body, segment=body.segment, badge=body.badge,
+        total_recipients=0, sent_count=0, failed_count=0, status="scheduled", scheduled_at=datetime.utcnow(),
         idempotency_key=body.idempotency_key, created_by=admin.user_id,
     ).on_conflict_do_nothing(index_elements=["idempotency_key"]))
     await db.commit()
@@ -1201,39 +1207,20 @@ async def send_admin_broadcast(
     if (campaign.subject, campaign.body_markdown, campaign.segment) != (body.subject.strip()[:255], body.body, body.segment):
         raise HTTPException(status_code=409, detail={
             "code": "idempotency_key_reused", "message": "This draft was already sent with other text. Start a new draft."})
-    # Held until the commit below, and released by Postgres if this process dies: one sender at a time.
-    lock = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))")
-    if not (await db.execute(lock, {"k": f"campaign:{campaign.id}"})).scalar_one():
+    if campaign.scheduled_at is None:  # begun by the version that sent from here; the log knows who already got it
+        campaign.status, campaign.scheduled_at = "scheduled", datetime.utcnow()
+        await db.commit()
+    elif campaign.status in ("stopped", "partial"):
+        await campaigns.go_on(db, campaign, queue=False)
+    # Inside this request for a while; what is left, and what has to wait for the sending hours, goes on in the background.
+    if (await campaigns.run_campaign({"id": str(campaign.id), "seconds": BROADCAST_SECONDS})).get("busy"):
         raise HTTPException(status_code=409, detail={"code": "already_sending", "message": "This email is being sent right now."})
-
-    def log_id(addr: str) -> str:
-        return f"campaign:{campaign.id}:{hashlib.sha256(addr.encode()).hexdigest()[:24]}"
-
-    delivered = set((await db.execute(select(EmailLog.related_id).where(
-        EmailLog.template_type == "broadcast", EmailLog.related_id.like(f"campaign:{campaign.id}:%"),
-        EmailLog.status.in_(("sent", "dev_fallback"))))).scalars())
-    recipients = await _segment_recipients(db, body.segment)
-    failed = 0
-    for addr in recipients:
-        if log_id(addr) in delivered:
-            continue
-        res = await email_svc.send_broadcast_email(addr, body.subject, body.body, badge=body.badge, related_id=log_id(addr))
-        if res.get("status") in HELD:
-            continue
-        if res.get("success"):
-            delivered.add(log_id(addr))
-        else:
-            failed += 1
-
-    campaign.sent_count, campaign.failed_count = len(delivered), failed
-    campaign.total_recipients = len(delivered) + failed
-    campaign.status = "sent" if failed == 0 else ("partial" if delivered else "failed")
-    await db.commit()
+    await db.refresh(campaign)
     return {
         "id": str(campaign.id),
         "segment": body.segment,
         "total_recipients": campaign.total_recipients,
         "sent_count": campaign.sent_count,
-        "failed_count": failed,
+        "failed_count": campaign.failed_count,
         "status": campaign.status,
     }

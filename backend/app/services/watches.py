@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.deadlines import closing_text, parse_closing, still_open
-from app.models import Tender, TenderWatch
+from app.models import Tenant, Tender, TenderWatch
 from app.services import tender_library
 from app.services.tender_feed import TenderFeedError, get_tender_feed
 
@@ -56,7 +56,8 @@ async def refresh_due(db, today: date) -> None:
     if feed is None:
         return
     soon = {today + timedelta(days=n) for n in (0, 1, 3, 7)}
-    rows = (await db.execute(select(TenderWatch).where(still_open(TenderWatch.closing_at)))).scalars().all()
+    rows = (await db.execute(select(TenderWatch).join(Tenant, Tenant.id == TenderWatch.tenant_id).where(
+        still_open(TenderWatch.closing_at), Tenant.is_active.is_(True)))).scalars().all()
     due: dict[str, list[TenderWatch]] = {}
     for w in rows:
         if w.closing_at.date() in soon or (w.prebid_at and w.prebid_at.date() in soon):

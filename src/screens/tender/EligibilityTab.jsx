@@ -9,6 +9,7 @@ import { BUCKETS, groupItems, isDisqualifier, shortfallInr } from '../../lib/eli
 import { withoutPath } from '../../lib/verdict';
 import { AnswerButtons, Decision, PathToEligible, WhatIf } from './Decision';
 import { Paywall } from './Paywall';
+import { AddFilesButton } from './AddFilesButton';
 import { CitationChip } from './CitationChip';
 import { Localized } from './Localized';
 import { useTr } from '../../data/localized';
@@ -72,6 +73,14 @@ export function EligibilityTab({ t }) {
     mutate();
   }, [stale, isPending, mutate]);
 
+  if (t.noConditions) {
+    return (
+      <EmptyState title={tx('No eligibility clauses found')} actions={<AddFilesButton tenderId={t.id} unlocked={t.unlocked} accept=".pdf,.docx" label={tx('Add another file')} variant="primary" />}>
+        {tx('There is nothing to check yet, so we don’t charge for it. Eligibility conditions are often in another file of the tender, such as the detailed notice.')}
+      </EmptyState>
+    );
+  }
+
   if (!unlocked) {
     return (
       <Paywall
@@ -120,6 +129,7 @@ export function EligibilityTab({ t }) {
         <Decision
           verdict={m.eligibility_verdict}
           decision={m.decision}
+          fee={t.summary.tender_fee_display}
           actions={(
             <div className="row">
               {recheckBtn('sm')}
@@ -195,7 +205,7 @@ function ReqRow({ item, bucket, tenderId }) {
   const short = d.shortfall?.text || (shortfallInr(item) != null ? tx('Short by {shortfallInr}', { shortfallInr: formatINRShort(shortfallInr(item)) }) : null);
   const dq = isDisqualifier(item);
   const evidence = Array.isArray(item.evidence) ? item.evidence : [];
-  const cite = { page: req.page_number, clause: req.clause_ref, snippet: req.exact_snippet, status: req.citation_status };
+  const cite = { page: req.page_number, clause: req.clause_ref, snippet: req.exact_snippet, status: req.citation_status, docId: req.source_doc_id };
 
   const have = bucket === 'met' && evidence.length
     ? evidence[0].label

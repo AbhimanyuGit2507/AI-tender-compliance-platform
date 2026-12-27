@@ -11,6 +11,7 @@ import structlog
 from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 
 from app.core.config import get_settings
 from app.api import (
@@ -43,6 +44,13 @@ from app.api import (
 )
 
 logger = structlog.get_logger(__name__)
+
+REFUSED_VALUES = {  # Postgres error -> what the sender is told
+    "22021": "The text has a character we can't save. Remove it and try again.",  # NUL in text
+    "22P05": "The text has a character we can't save. Remove it and try again.",  # NUL in JSON
+    "22001": "This text is too long. Shorten it and try again.",
+    "22003": "This number is too large.",
+}
 
 
 @asynccontextmanager
@@ -285,6 +293,15 @@ def create_app() -> FastAPI:
         expose_headers=["X-Renewed-Token", "X-Boq-File"],
     )
 
+
+    @app.exception_handler(DBAPIError)
+    async def refused_by_database(request: Request, exc: DBAPIError):
+        """Text the database cannot hold is the sender's to correct, whichever field it came in. Anything else stays a 500."""
+        message = REFUSED_VALUES.get(getattr(exc.orig, "sqlstate", None) or "")
+        if message is None:
+            raise exc
+        logger.info("value_refused_by_database", path=request.url.path, sqlstate=exc.orig.sqlstate)
+        return JSONResponse(status_code=422, content={"detail": {"code": "value_refused", "message": message}})
 
     # ── Routers ─────────────────────────────────────────────────────
     app.include_router(auth.router)

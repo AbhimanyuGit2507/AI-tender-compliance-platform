@@ -13,11 +13,11 @@ import asyncio
 import re
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +31,7 @@ from app.services import credits as credits_svc
 from app.services import progress, tender_language
 from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
 from app.services import eligibility
+from app.services.ingestion import BOQ_NAME, CORRIGENDUM_PENDING_MSG, PRIMARY_DOC_CATEGORIES
 from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
 from app.services.languages import HINGLISH, LANGUAGES
@@ -42,6 +43,8 @@ router = APIRouter(prefix="/api/tenders", tags=["tenders"])
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls"}
 MAX_UPLOAD_SIZE_MB = 50
+MAX_FILE_NAME = 200
+MAX_LISTED = 500
 BID_STAGES = ("new", "reviewing", "preparing", "submitted", "won", "lost", "dropped", "cancelled")
 STALE_PROCESSING_MINUTES = 15
 STALE_PROCESSING_MSG = "Processing was interrupted. Re-upload the document."
@@ -123,22 +126,38 @@ async def _read_and_validate(files: list[UploadFile]) -> list[tuple[UploadFile, 
                 status_code=413,
                 detail=f"File '{file.filename}' exceeds {MAX_UPLOAD_SIZE_MB}MB limit.",
             )
+        file.filename = _file_name(file.filename, ext)
         payloads.append((file, content, ext))
     return payloads
 
 
+def _file_name(name: str, ext: str) -> str:
+    """The name as it is stored and shown: nothing the database refuses, and no longer than it holds."""
+    return name.replace("\x00", "")[:-len(ext)][:MAX_FILE_NAME - len(ext)].strip() + ext
+
+
 def _categorise(filename: str, ext: str) -> str:
-    """Document category from filename heuristics."""
+    """Document category from filename heuristics. A notice that also holds the BOQ is first of all the notice."""
     fname_lower = (filename or "").lower()
     if "corrigendum" in fname_lower or "addendum" in fname_lower:
         return "corrigendum"
-    if "boq" in fname_lower or "bill" in fname_lower:
-        return "boq"
-    if "nit" in fname_lower:
-        return "nit"
     if ext in (".xlsx", ".xls"):
         return "boq"
+    if re.search(r"(?<![a-z])nit(?![a-z])", fname_lower):
+        return "nit"
+    if "tender" not in fname_lower and BOQ_NAME.search(fname_lower):
+        return "boq"
     return "tender"
+
+
+def _categories(payloads: list[tuple[UploadFile, bytes, str]], has_notice: bool = False) -> list[str]:
+    """One category per file. A tender needs a notice to be read, so without one the first PDF or Word file is it, whatever its name."""
+    found = [_categorise(file.filename, ext) for file, _, ext in payloads]
+    if not has_notice and not any(c in PRIMARY_DOC_CATEGORIES for c in found):
+        first = next((i for i, (_, _, ext) in enumerate(payloads) if ext in (".pdf", ".docx")), None)
+        if first is not None:
+            found[first] = "nit"
+    return found
 
 
 async def _store_documents(
@@ -146,13 +165,12 @@ async def _store_documents(
     tenant_id: uuid.UUID,
     tender_id: uuid.UUID,
     payloads: list[tuple[UploadFile, bytes, str]],
-    forced_category: str | None = None,
+    categories: list[str],
 ) -> list[dict[str, Any]]:
     """Store files and add TenderDocument rows (caller commits)."""
     storage = get_storage_backend()
     out = []
-    for file, content, ext in payloads:
-        category = forced_category or _categorise(file.filename or "", ext)
+    for (file, content, _), category in zip(payloads, categories, strict=True):
         storage_key = make_storage_key(tenant_id, tender_id, file.filename or "document")
         await storage.put(storage_key, content, file.content_type or "application/octet-stream")
         doc = TenderDocument(
@@ -255,7 +273,7 @@ async def upload_tender(
     if code:
         tender_language.choose(tender, code)
 
-    stored = await _store_documents(db, tenant_id, tender.id, payloads)
+    stored = await _store_documents(db, tenant_id, tender.id, payloads, _categories(payloads))
     # Documents, charge and jobs commit together: a crash after this point cannot lose the work.
     results_docs = await _dispatch_ingestion(db, tenant_id, tender.id, stored, language=bool(code))
     await db.commit()
@@ -290,7 +308,13 @@ async def attach_tender_documents(
     """
     await credits_svc.require_stage(db, user.tenant_id, tender_id, "read")  # 404 if not owned, 402 if unpaid
     payloads = await _read_and_validate(files)
-    stored = await _store_documents(db, user.tenant_id, tender_id, payloads, forced_category=category)
+    if category:
+        categories = [category] * len(payloads)
+    else:
+        has_notice = (await db.execute(select(TenderDocument.id).where(
+            TenderDocument.tender_id == tender_id, TenderDocument.doc_category.in_(PRIMARY_DOC_CATEGORIES)).limit(1))).first() is not None
+        categories = _categories(payloads, has_notice)
+    stored = await _store_documents(db, user.tenant_id, tender_id, payloads, categories)
     results = await _dispatch_ingestion(db, user.tenant_id, tender_id, stored)
     await db.commit()
     jobs_svc.wake()
@@ -328,14 +352,14 @@ async def list_tenders(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """List the tenant's tenders (latest 50) with requirement counts, bid stage and unlocked stages."""
+    """List the tenant's tenders (at most MAX_LISTED, latest first) with requirement counts, bid stage and unlocked stages."""
     from app.services.ingestion import fail_tender_and_refund
 
     result = await db.execute(
         select(Tender)
         .where(Tender.tenant_id == user.tenant_id)
         .order_by(Tender.created_at.desc())
-        .limit(50)
+        .limit(MAX_LISTED)
     )
     tenders = result.scalars().all()
 
@@ -372,16 +396,21 @@ async def list_tenders(
 
 
 class TenderOutcome(BaseModel):
-    rank: str | None = Field(default=None, max_length=16)  # e.g. "L1", "L2", "T1"
-    our_quote_inr: float | None = Field(default=None, ge=0)
-    winning_quote_inr: float | None = Field(default=None, ge=0)
+    rank: int | None = Field(default=None, ge=1, le=999)  # 2 for L2; "L2" is accepted and stored as 2
+    our_quote_inr: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    winning_quote_inr: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     remarks: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("rank", mode="before")
+    @classmethod
+    def _plain_number(cls, v):
+        return (re.sub(r"^\s*[LT]\s*-?\s*", "", v, flags=re.I).strip() or None) if isinstance(v, str) else v
 
 
 class TenderPatchRequest(BaseModel):
     bid_stage: Literal["new", "reviewing", "preparing", "submitted", "won", "lost", "dropped", "cancelled"] | None = None
     notes: str | None = Field(default=None, max_length=20000)
-    title: str | None = Field(default=None, min_length=1, max_length=512)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)] | None = None
     outcome: TenderOutcome | None = None
 
 
@@ -408,7 +437,7 @@ async def update_tender(
     if "notes" in fields:
         tender.notes = body.notes
     if "title" in fields and body.title:
-        tender.title = body.title.strip()[:512]
+        tender.title = body.title
     if "outcome" in fields:
         tender.outcome_jsonb = body.outcome.model_dump(exclude_none=True) if body.outcome else None
 
@@ -485,7 +514,8 @@ async def get_tender(
                 "id": str(d.id),
                 "filename": d.filename,
                 "category": d.doc_category,
-                "status": d.processing_status,
+                # a corrigendum is being read until its changes are known, so that a page waiting for them keeps asking
+                "status": "processing" if d.processing_error == CORRIGENDUM_PENDING_MSG and tender.status != "needs_language" else d.processing_status,
                 "processing_error": d.processing_error,
                 "is_corrigendum": d.is_corrigendum,
                 "page_count": page_count or 1,
@@ -502,6 +532,7 @@ async def get_tender(
                 "mandatory": r.is_mandatory,
                 "is_mandatory": r.is_mandatory,
                 "page_number": r.page_number,
+                "source_doc_id": str(r.source_doc_id) if r.source_doc_id else None,
                 "citation_status": r.citation_status,
                 "exact_snippet": r.exact_snippet,
                 "meaning_en": r.meaning_en,
@@ -689,6 +720,9 @@ async def process_tender(
     docs = docs_res.scalars().all()
     if not docs:
         raise HTTPException(status_code=422, detail={"code": "no_documents", "message": "This tender has no files to read. Upload the notice first."})
+    if (tender.summary_jsonb or {}).get("itr_irn") and not any(d.doc_category in PRIMARY_DOC_CATEGORIES for d in docs):
+        raise HTTPException(status_code=409, detail={
+            "code": "no_notice", "message": "The portal did not give us the notice of this tender. Open it in Find tenders and press Analyse again, or upload the notice yourself."})
     triggered = []
 
     if code := tender_language.check_code(language):
@@ -699,6 +733,7 @@ async def process_tender(
     # Re-analysis is a "read": free if this tender's read is still paid, charged again if it was refunded. So is its language.
     charge, extra = await credits_svc.charge_read(db, user.tenant_id, user.user_id, tender_id, in_language=bool(lang.get("support")))
     tender.status = "pending"
+    tender.summary_jsonb = {k: v for k, v in (tender.summary_jsonb or {}).items() if k != "credits_refunded"} or None  # of the last read
     progress.end("read", tender_id)  # a new read has its own clock
 
     # One job per document; a document whose job is still queued/running is not queued twice.
@@ -776,7 +811,10 @@ async def delete_tender(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Delete a tender and all associated documents and requirements."""
+    """
+    Delete a tender and all associated documents and requirements. A paid read of which nothing was delivered yet is
+    refunded, and its files are no longer read.
+    """
     res = await db.execute(
         select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
     )
@@ -790,8 +828,20 @@ async def delete_tender(
         if await analysis_succeeded(db, tender_id):  # the files were included in that paid read: they stay the tenant's
             await credits_svc.keep_documents(db, user.tenant_id, irn, tender.title)
 
+    refunded = 0
+    await jobs_svc.cancel_queued(db, tender_id)
+    if not await _anything_read(db, tender):
+        refunded = await credits_svc.refund(db, user.tenant_id, tender_id, "read", "deleted_before_read")
     await delete_with_files(db, tender)
-    return {"ok": True, "message": "Tender deleted successfully"}
+    return {"ok": True, "message": "Tender deleted successfully", "credits_refunded": refunded}
+
+
+async def _anything_read(db: AsyncSession, tender: Tender) -> bool:
+    """A file of this tender was read, now or before a new read of it began."""
+    if (tender.summary_jsonb or {}).get("read_coverage"):
+        return True
+    return (await db.execute(select(TenderDocument.id).where(
+        TenderDocument.tender_id == tender.id, TenderDocument.processing_status == "done").limit(1))).first() is not None
 
 
 class LocalizedRequest(BaseModel):

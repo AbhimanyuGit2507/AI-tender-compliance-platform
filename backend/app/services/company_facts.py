@@ -17,11 +17,24 @@ from app.models import CompanyDocument, CompanyFact
 from app.services import credentials
 from app.services.clause_text import find_dates, fmt_inr, fy_label, squash
 from app.services.company_profile import PENDING, UDYAM_RE, is_unconfirmed
+from app.services.credits import lock_tenant
 from app.services.money_parse import find_amounts
 
 GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 READ_STATUSES = ("needs_confirmation", "unverified")
+
+
+def valid_gstin(g: str) -> bool:
+    """The last character of a GSTIN is a checksum of the first fourteen."""
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if not GSTIN_RE.fullmatch(g):
+        return False
+    total = 0
+    for n, c in enumerate(g[:14]):
+        v = chars.index(c) * (2 if n % 2 else 1)
+        total += v // 36 + v % 36
+    return chars[(36 - total % 36) % 36] == g[14]
 
 DOC_PROMPT = """Extract company details from this Indian company document ({doc_type}).
 Copy only what is written in the text. Use null for anything the text does not state. Never estimate a year, date or amount.
@@ -35,13 +48,15 @@ Return strictly JSON with optional keys:
   "msme_reg_no": string or null,
   "msme_category": "Micro" | "Small" | "Medium" | null,
   "msme_activity": "manufacturing" | "services" | "trading" | null,
-  "signatory_name": string or null,
+  "address": string or null (the company's own registered or principal address),
+  "signatory_name": string or null (who signs for the company itself; never the officer, banker or accountant who issued this paper),
   "turnover_years": [{{"year": integer or null, "value_inr": number}}],
   "net_worth_inr": number or null,
   "solvency_inr": number or null,
   "solvency_issued_on": "YYYY-MM-DD" or null,
   "projects": [{{"name": string, "client": string or null, "value_inr": number or null, "completion_date": "YYYY-MM-DD" or null,
-                "completion_year": integer or null}}],
+                "completion_year": integer or null}}]  (client: the department or company the work was done for, usually the office that issued
+                the certificate. value_inr: the value of the work done or the final bill when stated, otherwise the contract value),
   "certificate_name": string or null (with its standard, class and authority, e.g. "ISO 9001:2015"),
   "issuer": string or null,
   "valid_until": "YYYY-MM-DD" or null
@@ -142,6 +157,14 @@ def _proposal(category: str, key: str, *, raw: str | None = None, num: float | N
             "missing": missing or [], "quote": quote}
 
 
+# As the company form lists them; "limited liability" is looked for before "limited".
+_BUSINESS = ((r"proprietor", "Proprietorship"), (r"limited\s*liability|\bllp\b", "LLP"), (r"partnership", "Partnership firm"),
+             (r"private\s*limited|pvt", "Private limited company"), (r"public\s*limited", "Public limited company"),
+             (r"co-?operative|society", "Cooperative society"))
+_ISSUED_BY_OTHERS = ("solvency_cert", "ca_turnover_cert", "net_worth_cert", "completion_cert", "work_order", "contractor_license", "iso_cert",
+                     "msme_udyam", "audited_balance_sheet", "epf_esic")
+
+
 def proposals(found: dict[str, Any], text: str, *, category: str, doc_type: str) -> list[dict[str, Any]]:
     """Checked proposals from what was read. Values absent from the text come out empty and listed in `missing`."""
     out: list[dict[str, Any]] = []
@@ -150,6 +173,8 @@ def proposals(found: dict[str, Any], text: str, *, category: str, doc_type: str)
         v = str(found.get(field_) or "").upper().strip()
         if rx.fullmatch(v) and v in upper:
             out.append(_proposal("registration", key, raw=v, quote=_line_at(upper, upper.index(v))))
+    if [p["target"]["key"] for p in out] == ["gstin"] and valid_gstin(out[0]["target"]["raw"]):  # a GSTIN carries its owner's PAN
+        out.append(_proposal("registration", "pan", raw=out[0]["target"]["raw"][2:12], quote=out[0]["quote"]))
     v = str(found.get("msme_reg_no") or "").upper().strip()
     if UDYAM_RE.fullmatch(v) and v in upper:
         cat = re.search(r"\b(micro|small|medium)\b", str(found.get("msme_category") or ""), re.I)
@@ -160,8 +185,18 @@ def proposals(found: dict[str, Any], text: str, *, category: str, doc_type: str)
             "activity": act if act in act_words and re.search(act_words[act], text, re.I) else None}
         out.append(_proposal("registration", "udyam", raw=v, payload=payload, quote=_line_at(upper, upper.index(v)),
                              missing=[k for k in ("msme_category", "activity") if not payload[k]]))
-    if name := _named(found.get("signatory_name"), text):
+    # A certificate is signed by the bank, the accountant or the department, not by the company.
+    if doc_type not in _ISSUED_BY_OTHERS and (name := _named(found.get("signatory_name"), text)):
         out.append(_proposal("registration", "signatory_name", raw=name))
+
+    if doc_type in ("gst_cert", "incorporation_cert", "msme_udyam"):
+        address = squash(str(found.get("address") or ""))[:300]
+        words, have = re.findall(r"\w+", address.lower()), set(re.findall(r"\w+", text.lower()))
+        if len(words) >= 4 and sum(w in have for w in words) / len(words) >= 0.9:
+            out.append(_proposal("registration", "location", raw=address))
+        if m := re.search(r"(?:constitution\s*of\s*business|type\s*of\s*organi[sz]ation)\W{0,5}([^\n]{3,60}|\n[^\n]{3,60})", text, re.I):
+            if kind := next((v for rx, v in _BUSINESS if re.search(rx, m.group(1), re.I)), None):
+                out.append(_proposal("registration", "business_type", raw=kind, quote=squash(m.group(0))))
 
     turnovers = found.get("turnover_years") if isinstance(found.get("turnover_years"), list) else []
     if not turnovers and found.get("turnover_inr"):
@@ -199,7 +234,7 @@ def proposals(found: dict[str, Any], text: str, *, category: str, doc_type: str)
         out.append(_proposal("project", name or "", num=value, payload=payload, quote=quote,
                              missing=[k for k, v in (("name", name), ("client", client), ("value_inr", value), ("completion_date", year)) if not v]))
 
-    if category == "certifications_licenses" or found.get("certificate_name"):
+    if category == "certifications_licenses" or (found.get("certificate_name") and category in ("other", "old_bid")):
         name = _named(found.get("certificate_name"), text)
         until = grounded_day(found.get("valid_until"), text)
         perpetual = bool(name) and all(c.kind in credentials.PERPETUAL for c in credentials.flat(name)) and bool(credentials.flat(name))
@@ -213,8 +248,9 @@ _IDENTITY_DOC = {"gst_cert": "gstin", "pan_card": "pan"}
 
 
 async def save_proposals(db: AsyncSession, tenant_id: uuid.UUID, items: list[dict[str, Any]], *, doc: CompanyDocument | None,
-                         filename: str, source_type: str) -> list[CompanyFact]:
+                         filename: str, source_type: str, ask_all: bool = False) -> list[CompanyFact]:
     """Queue what was read for the user to confirm. Something already saved with the same value is not asked again."""
+    await lock_tenant(db, tenant_id)  # papers read at the same time must see each other's proposals
     existing = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant_id))).scalars().all()
     saved = {f.fact_key.lower(): f for f in existing if f.fact_category != PENDING and not is_unconfirmed(f)}
     waiting = {_identity(f.json_payload.get("target") or {}) for f in existing if f.fact_category == PENDING and isinstance(f.json_payload, dict)}
@@ -224,7 +260,8 @@ async def save_proposals(db: AsyncSession, tenant_id: uuid.UUID, items: list[dic
         now = saved.get((t["key"] or "").lower())
         if _identity(t) in waiting or (now is not None and _same_value(now, t)):
             continue
-        if doc is not None and _IDENTITY_DOC.get(doc.doc_type) == t["key"] and now is None:
+        if not ask_all and doc is not None and _IDENTITY_DOC.get(doc.doc_type) == t["key"] and now is None and (
+                t["key"] != "gstin" or valid_gstin(t["raw"])):  # a misread digit is the user's to correct
             f = CompanyFact(id=uuid.uuid4(), tenant_id=tenant_id, fact_category="registration", fact_key=t["key"], raw_value=t["raw"],
                             source_type="document_number", source_doc_id=doc.id, verification_status="verified", confidence=1.0)
         else:
@@ -258,7 +295,8 @@ def _shown(f: CompanyFact) -> str | None:
 # ── Confirming ───────────────────────────────────────────────────────
 
 _TYPE = {"project": "work", "certification": "certificate"}
-_LABEL = {"gstin": "GSTIN", "pan": "PAN", "udyam": "Udyam registration", "signatory_name": "Authorised signatory", "net_worth": "Net worth",
+_LABEL = {"gstin": "GSTIN", "pan": "PAN", "udyam": "Udyam registration", "signatory_name": "Authorised signatory", "location": "Registered address",
+          "business_type": "Business type", "net_worth": "Net worth",
           "solvency_inr": "Solvency certificate", "max_turnover_a": "Best yearly turnover"}
 _REQUIRED = {"turnover": ("year", "value_inr"), "work": ("name", "client", "value_inr"), "certificate": ("name",), "amount": ("value_inr",),
              "registration": ("number",)}
@@ -378,6 +416,8 @@ def _apply_edits(t: dict, edits: dict[str, Any]) -> dict[str, Any]:
         number = number.upper()
         if not rx.fullmatch(number):
             raise NotReady("Check the number: it does not look right.")
+        if t["key"] == "gstin" and not valid_gstin(number):
+            raise NotReady("One character of this GSTIN is wrong. Compare it with your GST certificate.")
     payload = {"msme_category": f.get("msme_category") or None, "activity": f.get("activity") or None} if t["key"] == "udyam" else None
     return {"category": "registration", "key": t["key"], "raw": number, "num": None, "payload": payload, "valid_until": None}
 
@@ -404,3 +444,15 @@ async def confirm(db: AsyncSession, fact: CompanyFact, edits: dict[str, Any] | N
     row.verification_status, row.confidence = "verified", 1.0
     await db.flush()
     return row
+
+
+def sure_ones(facts: list[CompanyFact]) -> list[CompanyFact]:
+    """Proposals one yes can cover: complete, replacing nothing saved, and not in two papers with different values."""
+    ready = [f for f in facts if f.fact_category == PENDING and not (v := view(f))["missing"] and not v["replaces"]]
+    values: dict[str, set] = {}
+    for f in ready:
+        t = target_of(f)
+        if t["category"] != "project":
+            values.setdefault(t["key"].lower(), set()).add((t["raw"], t["num"]))
+    ready = [f for f in ready if (t := target_of(f))["key"] != "gstin" or valid_gstin(t["raw"])]
+    return [f for f in ready if (t := target_of(f))["category"] == "project" or len(values[t["key"].lower()]) == 1]

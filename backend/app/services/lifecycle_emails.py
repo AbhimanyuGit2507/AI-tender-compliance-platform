@@ -29,9 +29,11 @@ from app.models import (
     User,
 )
 from app.services import credits as credits_svc
+from app.services import open_orders
 from app.services.email_service import HELD, get_email_service
 from app.services.messages import limits, links
 from app.services.messages.control import fill, get_control, is_on, text_of
+from app.services.messages.once import locks
 from app.services.messages.prefs import wants_email
 from app.services.scheduler import now_ist
 
@@ -76,7 +78,7 @@ async def _candidates(db, users: list[tuple[User, Tenant]], now: datetime, first
     last_paid = dict((await db.execute(select(PaymentOrder.tenant_id, func.max(PaymentOrder.created_at))
                                        .where(PaymentOrder.status == "paid").group_by(PaymentOrder.tenant_id))).all())
     for o in (await db.execute(select(PaymentOrder).where(
-            PaymentOrder.status == "created", PaymentOrder.created_at >= now - timedelta(days=7))
+            PaymentOrder.status == "created", PaymentOrder.payment_id.is_(None), PaymentOrder.created_at >= now - timedelta(days=7))
             .order_by(PaymentOrder.created_at))).scalars():
         wait = CHECKOUT_AFTER_URGENT if o.tenant_id in closing_soon else CHECKOUT_AFTER
         if o.created_at <= now - wait and not (last_paid.get(o.tenant_id) and last_paid[o.tenant_id] >= o.created_at):
@@ -138,11 +140,12 @@ async def run_lifecycle_emails(payload: dict[str, Any] | None = None, ctx=None) 
         logger.info("lifecycle_skipped", paused=control.marketing_paused)
         return counts
     email_svc = get_email_service()
+    await open_orders.settle_open_orders()  # nobody who paid is told that their checkout was left open
 
-    async with _session() as db:
+    async with _session() as db, locks() as held:
         users = [(u, t) for u, t in (await db.execute(
             select(User, Tenant).join(Tenant, Tenant.id == User.tenant_id).where(
-                User.email.is_not(None), User.is_anonymous.is_(False), User.email_verified.is_(True)))).all() if wants_email(u, "tips")]
+                User.email.is_not(None), User.is_anonymous.is_(False), User.email_verified.is_(True), Tenant.is_active.is_(True)))).all() if wants_email(u, "tips")]
         emails = [u.email.strip().lower() for u, _ in users]
         recent = await limits.recent_marketing(db, emails, [])
         due = await _candidates(db, users, now, first_of_month)
@@ -159,6 +162,10 @@ async def run_lifecycle_emails(payload: dict[str, Any] | None = None, ctx=None) 
             if pick is None:
                 continue
             key, rel, values = pick
+            # A campaign may be writing to this person right now, or have done so since the list was read.
+            if not await held.take(limits.lock_key(email)) or not limits.room(
+                    (await limits.recent_marketing(db, [email], [])).get(email), control):
+                continue
             if limits.held_back(email, control.holdout_pct):
                 db.add(EmailLog(id=uuid.uuid4(), tenant_id=tenant.id, recipient_email=email, subject=words[key]["subject"][:255],
                                 template_type=key, status="held_out", related_id=rel))

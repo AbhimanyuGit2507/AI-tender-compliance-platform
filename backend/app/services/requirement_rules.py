@@ -83,6 +83,7 @@ class Evaluation:
     read: list[Any] = field(default_factory=list)
     words: set[str] = field(default_factory=set)
     unread: list[str] = field(default_factory=list)
+    group: str = "condition"    # or a paper to make with the bid, a term, a repeat (services/clause_terms.py)
 
     @property
     def passed(self) -> bool | None:
@@ -98,7 +99,7 @@ class Evaluation:
         return {"kind": self.kind, "kind_label": KIND_LABEL.get(self.kind, "Other condition"), "need": self.need,
                 "have": self.have, "shortfall": self.shortfall, "how_to_fix": self.how_to_fix, "basis": self.evidence,
                 "confirmable": self.confirmable, "clause_unclear": self.clause_unclear,
-                "awaiting_confirmation": self.awaiting_confirmation, "citation": self.citation}
+                "awaiting_confirmation": self.awaiting_confirmation, "citation": self.citation, "group": self.group}
 
 
 @dataclass
@@ -2870,7 +2871,8 @@ def evaluate(req: Any, ctx: Context, all_facts: CompanyProfile | None = None) ->
                       rationale="The tender text quoted for this could not be found word for word in the document, so check the clause first. "
                                 + row.rationale)
     row.citation = {"page": getattr(req, "page_number", None), "clause": getattr(req, "clause_ref", None),
-                    "snippet": getattr(req, "exact_snippet", None), "status": getattr(req, "citation_status", None)}
+                    "snippet": getattr(req, "exact_snippet", None), "status": getattr(req, "citation_status", None),
+                    "doc_id": str(doc) if (doc := getattr(req, "source_doc_id", None)) else None}
     if row.disqualifier and not getattr(req, "is_mandatory", True):
         row.disqualifier = None
     return row

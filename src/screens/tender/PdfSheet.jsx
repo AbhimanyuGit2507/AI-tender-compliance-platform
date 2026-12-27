@@ -32,11 +32,13 @@ export function usePageImage(tenderId, page, highlight, enabled = true, docId) {
 }
 
 /** Side sheet that shows one tender page as an image, with the cited text highlighted. */
-export function PdfSheet({ tenderId, pageCount, state, onClose, onPage }) {
+export function PdfSheet({ tenderId, pageCount: mainCount, documents = [], state, onClose, onPage }) {
   const open = Boolean(state);
   const page = state?.page || 1;
   const highlight = state?.highlight;
-  const { img, retry } = usePageImage(tenderId, page, highlight, open);
+  const doc = state?.docId && documents.find((d) => d.id === state.docId);
+  const pageCount = doc ? doc.page_count : mainCount;
+  const { img, retry } = usePageImage(tenderId, page, highlight, open, state?.docId);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -52,6 +54,7 @@ export function PdfSheet({ tenderId, pageCount, state, onClose, onPage }) {
   return (
     <Sheet open={open} onClose={onClose} title={pageCount ? tx('Page {page} of {total}', { page, total: pageCount }) : tx('Page {page}', { page })}>
       <div className="stack">
+        {doc && documents.length > 1 && <p className="small muted">{doc.filename}</p>}
         <div className="pdf-nav">
           <Button size="sm" icon={ChevronLeft} disabled={page <= 1} onClick={() => onPage(page - 1)}>{tx('Previous')}</Button>
           {highlight && <span className="small muted">{tx('Cited text is highlighted')}</span>}

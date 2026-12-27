@@ -42,6 +42,13 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-27.
 | The server refuses the first charge for an eligibility check when the company has no turnover, completed work, net worth or solvency (bid file: no GSTIN and no PAN), until the user says they want it anyway (`no_company_papers`, `credits.require_papers`). No button spends eligibility or bid file credits on one click: a dialog states the price and the balance first | A new user paid for a check that had nothing to compare with. |
 | Every fact the first read leaves blank is looked for once more on all pages (`services/second_look.py`), as part of the read. For older reads the user starts it, free (`POST /api/tenders/{id}/look-again`). What stays blank is shown as "not found", never as "not in the document" | On the free AI plan the first read sends only the most promising pages to the AI, so facts further back were reported missing. |
 | Finding words in a tender's pages is free (`GET /api/rag/{id}/find`); an answer from Ask costs 1 credit | Looking something up in one's own file must not cost anything. |
+| A tender deleted before any of its files was read gives its read back (credits, or the free read), and its queued files are not read | Nobody pays for a read that was never delivered. |
+| An import that brings no tender notice is refunded, even when a BOQ arrived. We wait about 7 minutes for the portal first, and the import can be repeated into the same tender | A BOQ alone has no dates, amounts or conditions. |
+| The first eligibility check is refused without a charge (409 `tender_not_ready`, `no_conditions`) while the tender is unread or states no condition. Repeating a paid check always works | There is nothing to check, so nothing to pay for. |
+| A corrigendum is compared only after every notice of the tender has been read | Otherwise accepting a change leaves the old condition active. |
+| One tap confirms only the details that are complete, replace nothing already saved, and are not contradicted by another paper; the rest are confirmed one by one | Setup must be quick, but a doubtful figure must still be looked at. |
+| We never make up a company name. Without one, Today asks for it | It is printed on bid papers. |
+| Every open payment order of the last 7 days is checked with Razorpay every 10 minutes (`services/open_orders.py`), and "your payment didn't finish" is never sent for an order that may be paid | A closed window or a lost webhook must not cost anyone their credits. |
 | Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |
 
 ## Week 0: emergency (ops, owner: you)
@@ -80,6 +87,21 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-27.
 - Every yes and no is kept in `consent_events` with its source and wording. Links in messages use the fallback site while `PUBLIC_APP_URL` does not open this app (`messages/links.py`).
 - Emails open an alert through `/find?alert=<id>`, which also works on an older web build.
 - Open, all outside the code: a sender domain with SPF, DKIM and DMARC; the Brevo webhook address from Admin > Messages > Delivery; a WhatsApp Business number, approved templates and billing in rupees.
+
+## End-to-end audit (27 December 2026)
+
+The whole product was walked as a new customer and the code behind each feature was read for faults; about 50 were fixed.
+
+- **Company papers:** all papers can be dropped at once. The server sorts them by what they say, reads scans and photos with Tesseract first (the vision model only when that is unclear), and proposes the details (`services/company_papers.py`, job `company_paper`, one at a time).
+- **Reading:** an English notice with a few pages in an old Hindi font gets those pages in real Hindi, free. When a model breaks its JSON another model repairs it, then another one reads those pages anew. A model that has used up its day no longer hides that the others only want less text at a time.
+- **Messages:** a campaign has one sender at a time and marks each person before sending; someone it was writing to when the server stopped is "unknown" and never written to again. Three days count from the real start; people without room are "late", the campaign is "Partly sent", and "Go on" tries failed and late people again. The old broadcast endpoint follows the same rules.
+- **Reminders and digests** keep a record per person in `email_logs.related_id`; a restart repeats nobody, and late reminders use that day's wording. An alert with no channel shows its matches in the app only. Suspended companies get no tips, digests or reminders. Campaigns and newsletters go only to confirmed addresses.
+- **Schedule:** a wrong hour in the settings is corrected and logged; one failing entry does not stop the others.
+- **Stress test:** 25 companies at once, 12% of AI answers broken or refused, the server killed half-way: no job stuck, no double charge, ledger equal to wallet for every company.
+- **Eligibility:** ways joined by "or" are one condition (`services/clause_choice.py`); a ladder of similar works that is still split disqualifies nobody while another way is met or may be. Lines nobody can meet or miss before bidding (terms after the award, advice, security deposit rates) and repeats leave the count, and papers to make with the bid stand apart (`services/clause_terms.py`). A condition that fails, or that the user answered, is never set aside.
+- **Empty reads:** pages that plainly ask something but gave no condition are read again by another model. When a read still finds none, the app does not offer the paid eligibility check.
+- **GSTIN:** the check character is tested when it is read or typed; a wrong one is never saved.
+- **Open:** visitors behind Vercel may share a rate limit (`TRUSTED_PROXY_HOPS`; setting it to 2 would let anyone forge an address, a shared secret header is the safe way). Digests still go to unconfirmed addresses. The newsletter confirmation link works on opening, so a mail scanner can press it.
 
 ## Phase 1: trustworthy core
 

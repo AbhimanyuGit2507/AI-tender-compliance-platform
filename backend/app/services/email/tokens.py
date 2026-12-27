@@ -47,7 +47,7 @@ def read_token(token: str, purpose: str, salt_lookup: Callable[[str], str]) -> s
         subject, token_purpose, expires = str(data["s"]), data["p"], int(data["e"])
     except Exception as exc:
         raise InvalidToken("malformed token") from exc
-    if not hmac.compare_digest(sig, _sign(body, salt_lookup(subject))):
+    if not hmac.compare_digest(sig.encode(), _sign(body, salt_lookup(subject)).encode()):  # bytes: a typed "é" is only a wrong signature
         raise InvalidToken("bad signature")
     if token_purpose != purpose:
         raise InvalidToken("wrong purpose")

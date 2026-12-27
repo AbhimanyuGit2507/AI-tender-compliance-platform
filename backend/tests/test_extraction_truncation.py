@@ -150,7 +150,7 @@ def _pdf() -> bytes:
     return out
 
 
-async def run_failing_ingestion(monkeypatch, complete_fn):
+async def run_failing_ingestion(monkeypatch, complete_fn, final_attempt=False):
     """Run the real job entry point for one NIT with a fake LLM; returns (tender, refund_rows, requirement_rows)."""
     from app.services.storage import get_storage_backend, make_storage_key
 
@@ -180,10 +180,10 @@ async def run_failing_ingestion(monkeypatch, complete_fn):
         db.add(doc)
         await db.commit()
 
-    # final_attempt=False: a truncated / invalid answer is not retried by the job queue; it fails now.
+    # final_attempt=False: a truncated answer is not retried by the job queue; it fails now.
     await ingestion.run_direct_ingestion(tenant_id=str(tenant_id), tender_id=str(tid), doc_id=str(doc.id),
                                          storage_key=key, filename="nit.pdf", doc_category="nit",
-                                         final_attempt=False)
+                                         final_attempt=final_attempt)
 
     async with db_session() as db:
         tender = await db.get(Tender, tid)

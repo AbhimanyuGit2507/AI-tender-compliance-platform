@@ -5,13 +5,14 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 PAISA = Decimal("0.01")
+MAX_VALUE = Decimal("1e15")
 _ONES = ("Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen "
          "Seventeen Eighteen Nineteen").split()
 _TENS = "- - Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety".split()
 
 
-def dec(value: Any) -> Decimal | None:
-    """An exact Decimal, or None for empty / unreadable input."""
+def exact(value: Any) -> Decimal | None:
+    """An exact Decimal of any size, or None for empty / unreadable input."""
     if value is None or value == "":
         return None
     try:
@@ -19,6 +20,12 @@ def dec(value: Any) -> Decimal | None:
     except InvalidOperation:
         return None
     return d if d.is_finite() else None
+
+
+def dec(value: Any) -> Decimal | None:
+    """The same for a value we calculate with: beyond MAX_VALUE it is no price, and would break every sum it is part of."""
+    d = exact(value)
+    return d if d is not None and d.copy_abs() <= MAX_VALUE else None
 
 
 def paise(value: Decimal) -> Decimal:

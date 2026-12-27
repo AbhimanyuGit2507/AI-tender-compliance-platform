@@ -18,7 +18,7 @@ let requests;
 
 const tender = (over = {}) => ({
   ...toTender({
-    id: 't1', title: 'Road work', status: 'ready', unlocked_stages: ['read'], costs: COSTS, bid_stage: 'new', summary: {},
+    id: 't1', title: 'Road work', status: 'ready', unlocked_stages: ['read'], costs: COSTS, bid_stage: 'new', summary: {}, requirements_count: 1,
     documents: [{ id: 'd1', filename: 'nit.pdf', status: 'done', category: 'nit' }], ...over,
   }),
   documents: [{ id: 'd1', filename: 'nit.pdf', status: 'done', category: 'nit' }],

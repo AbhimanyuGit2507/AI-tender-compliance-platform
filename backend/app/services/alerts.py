@@ -15,24 +15,26 @@ optional), fit ("1" = likely to qualify only), sort. An alert can also have:
 from __future__ import annotations
 
 import json
+import math
 import re
 import uuid
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import structlog
 from sqlalchemy import select
 
 from app.core.deadlines import closes, closing_text, now_india, parse_closing
-from app.models import SavedSearch, User
+from app.models import SavedSearch, Tenant, User
 from app.services import credits as credits_svc
 from app.services.email.tokens import make_token
 from app.services.memberships import role_in
 from app.services.messages import links
 from app.services.messages.control import get_control, is_on
+from app.services.messages.once import locks, was_mailed, was_whatsapped
 from app.services.messages.prefs import wants_email, wants_whatsapp
-from app.services.scheduler import today_ist
+from app.services.scheduler import IST, ist_date, today_ist
 from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
 
 logger = structlog.get_logger(__name__)
@@ -51,7 +53,11 @@ _RANK = {"QUALIFIED": 0, "NEEDS_REVIEW": 1, "NEEDS_PROFILE": 1, "DISQUALIFIED": 
 
 def _num(v: str) -> float | None:
     v = (v or "").strip()
-    return float(v) if v else None
+    if not v:
+        return None
+    if not math.isfinite(n := float(v)):  # "nan" and "inf" are numbers to Python
+        raise ValueError("not a number")
+    return n
 
 
 def items_of(value: str | None) -> list[str]:
@@ -109,7 +115,7 @@ def validate_filters(filters: dict[str, Any]) -> dict[str, str]:
             raise ValueError("value must look like 'min-max' in rupees")
         if None not in vals and vals[0] > vals[1]:
             raise ValueError("The lowest value is above the highest")
-    if "emd_max" in clean and not clean["emd_max"].isdigit():
+    if "emd_max" in clean and not re.fullmatch(r"[0-9]{1,15}", clean["emd_max"]):
         raise ValueError("The highest EMD must be a number of rupees")
     for k, most in LIST_KEYS.items():
         if k in clean:
@@ -228,18 +234,33 @@ async def select_new_matches(feed: ITRClient, search: SavedSearch, profile, **bi
 
 
 def _due(search: SavedSearch, user: User, slot: str, monday: bool) -> bool:
-    if slot == "afternoon":
-        return search.frequency == "twice"
     away = user.last_seen_at is not None and datetime.utcnow() - user.last_seen_at > timedelta(days=AWAY_DAYS)
+    if slot == "afternoon":
+        return search.frequency == "twice" and not away
     return monday if search.frequency == "weekly" or away else True
 
 
+def _wanted(search: SavedSearch, user: User) -> bool:
+    """An alert with no channel shows its matches in the app only. One with channels rests while the person has those switched off."""
+    if not search.email_digest and not search.whatsapp:
+        return True
+    return (search.email_digest and wants_email(user, "tender_alerts")) or (search.whatsapp and wants_whatsapp(user, "tender_alerts"))
+
+
 async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> dict[str, int]:
+    """The morning and the afternoon run one after the other: when both are late, the second finds the alerts already run."""
+    async with locks() as held:
+        await held.wait("daily_digest")
+        return await _run(payload)
+
+
+async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
     """
     One email (and WhatsApp message) per person with the new matches of all their alerts, then mark them seen.
     Each alert is a billed feed call. Companies that bought credits have all their alerts run. The others get their
     first alert, from a small number of paid calls a day that the admin sets (messages.control: free_alert_calls);
     alerts with the same filters share one call, and who waited longest goes first.
+    A job that starts again after a restart leaves out the alerts it already ran, and their calls stay counted.
     """
     from app.api.discovery import _load_vault_profile
     from app.services.email_service import get_email_service
@@ -250,33 +271,46 @@ async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> d
         logger.info("digest_skipped", feed=feed is not None)
         return {"users": 0, "emails": 0}
     slot = (payload or {}).get("slot") or "morning"
-    day = date.fromisoformat(payload["date"]) if payload and payload.get("date") else today_ist()
+    planned = bool(payload and payload.get("date"))
+    day = date.fromisoformat(payload["date"]) if planned else today_ist()
+    control = await get_control()
+    # The afternoon's own runs begin at its hour; anything earlier today was the morning's.
+    begins = datetime.combine(day, datetime.strptime(control.second_digest_hour if slot == "afternoon" else "00:00", "%H:%M").time(), IST)
+    begins = begins.astimezone(timezone.utc).replace(tzinfo=None)
+
+    def ran_already(s: SavedSearch) -> bool:
+        return planned and s.last_run_at is not None and s.last_run_at >= begins and ist_date(s.last_run_at) == day
 
     async with _session() as db:
         rows = (await db.execute(
             select(SavedSearch, User)
-            .join(User, User.id == SavedSearch.user_id)
-            .where(User.email.is_not(None), User.is_anonymous.is_(False))
+            .join(User, User.id == SavedSearch.user_id).join(Tenant, Tenant.id == SavedSearch.tenant_id)
+            .where(User.email.is_not(None), User.is_anonymous.is_(False), Tenant.is_active.is_(True))
             .order_by(SavedSearch.created_at)
         )).all()
         paying = set((await db.execute(credits_svc.customer_tenant_ids())).scalars())
     by_user: dict[tuple[uuid.UUID, uuid.UUID], list[SavedSearch]] = defaultdict(list)
     free: dict[uuid.UUID, tuple[tuple[uuid.UUID, uuid.UUID], SavedSearch]] = {}
     for s, u in rows:
-        if not ((s.email_digest and wants_email(u, "tender_alerts")) or (s.whatsapp and wants_whatsapp(u, "tender_alerts"))):
+        if not _wanted(s, u):
             continue
         if s.tenant_id in paying:
-            if _due(s, u, slot, day.weekday() == 0):
+            if _due(s, u, slot, day.weekday() == 0) and not ran_already(s):
                 by_user[(s.user_id, s.tenant_id)].append(s)
         elif s.tenant_id not in free:
             free[s.tenant_id] = ((s.user_id, s.tenant_id), s)
             if not _due(s, u, slot, day.weekday() == 0) or slot != "morning":
                 free[s.tenant_id] = None  # its first alert is not due now; the next one does not take its place
-    left = (await get_control()).free_alert_calls
+
+    def calls(s: SavedSearch) -> int:
+        return 1 + len(items_of((s.filters or {}).get("more_states")))
+
+    due_free = [x for x in free.values() if x]
+    left = control.free_alert_calls - sum({json.dumps(s.filters, sort_keys=True): calls(s) for _, s in due_free if ran_already(s)}.values())
     shared: set[str] = set()
-    for key, s in sorted((x for x in free.values() if x), key=lambda x: x[1].last_run_at or datetime.min):
+    for key, s in sorted((x for x in due_free if not ran_already(x[1])), key=lambda x: x[1].last_run_at or datetime.min):
         same = json.dumps([s.filters, _published_within(s)], sort_keys=True)
-        cost = 0 if same in shared else 1 + len(items_of((s.filters or {}).get("more_states")))
+        cost = 0 if same in shared else calls(s)
         if cost <= left:
             left -= cost
             shared.add(same)
@@ -285,14 +319,16 @@ async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> d
     emails = 0
     for (user_id, tenant_id), searches in by_user.items():
         try:
-            emails += await _digest_for_user(feed, user_id, tenant_id, [s.id for s in searches], _load_vault_profile, get_email_service())
+            emails += await _digest_for_user(feed, user_id, tenant_id, [s.id for s in searches], _load_vault_profile, get_email_service(),
+                                             f"digest:{user_id}:{tenant_id}:{day.isoformat()}:{slot}" if planned else None)
         except Exception as exc:  # one user's failure must not stop the others
             logger.error("digest_user_failed", user_id=str(user_id), error=str(exc)[:300])
     logger.info("digest_done", users=len(by_user), emails=emails)
     return {"users": len(by_user), "emails": emails}
 
 
-async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, email_svc) -> int:
+async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, email_svc, once: str | None = None) -> int:
+    """`once` names this person's digest of this run: found in the logs, it went out before a restart and is not sent again."""
     from app.services.jobs import _session
     async with _session() as db:
         user = await db.get(User, user_id)
@@ -302,7 +338,6 @@ async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, e
                                      .order_by(SavedSearch.created_at))).scalars().all()
         profile = await load_profile(db, tenant_id)
         ran: list[tuple[SavedSearch, list[dict[str, Any]], int]] = []
-        told: set[str] = set()  # a tender two alerts match is listed once
         for s in searches:
             try:
                 items, more = await select_new_matches(feed, s, profile)
@@ -310,46 +345,53 @@ async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, e
             except (TenderFeedError, ValueError) as exc:
                 logger.warning("digest_search_failed", search_id=str(s.id), error=str(exc)[:200])
 
-        def sections(channel: str) -> list[dict[str, Any]]:
-            told.clear()
+        def sections(chosen: list) -> list[dict[str, Any]]:
+            told: set[str] = set()  # a tender two alerts match is listed once in a message
             out = []
-            for s, items, more in ran:
+            for s, items, more in chosen:
                 fresh = [i for i in items if i["irn"] not in told]
                 told.update(i["irn"] for i in fresh)
-                if fresh and (s.email_digest if channel == "email" else s.whatsapp):
+                if fresh:
                     out.append({"name": s.name, "items": fresh, "more": more if more >= MORE_IS_TOO_MANY else 0,
                                 "edit_link": links.url(f"/find?alert={s.id}")})
             return out
 
-        sent = 0
-        mail = sections("email") if wants_email(user, "tender_alerts") else []
-        if mail:
+        sent, failed, reached = 0, set(), set()  # alerts whose message did not go out, and those whose did
+        by_mail = [r for r in ran if r[0].email_digest and wants_email(user, "tender_alerts")]
+        if mail := sections(by_mail):
             try:
-                res = await email_svc.send_tender_digest(user.email, mail, tenant_id=tenant_id)
+                res = {"success": True} if once and await was_mailed(db, "tender_digest", once) else \
+                    await email_svc.send_tender_digest(user.email, mail, tenant_id=tenant_id, related_id=once)
             except Exception as exc:
                 res = {"success": False, "error": str(exc)}
-            if not res.get("success"):
-                # Leave seen_irns/last_run_at alone so tomorrow's digest retries these matches.
+            if res.get("success"):
+                sent = 1
+            else:
                 logger.error("digest_email_failed", user_id=str(user_id), error=str(res.get("error"))[:300])
-                return 0
-            sent = 1
-        chat = sections("whatsapp") if wants_whatsapp(user, "tender_alerts") else []
-        if chat:
+            (reached if sent else failed).update(s.id for s, _, _ in by_mail)
+        # An alert whose email failed comes on both channels tomorrow.
+        by_chat = [r for r in ran if r[0].whatsapp and r[0].id not in failed and wants_whatsapp(user, "tender_alerts")]
+        if chat := sections(by_chat):
+            about = once or f"digest:{user_id}:{today_ist().isoformat()}"
             try:
                 from app.services.whatsapp_service import notify_user_whatsapp
                 first = chat[0]["items"][0]
-                await notify_user_whatsapp(
+                res = None if once and await was_whatsapped(db, about, user_id) else await notify_user_whatsapp(
                     user, "tender_digest_alert",
-                    [str(sum(len(x["items"]) for x in chat)), first["title"][:80], first["link"]],
-                    related_id=f"digest:{user_id}:{today_ist().isoformat()}")
+                    [str(sum(len(x["items"]) for x in chat)), first["title"][:80], first["link"]], related_id=about)
             except Exception as exc:
-                logger.warning("digest_whatsapp_failed", user_id=str(user_id), error=str(exc)[:200])
+                res = {"success": False, "error": str(exc)}
+            if res and not res.get("success"):  # for example this month's limit
+                logger.warning("digest_whatsapp_failed", user_id=str(user_id), error=str(res.get("error"))[:200])
+                failed.update(s.id for s, _, _ in by_chat)
         now = datetime.utcnow()
         for s, items, more in ran:
             s.new_count = len(items) + more
+            s.last_match_at = now if items else s.last_match_at
+            if items and s.id in failed - reached:
+                continue  # seen_irns and last_run_at stay as they are, so tomorrow's digest has these matches again
             if items:
                 s.seen_irns = ((s.seen_irns or []) + [i["irn"] for i in items])[-SEEN_CAP:]
-                s.last_match_at = now
             s.last_run_at = now
         await db.commit()
         return sent
@@ -376,7 +418,12 @@ def learn(filters: dict[str, Any], reason: str, *, value: float | None, state: s
     lo, _, hi = (f.get("value") or "-").partition("-")
     if reason in ("too_big", "too_small") and value:
         edge = str(int(value))
-        f["value"] = f"{lo}-{int(value) - 1}" if reason == "too_big" else f"{int(value) + 1}-{hi}"
+        # The email may be weeks old and the range narrower by now: an answer only ever narrows it.
+        low, high = _num(lo), _num(hi)
+        if reason == "too_big":
+            f["value"] = f"{lo}-{hi if high is not None and high < int(value) else int(value) - 1}"
+        else:
+            f["value"] = f"{lo if low is not None and low > int(value) else int(value) + 1}-{hi}"
         said = f"nothing {'of' if reason == 'too_big' else 'up to'} {_fmt_inr(float(edge))}{' or more' if reason == 'too_big' else ''}"
     elif reason == "place" and state:
         if f.get("state") == state or state in items_of(f.get("more_states")):

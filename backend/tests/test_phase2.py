@@ -66,11 +66,11 @@ class FakeEmail:
         self.digests: list[tuple[str, list]] = []
         self.reminders: list[tuple[str, list]] = []
 
-    async def send_tender_digest(self, to_email, sections, tenant_id=None):
+    async def send_tender_digest(self, to_email, sections, tenant_id=None, related_id=None):
         self.digests.append((to_email, sections))
         return {"success": True}
 
-    async def send_reminders_digest(self, to_email, items, tenant_id=None):
+    async def send_reminders_digest(self, to_email, items, tenant_id=None, related_id=None):
         self.reminders.append((to_email, items))
         return {"success": True}
 
@@ -190,7 +190,8 @@ async def test_daily_digest_selects_new_future_unseen_and_marks_seen(monkeypatch
                                                             SavedSearch.name == "Roads"))).scalar_one()
         muted = (await db.execute(select(SavedSearch).where(SavedSearch.tenant_id == tenant_id,
                                                             SavedSearch.name == "Muted"))).scalar_one()
-    assert roads.last_run_at is not None and len(roads.seen_irns) == 11 and muted.last_run_at is None
+    assert roads.last_run_at is not None and len(roads.seen_irns) == 11
+    assert muted.last_run_at is not None and muted.new_count == 13  # no channel: its matches show in the app only
 
     await alerts_svc.run_daily_digest({"date": "2026-12-17"})  # only the 2 left over
     mine = [s for to, s in fake.digests if to == email]
@@ -411,7 +412,7 @@ class FlakyEmail(FakeEmail):
         super().__init__()
         self.target, self.calls = None, 0
 
-    async def send_reminders_digest(self, to_email, items, tenant_id=None):
+    async def send_reminders_digest(self, to_email, items, tenant_id=None, related_id=None):
         if to_email != self.target:
             return {"success": True}
         self.calls += 1

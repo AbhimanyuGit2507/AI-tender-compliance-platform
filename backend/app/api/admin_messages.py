@@ -80,6 +80,8 @@ async def change_control(changes: dict[str, Any], request: Request, db: AsyncSes
     except ValidationError as exc:
         first = exc.errors()[0]
         raise _refuse(str(first["msg"]).removeprefix("Value error, ")) from None
+    except ValueError as exc:
+        raise _refuse(str(exc)) from None
     await _audit(db, request, admin, "messages_control", "control", changes)
     return new.model_dump()
 

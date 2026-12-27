@@ -308,13 +308,19 @@ async def test_whatsapp_status_is_honest_when_no_provider_is_connected():
 # ── Broadcast ──
 
 async def test_a_broadcast_reaches_each_person_once(monkeypatch):
+    from app.models import NewsletterSubscriber
+    from app.services.messages.segments import Person
     _, _, token = await company(role="superadmin")
     people = [f"b{n}_{uuid.uuid4().hex[:8]}@example.in" for n in range(3)]
     sent, bad = [], {people[1]}
 
-    async def segment(db, name):
-        return people
-    monkeypatch.setattr("app.api.admin._segment_recipients", segment)
+    async def segment(db, name, channel="email", audience=None):
+        return [Person(p, None, None, "") for p in people]
+    monkeypatch.setattr("app.services.messages.campaigns.people", segment)
+    monkeypatch.setattr("app.services.messages.limits.in_hours", lambda *a: True)
+    async with db_session() as db:
+        db.add_all([NewsletterSubscriber(email=p, is_active=True) for p in people])
+        await db.commit()
     monkeypatch.setattr(get_settings(), "brevo_api_key", "k")
 
     async def post(self, url, json=None, headers=None):

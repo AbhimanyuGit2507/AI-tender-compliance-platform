@@ -8,8 +8,10 @@ never re-queued after it has run (unlike jobs.enqueue, which re-queues done rows
 """
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 import structlog
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -46,9 +48,14 @@ def ist_date(dt: datetime | None) -> date | None:
     return now_ist(dt).date() if dt else None
 
 
-def _parse_hhmm(value: str) -> time:
-    h, _, m = (value or "").strip().partition(":")
-    return time(int(h), int(m or 0))
+@lru_cache
+def hhmm(name: str, value: str) -> str:
+    """The time in this setting as "HH:MM". One that is no time becomes our default, said once in the log."""
+    if found := re.fullmatch(r"([01]?\d|2[0-3])(?::([0-5]\d))?", (value or "").strip()):
+        return f"{int(found[1]):02d}:{found[2] or '00'}"
+    ours = type(get_settings()).model_fields[name].default
+    logger.warning("setting_is_not_a_time", setting=name, value=value, used=ours)
+    return ours
 
 
 async def enqueue_daily(db, kind: str, prefix: str, day: date) -> bool:
@@ -66,28 +73,40 @@ async def tick(now: datetime | None = None) -> list[str]:
     if not settings.scheduler_enabled:
         return []
     local = now_ist(now)
+    from app.services import open_orders
     from app.services.messages import campaigns, links
     from app.services.messages.control import get_control
-    await links.check_site()
+    try:
+        await links.check_site()
+    except Exception as exc:
+        logger.error("schedule_entry_failed", entry="site", error=str(exc)[:300])
     control = await get_control()  # the hours are the admin's (Admin > Messages)
+    nightly = hhmm("reconcile_hour_ist", settings.reconcile_hour_ist)
     schedule = (
         (KIND_DAILY_DIGEST, "digest", control.digest_hour),
         (KIND_DAILY_DIGEST, "digest-2", control.second_digest_hour),
         (KIND_DAILY_REMINDERS, "reminders", control.reminder_hour),
-        (KIND_LEDGER_RECONCILE, "ledger-reconcile", settings.reconcile_hour_ist),
+        (KIND_LEDGER_RECONCILE, "ledger-reconcile", nightly),
         (KIND_DAILY_LIFECYCLE, "lifecycle", control.lifecycle_hour),
-        (KIND_GUEST_CLEANUP, "guest-cleanup", settings.reconcile_hour_ist),
-        (KIND_VERDICT_REFRESH, "verdict-refresh", settings.reconcile_hour_ist),
+        (KIND_GUEST_CLEANUP, "guest-cleanup", nightly),
+        (KIND_VERDICT_REFRESH, "verdict-refresh", nightly),
     )
     if local.weekday() == 0:  # Mondays
         schedule += ((KIND_WEEKLY_SUMMARY, "weekly", control.weekly_hour),)
     from app.services.jobs import _session, wake
     created: list[str] = []
     async with _session() as db:
-        for kind, prefix, at in schedule:
-            if local.time() >= _parse_hhmm(at) and await enqueue_daily(db, kind, prefix, local.date()):
+        async def daily(kind: str, prefix: str) -> None:
+            if await enqueue_daily(db, kind, prefix, local.date()):
                 created.append(f"{prefix}:{local.date().isoformat()}")
-        await campaigns.start_due(db, now)
+        steps = [(prefix, lambda kind=kind, prefix=prefix: daily(kind, prefix)) for kind, prefix, at in schedule if f"{local:%H:%M}" >= at]
+        steps += [("campaigns", lambda: campaigns.start_due(db, now)), ("open_orders", lambda: open_orders.queue_check(db))]
+        for name, step in steps:
+            try:
+                async with db.begin_nested():
+                    await step()
+            except Exception as exc:  # one entry that fails must not hold up the others
+                logger.error("schedule_entry_failed", entry=name, error=str(exc)[:300])
         await db.commit()
     if created:
         logger.info("scheduled_jobs_enqueued", keys=created)

@@ -15,6 +15,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.services import clause_choice, clause_terms
 from app.services.clause_text import req_text, sentences
 from app.services.company_profile import CompanyProfile, CompanyWork, build_profile
 from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage, TenderView, emd_position, evaluate, experience_relief, reserved_for_mse
@@ -47,7 +48,8 @@ class Row:
 
     @property
     def mandatory(self) -> bool:
-        return bool(getattr(self.req, "is_mandatory", True))
+        """A condition or a paper the bid needs. Terms for the winner and repeated lines settle nothing."""
+        return bool(getattr(self.req, "is_mandatory", True)) and self.ev.group not in (clause_terms.TERM, clause_terms.REPEAT)
 
     @property
     def open(self) -> bool:
@@ -138,8 +140,10 @@ def assess(ctx: Context, all_facts: CompanyProfile | None = None, *, answers: di
            pending_changes: int = 0) -> Assessment:
     answers = answers or {}
     rows = []
-    for req in ctx.requirements:
-        ev = _with_answer(evaluate(req, ctx, all_facts), answers.get(getattr(req, "id", None)))
+    evs = clause_choice.settle(ctx.requirements, [evaluate(req, ctx, all_facts) for req in ctx.requirements], ctx)
+    evs = clause_terms.sort_out(ctx.requirements, evs, set(answers))
+    for req, ev in zip(ctx.requirements, evs):
+        ev = _with_answer(ev, answers.get(getattr(req, "id", None)))
         if ev.disqualifier and not getattr(req, "is_mandatory", True):
             ev = replace(ev, disqualifier=None)
         rows.append(Row(req, ev))
@@ -262,10 +266,9 @@ _ROUTES_FOR = {
 
 def path(a: Assessment, ways: list[dict]) -> list[dict]:
     """Every failed or open mandatory condition, worst first, with what would settle it."""
-    order = {"NON_COMPLIANT": 0, "MISSING": 1}
     usable = {w["key"] for w in ways if w["available"] == "yes"}
     out = []
-    for r in sorted(a.open_rows, key=lambda r: order.get(r.ev.status, 2)):
+    for r in sorted(a.open_rows, key=lambda r: (r.ev.status != "NON_COMPLIANT", clause_terms.weight(r.ev))):
         keys = _ROUTES_FOR.get(r.ev.kind, ("prebid",))
         out.append({
             "requirement_id": str(getattr(r.req, "id", "")), "title": getattr(r.req, "title", ""), "status": r.ev.status, **r.ev.details(),
@@ -298,12 +301,16 @@ _HEAD = {ELIGIBLE: "You can bid", NOT_ELIGIBLE: "Do not bid as things stand", OP
 def decision(a: Assessment, ctx: Context, today: date) -> dict:
     t = ctx.tender
     failed = [r for r in a.open_rows if r.ev.status == "NON_COMPLIANT"]
-    open_ = [r for r in a.open_rows if r.ev.status != "NON_COMPLIANT"]
+    papers = [r for r in a.rows if r.mandatory and r.ev.group == clause_terms.PAPER]
+    open_ = [r for r in a.open_rows if r.ev.status != "NON_COMPLIANT" and r.ev.group != clause_terms.PAPER]
+    open_.sort(key=lambda r: clause_terms.weight(r.ev))
     own = [r for r in a.rows if r.mandatory and r.ev.user_answer and r.ev.status == "COMPLIANT"]
     reasons = [{"text": f"{getattr(r.req, 'title', '')}: {_reason(r.ev)}", "requirement_id": str(getattr(r.req, "id", "")), "tone": "bad"} for r in failed]
     reasons += [{"text": h, "requirement_id": None, "tone": "warn"} for h in a.holds]
     reasons += [{"text": f"{getattr(r.req, 'title', '')}: {r.ev.how_to_fix or r.ev.rationale}", "requirement_id": str(getattr(r.req, "id", "")),
                  "tone": "warn"} for r in open_]
+    if n := sum(1 for r in papers if r.open):
+        reasons.append({"text": f"{n} paper{'s' if n > 1 else ''} to prepare for this bid. The bid file makes or lists {'them' if n > 1 else 'it'}.", "requirement_id": None, "tone": "warn"})
     if not reasons:
         met = [r for r in a.rows if r.mandatory and r.ev.status in RESOLVED]
         first = sorted(met, key=lambda r: r.ev.kind not in ("turnover", "similar_work", "bid_capacity"))
@@ -316,8 +323,9 @@ def decision(a: Assessment, ctx: Context, today: date) -> dict:
     security = t.estimated_inr * t.pbg_percent / 100 if t.estimated_inr and t.pbg_percent else None
     return {
         "verdict": a.verdict, "headline": "Closed" if days is not None and days < 0 else _HEAD[a.verdict],
-        "failed_count": len(failed), "open_count": len(open_), "met_count": sum(1 for r in a.rows if r.mandatory and not r.open),
-        "total_count": sum(1 for r in a.rows if r.mandatory), "self_confirmed_count": len(own),
+        "failed_count": len(failed), "open_count": len(open_), "met_count": sum(1 for r in a.rows if r.mandatory and not r.open and r.ev.group != clause_terms.PAPER),
+        "total_count": sum(1 for r in a.rows if r.mandatory) - len(papers), "paper_count": len(papers),
+        "self_confirmed_count": len(own),
         "days_left": days, "closing_on": t.bid_date.isoformat() if t.bid_date else None,
         "money": {"emd_inr": t.emd_inr, "emd_exempt": emd == "exempt", "emd_maybe_exempt": emd in ("unknown", "not_stated"),
                   "tender_fee_inr": fee, "performance_security_inr": security, "performance_security_percent": t.pbg_percent,

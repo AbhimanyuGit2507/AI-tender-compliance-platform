@@ -66,7 +66,7 @@ class InviteCreate(BaseModel):
 
 async def _send(db: AsyncSession, invite: TenantInvite, token: str, user: CurrentUser) -> dict:
     """Email the link. It is also returned once to the inviter, who may share it when email is not set up."""
-    company = (await db.execute(select(Tenant.name).where(Tenant.id == invite.tenant_id))).scalar_one()
+    company = (await db.execute(select(Tenant.name).where(Tenant.id == invite.tenant_id))).scalar_one() or "their company"
     inviter = await db.get(User, user.user_id)
     url = f"{get_settings().public_app_url.rstrip('/')}/invite?token={token}"
     sent = await get_email_service().send_team_invite(invite.email, company, inviter.display_name or inviter.email or "",
@@ -80,7 +80,7 @@ async def invite_member(body: InviteCreate, db: AsyncSession = Depends(get_db), 
     email = body.email.strip().lower()
     if not (await db.execute(select(User.email_verified).where(User.id == user.user_id))).scalar_one():
         raise HTTPException(status_code=403, detail={"code": "email_not_verified",
-                                                     "message": "Sign in once with an email code to confirm your address, then invite people."})
+                                                     "message": "Confirm your email first: open Billing and press Confirm email. Then invite people."})
     people = (await memberships.people_by_company(db, [user.tenant_id]))[user.tenant_id]
     if email in {(p.email or "").lower() for p in people}:
         raise HTTPException(status_code=409, detail={"code": "already_member", "message": f"{email} already works in this company."})
@@ -134,7 +134,7 @@ class InviteToken(BaseModel):
 async def preview_invite(body: InviteToken, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_registered_user)):
     email = (await db.execute(select(User.email).where(User.id == user.user_id))).scalar_one()
     invite = await memberships.open_invite(db, body.token, email)
-    company = (await db.execute(select(Tenant.name).where(Tenant.id == invite.tenant_id))).scalar_one()
+    company = (await db.execute(select(Tenant.name).where(Tenant.id == invite.tenant_id))).scalar_one() or "their company"
     inviter = await db.get(User, invite.invited_by) if invite.invited_by else None
     return {"company_name": company, "role": invite.role, "expires_at": iso_z(invite.expires_at),
             "invited_by": (inviter.display_name or inviter.email) if inviter else None}

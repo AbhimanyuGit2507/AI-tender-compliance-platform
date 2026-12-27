@@ -5,6 +5,7 @@ import { FileText, Printer, Receipt, Wallet } from 'lucide-react';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Notice, SkeletonList, useToast } from '../ui';
 import { DEFAULT_COSTS, invalidateBilling, useCredits, useLedger, usePlans, useTender, useVault, useWallet } from '../data/hooks';
 import { useInvoice } from '../data/company';
+import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { startRazorpayCheckout } from '../services/razorpay';
 import { LANGUAGE_COSTS } from '../data/tender';
@@ -403,6 +404,21 @@ export default function Billing() {
   const resumeCost = resumeTender.data?.costs?.[resume?.action] ?? { ...costs, language: languageCosts.language }[resume?.action];
   const resumeLabel = resume && ACTION_LABELS[resume.action];
 
+  // The bank can confirm after the window is closed. We ask a few times now; the server keeps asking after that.
+  const lookAgain = async () => {
+    for (const wait of [3, 10, 25, 50]) {
+      await new Promise((r) => { setTimeout(r, wait * 1000); });
+      const r = await api.checkOpenOrders().catch(() => null);
+      if (r?.credited) {
+        invalidateBilling(qc);
+        refreshUser?.();
+        toast('Payment received. Your credits are added.');
+        setResult({ tone: 'pass', added: 0, invoiceNo: null });
+        return;
+      }
+    }
+  };
+
   const onPay = (plan, id, packCredits, price) => {
     const v = vault.data || {};
     setResult(null);
@@ -419,16 +435,18 @@ export default function Billing() {
         invalidateBilling(qc);
         refreshUser?.();
         const added = Number(res?.creditsAdded) || 0;
+        if (!added) lookAgain();
         toast(added ? `Paid. ${formatCredits(added)} added.` : 'Paid. Your balance is updating.');
         setResult({ tone: 'pass', added, invoiceNo: res?.invoiceNo || null });
       },
-      onError: (msg) => {
+      onError: (msg, { opened = true } = {}) => {
         setPayingId(null);
-        setResult({ tone: 'fail', message: msg });
+        setResult({ tone: 'fail', message: msg, opened });
       },
       onDismiss: () => {
         setPayingId(null);
-        setResult({ tone: 'info', message: 'Payment cancelled. You weren’t charged.' });
+        setResult({ tone: 'info', message: 'The payment window was closed. If money left your account, the credits come by themselves in a few minutes.' });
+        lookAgain();
       },
     });
   };
@@ -473,9 +491,13 @@ export default function Billing() {
         )}
         {result?.tone === 'fail' && (
           <Notice tone="fail">
-            <strong>Payment didn’t go through.</strong> {result.message}{' '}
-            If money left your account, the credits are added once the bank confirms the payment. If they don’t show within an
-            hour, email <a href={`mailto:${SUPPORT}`}>{SUPPORT}</a> with your payment reference.
+            <strong>{result.opened ? 'Payment didn’t go through.' : 'The payment didn’t start.'}</strong> {result.message}{' '}
+            {result.opened ? (
+              <>
+                If money left your account, the credits are added once the bank confirms the payment. If they don’t show within an
+                hour, email <a href={`mailto:${SUPPORT}`}>{SUPPORT}</a> with your payment reference.
+              </>
+            ) : 'Nothing was charged.'}
           </Notice>
         )}
         {result?.tone === 'info' && <Notice>{result.message}</Notice>}

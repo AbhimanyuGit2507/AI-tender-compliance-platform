@@ -50,7 +50,7 @@ describe('AskTab', () => {
     expect(screen.queryByText(/\[7\]/)).toBeNull(); // a marker with no source behind it is never shown
     expect(screen.getByRole('button', { name: 'Is there MSE relief?' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Show source 1' }));
-    expect(openPage).toHaveBeenCalledWith(14, CITE.snippet);
+    expect(openPage).toHaveBeenCalledWith(14, CITE.snippet, 'd1');
   });
 
   it('a BOQ row is named as such and does not open a page', async () => {

@@ -35,12 +35,22 @@ from app.services.whatsapp_service import get_whatsapp_service, normalize_indian
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
 
-STOP_KEYWORDS = {"stop", "unsubscribe", "cancel", "optout", "opt out", "ruk", "roko", "band", "band karo", "रोको", "बंद", "बंद करो", "थांबवा", "બંધ"}
+STOP_KEYWORDS = {"stop", "unsubscribe", "cancel", "optout", "opt out", "ruk", "ruko", "roko", "band", "रोको", "बंद", "थांबवा", "બંધ"}
+STOP_MAX_WORDS = 6  # "Stop all these messages please"; a longer text that begins with "band" is about something else
 START_KEYWORDS = {"start", "subscribe", "optin", "opt in"}
 ASK_KEYWORDS = {"due", "help", "tenders", "मदद"}
+_EDGES = ".,;:!?…।'\"“”‘’()*_-"
 _START_CODE = re.compile(r"^start\s+([a-z0-9]{8})$")
 HELP_TEXT = ("Write DUE to see which of your tenders close next, or STOP to stop these messages. "
              "Choose what you get in Settings on BidBharo.")
+
+
+def _command(text: str) -> str:
+    """The message as a command: small letters, one space, no punctuation around words. A short text that begins with a stop word is "stop"."""
+    words = [w for w in (w.strip(_EDGES) for w in text.lower().split()) if w not in ("", "please", "pls", "plz")]
+    if words and len(words) <= STOP_MAX_WORDS and (words[0].replace("-", "") in STOP_KEYWORDS or " ".join(words[:2]) in STOP_KEYWORDS):
+        return "stop"
+    return " ".join(words)
 
 
 class ChannelPreferencesUpdate(BaseModel):
@@ -239,9 +249,9 @@ async def receive_whatsapp_webhook(request: Request, db: AsyncSession = Depends(
     updated = 0
     for raw_from, raw_text, message_id in messages:
         phone = normalize_indian_phone(raw_from if raw_from.startswith("+") else f"+{raw_from}")
-        command = raw_text.strip().lower()
+        command = _command(raw_text)
         code = _START_CODE.match(command)
-        if not phone or not (code or command in STOP_KEYWORDS | START_KEYWORDS | ASK_KEYWORDS) or not await _first_time(db, message_id):
+        if not phone or not (code or command in {"stop"} | START_KEYWORDS | ASK_KEYWORDS) or not await _first_time(db, message_id):
             continue
         if command in ASK_KEYWORDS:
             await _answer(db, phone, command)

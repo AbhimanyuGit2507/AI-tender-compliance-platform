@@ -51,7 +51,7 @@ from app.services.money_parse import format_inr
 from app.services.nit_facts import Fact, NitFacts, amount_on_pages, date_on_pages, date_uses, find_facts, labels_of_amount, pages_worth_tables, same_amount
 from app.services.search_text import tsvector
 from app.services.extraction.schemas import ExtractionSchemaError, parse_header, parse_requirements
-from app.services import language_pages, language_read, pace, progress, second_look, tender_language
+from app.services import clause_choice, language_pages, language_read, pace, progress, second_look, tender_language
 from app.services.jobs import JobYield, let_others_first
 from app.services.progress import Progress
 from app.services.llm_router import (
@@ -116,10 +116,14 @@ class TenderFacts:
 
 
 NO_READABLE_TEXT_MSG = "It looks like a scanned copy, so there is no text to read. Upload the PDF or Word file downloaded from the tender portal."
+PDF_LOCKED_MSG = "This PDF is locked with a password. Save a copy without the password and upload that."
+PDF_DAMAGED_MSG = "This PDF is damaged and can't be opened. Download it again from the tender portal and upload the new copy."
+CORRIGENDUM_PENDING_MSG = "We are looking for what this corrigendum changes."  # also marks the file until that is done
 BOQ_EMPTY_MSG = "No bill of quantities was found in this file. Check that it is the BOQ sheet from the tender portal."
 # Only these categories describe the tender itself; BOQ/corrigendum/annexure files are never
 # run through the "is this a tender?" classifier (it would mark the whole tender invalid).
 PRIMARY_DOC_CATEGORIES = ("nit", "tender", "technical", "financial")
+BOQ_NAME = re.compile(r"boq|bill", re.I)
 AI_UNAVAILABLE_MSG = "AI service unavailable while analysing this document. Your credits were refunded; please retry later."
 AI_BUSY_MSG = ("Our AI service has reached its limit for the moment, so this tender could not be read. "
                "Your credits were refunded. Press Read again in a while: we continue from where it stopped.")
@@ -444,6 +448,17 @@ def _says_nothing(raw: str) -> bool:
     return isinstance(data, dict) and not any(v not in (None, "", [], {}) for v in data.values())
 
 
+_ASKS = re.compile(
+    r"\b(?:bidder|tenderer|contractor|agency|firm|applicant)s?\s+(?:shall|should|must|has\s+to|have\s+to)\s+(?:also\s+)?"
+    r"(?:have|submit|upload|furnish|possess|produce|enclose|be\s+registered)\b|annual\s+turnover|similar\s+(?:nature\s+of\s+)?works?\b"
+    r"|eligibility\s+criteria|solvency\s+certificate", re.I)
+
+
+def asks_something(texts: list[str]) -> bool:
+    """These pages plainly ask something of the bidder, so an answer without a single condition is a wrong one."""
+    return sum(len(_ASKS.findall(t or "")) for t in texts) >= 2
+
+
 async def look_again(db: AsyncSession, tender: Tender) -> list[str]:
     """
     Look for the facts a tender still lacks on every page of its notice (services/second_look.py), for a tender read before
@@ -524,6 +539,7 @@ class IngestionEngine:
     MAX_EMBEDDED_CHUNKS = 600  # the rest stay searchable by words (embedding is slow on a small server)
 
     progress: Progress | None = None       # set by the caller that shows it to the user
+    _asked: dict[str, tuple[str, str]] | None = None  # answer -> (the question, the model that wrote it)
     _answers: dict[str, list] | None = None  # AI answers of this file so far; a retry does not ask for them again
     _answers_for: str | None = None
     language: str | None = None            # set when this file is read in an Indian language; None = the ordinary read
@@ -645,6 +661,8 @@ class IngestionEngine:
             written = await asyncio.to_thread(language_pages.sample, page_irs, file_content, is_pdf)
             if not await self._settle_language(tender_row, doc_id, written.code if written else None, wants_facts):
                 return {"waiting": True, "pages": len(page_irs)}
+        if is_pdf and not self.language:
+            page_irs = await asyncio.to_thread(language_pages.convert_old_fonts, page_irs, file_content)
         read_key = language_read.artifact_key(file_sha256, self.language)
         if self.language:
             _report("Reading the notice in its language", 40)
@@ -710,7 +728,8 @@ class IngestionEngine:
                         ocr_and_llm_ms=int((time.monotonic() - t_extracted) * 1000), pages=len(page_irs))
             # Only a complete read is reusable. A partial one is stored as a page count, never as content.
             complete = coverage["pages_read"] == coverage["pages_total"] and not (
-                tender_facts and (tender_facts.extraction_failed or not tender_facts.title))
+                tender_facts and (tender_facts.extraction_failed or not tender_facts.title
+                                  or (not tender_facts.raw_requirements and asks_something(await self._all_in_english(page_texts)))))
             await self._save_artifact(
                 file_sha256=read_key,
                 mime_type=self._mime(filename),
@@ -726,7 +745,7 @@ class IngestionEngine:
         # ── Step 8: Update tender metadata from extracted facts ───────
         page_index = PageIndex(page_texts)
         if tender_facts:
-            tender_facts.citations = verify_fact_citations(tender_facts.citations, page_index)
+            tender_facts.citations = {k: {**c, "doc_id": str(doc_id)} for k, c in verify_fact_citations(tender_facts.citations, page_index).items()}
         if tender_facts and tender_facts.title:
             await self._update_tender_from_facts(tender_id, tender_facts, doc_category=doc_category, doc_id=doc_id)
         else:  # nothing new to say about the tender: whatever an earlier file established stays
@@ -750,7 +769,7 @@ class IngestionEngine:
                     chunks=chunk_count)
         if chunk_count == 0:
             raise IngestionUserError(NO_READABLE_TEXT_MSG)
-        if doc_category == "boq":  # a BOQ sent as a PDF or Word file
+        if doc_category == "boq" or (wants_facts and BOQ_NAME.search(filename)):  # a BOQ sent as a PDF or Word file, or inside the notice
             page_tables = [p.tables for p in page_irs]
             if sniff_format(file_content, filename) == "pdf":  # reading the text looked for tables on a few pages only
                 page_tables = await asyncio.to_thread(self._pdf_tables, file_content)
@@ -761,7 +780,7 @@ class IngestionEngine:
         req_count = 0
         if tender_facts and tender_facts.raw_requirements:
             req_count = await self._persist_requirements(
-                tender_facts.raw_requirements,
+                clause_choice.join([dict(r) for r in tender_facts.raw_requirements if isinstance(r, dict)], page_texts),
                 tenant_id=tenant_id,
                 tender_id=tender_id,
                 doc_id=doc_id,
@@ -1033,7 +1052,12 @@ class IngestionEngine:
         except ImportError:
             import fitz
 
-        doc = fitz.open(stream=content, filetype="pdf")
+        try:
+            doc = fitz.open(stream=content, filetype="pdf")
+        except fitz.FileDataError as exc:
+            raise IngestionUserError(PDF_DAMAGED_MSG) from exc
+        if doc.needs_pass:
+            raise IngestionUserError(PDF_LOCKED_MSG)
         total_pages = len(doc)
         extract_bboxes_limit = 300
         self._plan(pages=total_pages, tables=min(4, total_pages), scans=0, facts=max(2, total_pages // 6), index=max(1, total_pages // 6))
@@ -1297,16 +1321,25 @@ class IngestionEngine:
         async def read_batch(batch: list[tuple[int, str]]) -> list[dict]:
             async with gate:
                 answers = await self._call_split_on_length(build, batch, tenant_id, tender_id)
+                found = [r for a in answers for r in await self._parse_or_repair(a, parse, tenant_id, tender_id)]
+                if not found and asks_something(await self._all_in_english([text for _, text in batch])):
+                    # Also when a repaired answer lost its list. Another model reads these pages once more.
+                    logger.warning("extraction_no_conditions_asking_anew", pages=[n for n, _ in batch][:20])
+                    writer = (self._asked or {}).get(answers[0], (None, None))[1]
+                    for a in answers:
+                        await self._forget_answer(a)
+                    with without_model(writer):
+                        answers = await self._call_split_on_length(build, batch, tenant_id, tender_id)
+                    found = [r for a in answers for r in await self._parse_or_repair(a, parse, tenant_id, tender_id)]
                 rows: list[dict] = []
-                for a in answers:
-                    for r in await self._parse_or_repair(a, parse, tenant_id, tender_id):
-                        row = r.model_dump()
-                        if not self.language:
-                            row.pop("meaning_en", None)
-                        # One numeric column is stored: rupees for money thresholds, else the plain number with its unit.
-                        if r.numeric_value_inr is not None:
-                            row["numeric_value"], row["unit"] = r.numeric_value_inr, "rupee"
-                        rows.append(row)
+                for r in found:
+                    row = r.model_dump()
+                    if not self.language:
+                        row.pop("meaning_en", None)
+                    # One numeric column is stored: rupees for money thresholds, else the plain number with its unit.
+                    if r.numeric_value_inr is not None:
+                        row["numeric_value"], row["unit"] = r.numeric_value_inr, "rupee"
+                    rows.append(row)
                 return rows
 
         results = await _all_or_none(*(read_batch(b) for b in self._batches(pages)))
@@ -1510,6 +1543,7 @@ class IngestionEngine:
             content, finish = self._answers[key]
             return LLMResponse(content=content, model_id="saved", tier=LLMTier.FAST_TEXT, input_tokens=0, output_tokens=0,
                                latency_ms=0, cost_inr=0.0, provider="saved", finish_reason=finish)
+        question = prompt
         if self._small_limit():
             prompt += _COMPACT
 
@@ -1535,6 +1569,7 @@ class IngestionEngine:
                 logger.warning("extraction_empty_not_confirmed", model=resp.model_id)
         if resp.finish_reason != "length":
             await self._keep_answer(key, resp)
+            self._asked = {**(self._asked or {}), resp.content: (question, resp.model_id)}
         return resp
 
     async def _call_split_on_length(self, build_prompt, pages, tenant_id, tender_id, depth: int = 0) -> list[str]:
@@ -1565,19 +1600,27 @@ class IngestionEngine:
         except ExtractionSchemaError as first:
             logger.warning("extraction_schema_error_repairing", error=str(first)[:300])
             await self._forget_answer(raw)
+            question, writer = (self._asked or {}).get(raw, (None, None))
             repair = (
                 f"Your previous answer could not be parsed: {first}.\n"
                 "Return the same content as ONE valid JSON object only (no prose, no code fences).\n\n"
                 f"PREVIOUS ANSWER:\n{(raw or '')[:12000]}"
             )
-            resp = await self._llm_json(repair, tenant_id, tender_id)
-            if resp.finish_reason == "length":
-                raise LLMTruncatedError("repair answer truncated (finish_reason=length)")
-            try:
-                return parse(resp.content)
-            except ExtractionSchemaError:  # a second failure fails this attempt
-                await self._forget_answer(resp.content)
-                raise
+            # A model that breaks its JSON breaks it again: another one repairs it, and if that fails too, another one
+            # reads those pages anew. One bad answer must not throw the whole tender away.
+            for prompt in (repair, question):
+                with without_model(writer):
+                    resp = await self._llm_json(prompt, tenant_id, tender_id)
+                if resp.finish_reason == "length":
+                    raise LLMTruncatedError("repair answer truncated (finish_reason=length)")
+                try:
+                    return parse(resp.content)
+                except ExtractionSchemaError as again:
+                    await self._forget_answer(resp.content)
+                    if prompt is question or question is None:
+                        raise
+                    logger.warning("extraction_repair_failed_asking_anew", error=str(again)[:300], model=resp.model_id)
+                    writer = resp.model_id
 
     # ── Chunking with cross-references ───────────────────────────────
 
@@ -1973,7 +2016,13 @@ async def fail_tender_and_refund(tenant_id: uuid.UUID, tender_id: uuid.UUID, mes
         tender = await db.get(Tender, tender_id)
         if tender is None:
             return
-        if tender_language.state_of(tender).get("reread"):  # it was read before: that read stays, only the extra goes back
+        reread = tender_language.state_of(tender).get("reread")
+        await db.execute(  # nothing will look for the changes of a corrigendum any more
+            update(TenderDocument)
+            .where(TenderDocument.tender_id == tender_id, TenderDocument.processing_error == CORRIGENDUM_PENDING_MSG)
+            .values(processing_error=None if reread else "Its changes were not looked for, because the tender notice could not be read.")
+        )
+        if reread:  # it was read before: that read stays, only the extra goes back
             await tender_language.reread_failed(db, tender, reason)
             return
         await db.execute(
@@ -1988,7 +2037,7 @@ async def fail_tender_and_refund(tenant_id: uuid.UUID, tender_id: uuid.UUID, mes
             **(tender.summary_jsonb or {}),
             "error": message,
             # Frontend reads summary.credits_refunded (0 when the daily free pass paid, or already refunded)
-            "credits_refunded": int(refunded) + int((tender.summary_jsonb or {}).get("credits_refunded") or 0),
+            "credits_refunded": int(refunded) or int((tender.summary_jsonb or {}).get("credits_refunded") or 0),
         }
 
 
@@ -2008,7 +2057,8 @@ async def fail_document(tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid
             .values(processing_status="error", processing_error=message[:500]).returning(TenderDocument.doc_category)
         )).scalar_one_or_none()
         stands_alone = category in PRIMARY_DOC_CATEGORIES or await _is_primary_doc(db, tender_id, doc_id)
-        failed = stands_alone and not await IngestionEngine(db)._other_primary_doc(tender_id, doc_id)
+        failed = stands_alone and not await _notice_to_come(db, tender_id, doc_id) and not (
+            await IngestionEngine(db)._other_primary_doc(tender_id, doc_id))
         if not failed:
             await tender_language.settle(db, tender_id)
             left = (await db.execute(select(TenderDocument.id).where(
@@ -2018,6 +2068,37 @@ async def fail_document(tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid
                 await db.execute(update(Tender).where(Tender.id == tender_id, Tender.status.in_(("pending", "processing"))).values(status="ready"))
     if failed:
         await fail_tender_and_refund(tenant_id, tender_id, message, reason)
+    else:
+        await detect_pending_corrigenda(tenant_id, tender_id, besides=doc_id)
+
+
+async def _notice_to_come(db: AsyncSession, tender_id: uuid.UUID, besides: uuid.UUID) -> bool:
+    """A notice of this tender still waits to be downloaded or read. `besides`: the file (or import) that asks."""
+    from app.services import jobs as jobs_svc
+
+    unread = select(TenderDocument.id).where(
+        TenderDocument.tender_id == tender_id, TenderDocument.id != besides, TenderDocument.doc_category.in_(PRIMARY_DOC_CATEGORIES),
+        TenderDocument.processing_status.in_(("queued", "processing", tender_language.WAITING))).limit(1)
+    return (await db.execute(unread)).first() is not None or await jobs_svc.notice_to_come(db, tender_id, PRIMARY_DOC_CATEGORIES, besides)
+
+
+async def detect_pending_corrigenda(tenant_id: uuid.UUID, tender_id: uuid.UUID, besides: uuid.UUID, texts: dict[uuid.UUID, str] | None = None) -> None:
+    """
+    Look for the changes of every corrigendum read so far, once no notice is left to read: a change can only point at a
+    condition of the notice when that condition is known. `texts`: full text of a file that was read just now.
+    """
+    from app.core.database import db_session
+
+    async with db_session() as db:
+        if await _notice_to_come(db, tender_id, besides):
+            return
+        waiting = (await db.execute(select(TenderDocument.id).where(
+            TenderDocument.tender_id == tender_id, TenderDocument.processing_status == "done",
+            TenderDocument.processing_error == CORRIGENDUM_PENDING_MSG).order_by(TenderDocument.created_at, TenderDocument.filename))).scalars().all()
+        found = {d: (texts or {}).get(d) or "\n".join((await db.execute(select(KnowledgeChunk.content).where(
+            KnowledgeChunk.doc_id == d).order_by(KnowledgeChunk.chunk_index))).scalars()) for d in waiting}
+    for doc_id, text in found.items():
+        await _run_corrigendum_detection(tenant_id, tender_id, doc_id, text)
 
 
 async def _run_corrigendum_detection(tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid.UUID,
@@ -2026,7 +2107,7 @@ async def _run_corrigendum_detection(tenant_id: uuid.UUID, tender_id: uuid.UUID,
     from app.core.database import db_session
     from app.services.corrigendum_detector import detect_corrigendum_changes
 
-    note = None
+    note, count = None, 0
     try:
         async with db_session() as db:
             count = await detect_corrigendum_changes(db, tenant_id, tender_id, doc_id, text)
@@ -2037,10 +2118,9 @@ async def _run_corrigendum_detection(tenant_id: uuid.UUID, tender_id: uuid.UUID,
     except Exception as exc:
         logger.warning("corrigendum_detection_failed", tender_id=str(tender_id), error=str(exc))
         note = "Changes could not be detected for this corrigendum."
-    if note:
-        async with db_session() as db:
-            await db.execute(update(TenderDocument).where(TenderDocument.id == doc_id).values(processing_error=note))
-    elif "count" in locals() and count > 0:
+    async with db_session() as db:
+        await db.execute(update(TenderDocument).where(TenderDocument.id == doc_id).values(processing_error=note))
+    if count:
         await _notify_corrigendum_safe(tenant_id, tender_id, count)
 
 
@@ -2075,7 +2155,7 @@ async def _notify_tender_ready_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID) 
         for u in users:
             await email_svc.send_tender_ready_alert(
                 u.email,
-                tenant.name if tenant else "your company",
+                (tenant.name if tenant else "") or "your company",
                 tender.title,
                 int(tender.readiness_score or 0),
                 tender_id,
@@ -2122,7 +2202,7 @@ async def _notify_corrigendum_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID, c
         for u in users:
             await email_svc.send_corrigendum_alert(
                 u.email,
-                tenant.name if tenant else "your company",
+                (tenant.name if tenant else "") or "your company",
                 tender.title,
                 f"Corrigendum ({change_count} update{'s' if change_count != 1 else ''})",
                 summary,
@@ -2218,6 +2298,9 @@ async def run_direct_ingestion(
                 publish_tender_progress_sync(tender_id=tender_id, step="needs_language", percent=100, extra={"done": True})
                 return result
 
+            if is_corrigendum and not result.get("is_invalid_doc"):
+                await engine._update_doc_status(d_uuid, "done", CORRIGENDUM_PENDING_MSG)
+
             # Eligibility is a paid stage: it runs only via POST /api/compliance/{id}/check. A new document
             # on a tender whose eligibility is already paid re-runs it for free (re-running a paid stage is free).
             if not result.get("is_invalid_doc"):
@@ -2231,6 +2314,8 @@ async def run_direct_ingestion(
                         logger.warning("eligibility_rerun_skipped", tender_id=tender_id, error=str(comp_err))
 
             primary = await _is_primary_doc(db, t_uuid, d_uuid)
+            if primary and doc_category not in PRIMARY_DOC_CATEGORIES:  # a BOQ alone makes the tender only when no notice follows
+                primary = not await _notice_to_come(db, t_uuid, d_uuid)
             if primary and not result.get("is_invalid_doc"):
                 # e.g. a BOQ-only upload never sets the tender status itself
                 await db.execute(
@@ -2252,8 +2337,7 @@ async def run_direct_ingestion(
             async with db_session() as db:
                 await tender_language.settle(db, t_uuid, result.get("language"))
 
-        if is_corrigendum and not result.get("is_invalid_doc"):
-            await _run_corrigendum_detection(tenant_uuid, t_uuid, d_uuid, engine.last_text)
+        await detect_pending_corrigenda(tenant_uuid, t_uuid, besides=d_uuid, texts={d_uuid: engine.last_text})
 
         if live.files_done + 1 >= live.files_total:
             progress.end("read", tender_id)
@@ -2276,6 +2360,10 @@ async def run_direct_ingestion(
         raise
     except Exception as exc:
         import traceback
+        async with db_session() as db:
+            if await db.get(Tender, t_uuid) is None:  # deleted while it was being read: nothing to try again
+                progress.end("read", tender_id)
+                return None
         if isinstance(exc, IngestionUserError):
             user_msg, reason = str(exc), "ingestion_no_text" if str(exc) == NO_READABLE_TEXT_MSG else "ingestion_unsupported"
         elif isinstance(exc, LLMUnavailableError):
@@ -2288,8 +2376,9 @@ async def run_direct_ingestion(
             user_msg, reason = "Processing failed. Please re-upload the document.", "ingestion_error"
         logger.error("direct_ingestion_failed", doc_id=doc_id, tender_id=tender_id, error=str(exc),
                      traceback=traceback.format_exc(), final_attempt=final_attempt)
-        # A truncated / malformed answer is deterministic for this input: retrying the job would repeat it.
-        if not final_attempt and not isinstance(exc, (IngestionUserError, LLMTruncatedError, ExtractionSchemaError)):
+        # A truncated answer is the same for this input every time. A malformed one is not: another model may answer, and
+        # only that part is asked again (the good answers are kept).
+        if not final_attempt and not isinstance(exc, (IngestionUserError, LLMTruncatedError)):
             async with db_session() as db:
                 await db.execute(
                     update(TenderDocument).where(TenderDocument.id == d_uuid)

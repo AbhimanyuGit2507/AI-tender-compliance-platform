@@ -21,7 +21,7 @@ function Documents({ t }) {
     .map((d) => (typeof d === 'string' ? { name: d } : { name: d.name || d.title || d.document, page: d.page || d.page_number }));
   const fromReqs = t.requirements
     .filter((r) => r.is_mandatory && !r.is_superseded && /doc|legal|registration|certif/i.test(r.category || ''))
-    .map((r) => ({ name: r.title, page: r.page_number, snippet: r.exact_snippet, clause: r.clause_ref, citeStatus: r.citation_status }));
+    .map((r) => ({ name: r.title, page: r.page_number, snippet: r.exact_snippet, clause: r.clause_ref, citeStatus: r.citation_status, docId: r.source_doc_id }));
   const seen = new Set();
   const rows = [...listed, ...fromReqs].filter((r) => {
     const k = r.name?.toLowerCase().trim();
@@ -70,7 +70,7 @@ function Documents({ t }) {
               {r.doc && <p className="xsmall faint">{r.doc.filename}{r.doc.expiry_date ? tx(' · valid until {expiry_date}', { expiry_date: formatDate(r.doc.expiry_date) }) : ''}</p>}
             </div>
             {/* Pages are shown only when verified against the document text. */}
-            <CitationChip page={r.page} clause={r.clause} snippet={r.snippet} status={r.citeStatus} />
+            <CitationChip page={r.page} clause={r.clause} snippet={r.snippet} status={r.citeStatus} docId={r.docId} />
             {['missing', 'expired'].includes(r.status) && <Button as={Link} to="/company/documents" size="sm" variant="ghost">{r.status === 'expired' ? tx('Replace') : tx('Upload')}</Button>}
           </div>
         ))}

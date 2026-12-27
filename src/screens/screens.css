@@ -42,6 +42,8 @@ a.t-row:hover .t-title { color: var(--navy); }
 .setup-item + .setup-item { border-top: 1px solid var(--rule); }
 .setup-check { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--rule-strong); display: grid; place-items: center; flex: none; }
 .setup-check svg { width: 13px; height: 13px; }
+.setup-item:has(.setup-body) { flex-wrap: wrap; }
+.setup-body { width: 100%; padding-left: calc(22px + var(--s-3)); }
 .setup-item.done .setup-check { background: var(--pass); border-color: var(--pass); color: #fff; }
 .setup-item.done .setup-label { color: var(--ink-3); text-decoration: line-through; }
 
@@ -113,6 +115,7 @@ a.t-row:hover .t-title { color: var(--navy); }
   .t-row { grid-template-columns: 1fr; padding: var(--s-3) var(--s-4); }
   .t-side { flex-flow: row wrap; align-items: center; justify-content: space-between; text-align: left; }
   .attention-item, .setup-item { padding: var(--s-3) var(--s-4); }
+  .setup-body { padding-left: 0; }
   .why { padding: 0 var(--s-4) var(--s-4); }
 }
 

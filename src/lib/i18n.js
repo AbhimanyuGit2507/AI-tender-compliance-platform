@@ -78,6 +78,7 @@ const COUNT = {
   point: [msg('{n} point'), msg('{n} points')],
   place: [msg('{n} place'), msg('{n} places')],
   check: [msg('{n} check'), msg('{n} checks')],
+  detail: [msg('{n} detail'), msg('{n} details')],
 };
 const grouped = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
 

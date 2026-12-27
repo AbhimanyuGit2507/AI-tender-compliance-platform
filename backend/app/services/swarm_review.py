@@ -92,7 +92,7 @@ class ParallelSwarmReviewBoard:
 
         tenant_res = await self.db.execute(select(Tenant).where(Tenant.id == self.tenant_id))
         tenant = tenant_res.scalar_one_or_none()
-        company_name = tenant.name if tenant else "M/s Bidder Organization"
+        company_name = (tenant.name if tenant else "") or "M/s Bidder Organization"
 
         reqs_res = await self.db.execute(
             select(TenderRequirement).where(TenderRequirement.tender_id == self.tender_id)

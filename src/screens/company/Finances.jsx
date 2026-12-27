@@ -4,7 +4,7 @@ import { Button, Field, IconButton, Notice, Term, useToast } from '../../ui';
 import { useUpdateVault } from '../../data/hooks';
 import { formatINRShort, parseINR } from '../../lib/format';
 import {
-  amountError, amountPreview, amountText, currentFyEnd, fyLabel, useServerForm, useUnsavedWarning,
+  amountError, amountPreview, amountText, currentFyEnd, followServer, fyLabel, same, useServerForm, useUnsavedWarning,
 } from './shared';
 import { MoneyField } from './MoneyField';
 
@@ -35,6 +35,15 @@ function toForm(v) {
     savedResults: Object.keys(result).map(Number),
     savedYears: saved.map((r) => r.year),
   };
+}
+
+/** Years are matched by their year, so a turnover confirmed above appears in a form that is being edited. */
+export function mergeFinances(form, base, server) {
+  const byYear = (f) => new Map(f.rows.map((r) => [r.year, r]));
+  const [was, now] = [byYear(base), byYear(server)];
+  const rows = form.rows.map((r) => (now.has(r.year) && (same(r, was.get(r.year)) || (!was.has(r.year) && !r.amount)) ? now.get(r.year) : r));
+  const extra = server.rows.filter((r) => r.amount && !was.get(r.year)?.amount && !rows.some((x) => x.year === r.year));
+  return { ...followServer(form, base, server), rows: [...rows, ...extra] };
 }
 
 function validate(f) {
@@ -80,7 +89,7 @@ function toPayload(f) {
 
 export default function Finances({ vault }) {
   const server = useMemo(() => toForm(vault), [vault]);
-  const { form, setForm, dirty, reset } = useServerForm(server);
+  const { form, setForm, dirty, reset } = useServerForm(server, mergeFinances);
   const [tried, setTried] = useState(false);
   const [saveError, setSaveError] = useState(null);
   const save = useUpdateVault();

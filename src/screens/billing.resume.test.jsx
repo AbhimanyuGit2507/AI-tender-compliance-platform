@@ -45,6 +45,17 @@ describe('Billing resume after 402', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('says nothing was charged when the payment never started, and not when it may have been', async () => {
+    checkout.mockImplementation((o) => o.onError('Payments are off.', { opened: false }));
+    renderWithProviders(<Billing />, { route });
+    await userEvent.click(screen.getByRole('button', { name: /pay/i }));
+    expect(await screen.findByText(/nothing was charged/i)).toBeInTheDocument();
+    checkout.mockImplementation((o) => o.onError('The bank declined it.'));
+    await userEvent.click(screen.getByRole('button', { name: /pay/i }));
+    expect(await screen.findByText(/if money left your account/i)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing was charged/i)).toBeNull();
+  });
+
   it('ignores an unsafe next', () => {
     renderWithProviders(<Billing />, { route: '/billing?next=%2F%2Fevil.com&action=read' });
     expect(screen.queryByText(/you need/i)).toBeNull();

@@ -33,7 +33,7 @@ export function BidFileTab({ t }) {
   if (!unlocked) {
     return (
       <div className="stack">
-        {!t.unlocked.includes('eligibility') && (
+        {!t.unlocked.includes('eligibility') && !t.noConditions && (
           <Notice tone="info">{tx('Check eligibility first, so you don’t prepare a bid you can’t submit.')}</Notice>
         )}
         <Paywall

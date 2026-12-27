@@ -27,6 +27,11 @@ describe('toTender', () => {
 
 describe('nextAction', () => {
   const t = (over) => toTender({ ...base, ...over });
+  it('does not sell a check when the read found no condition', () => {
+    expect(nextAction(t({ unlocked_stages: ['read'], requirements_count: 0 }))).toBeNull();
+    expect(nextAction(t({ unlocked_stages: ['read', 'bid_file'], requirements_count: 0 })).key).toBe('download');
+    expect(nextAction(t({ unlocked_stages: ['read', 'eligibility'], requirements_count: 0 })).key).toBe('bid_file');
+  });
   it('follows the paid stages in order', () => {
     expect(nextAction(t({ status: 'processing' })).key).toBe('wait');
     expect(nextAction(t({ status: 'error' })).key).toBe('reupload');

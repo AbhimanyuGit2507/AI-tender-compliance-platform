@@ -84,11 +84,28 @@ def _engine(llm) -> IngestionEngine:
 
 
 @pytest.mark.asyncio
-async def test_schema_error_repairs_once_then_raises():
-    llm = _SeqLLM(["{bad", "{still bad"])
+async def test_schema_error_is_repaired_then_asked_anew_then_raises():
+    llm = _SeqLLM(["{bad", "{still bad", "{worse"])
     with pytest.raises(ExtractionSchemaError):
         await _engine(llm)._extract_tender_facts([(1, "NIT page")])
-    assert sum("could not be parsed" in p for p in llm.prompts) == 1
+    assert sum("could not be parsed" in p for p in llm.prompts) == 1 and llm.prompts[2] == llm.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_part_two_models_garble_is_read_anew_by_another():
+    """One broken answer of a small helper model failed a whole 25-page works tender (27 Dec 2026)."""
+    from app.services.llm_router import _avoided
+    models = iter(["small", "small-2", "big", "big"])
+    llm, avoided = _SeqLLM(["{bad", "{still bad", json.dumps({"title": "Road"}), json.dumps({"raw_requirements": []})]), []
+
+    async def complete(*a, **k):
+        avoided.append(_avoided.get())
+        r = await _SeqLLM.complete(llm, *a, **k)
+        r.model_id = next(models)
+        return r
+    llm.complete = complete
+    facts = await _engine(llm)._extract_tender_facts([(1, "NIT page")])
+    assert facts.title == "Road" and avoided[:3] == [None, "small", "small-2"]
 
 
 @pytest.mark.asyncio
@@ -102,8 +119,10 @@ async def test_schema_error_repaired_on_second_try():
 async def test_schema_error_fails_read_and_refunds(monkeypatch):
     from tests.test_extraction_truncation import run_failing_ingestion
 
-    llm = _SeqLLM(["{bad", "{still bad"])
-    tender, refunds, reqs = await run_failing_ingestion(monkeypatch, llm.complete)
+    with pytest.raises(ExtractionSchemaError):  # the job is tried again first: another model may answer then
+        await run_failing_ingestion(monkeypatch, _SeqLLM(["{bad", "{still bad", "{worse"]).complete)
+    llm = _SeqLLM(["{bad", "{still bad", "{worse"])
+    tender, refunds, reqs = await run_failing_ingestion(monkeypatch, llm.complete, final_attempt=True)
     assert tender.status == "error" and refunds == 1 and reqs == 0
 
 
@@ -150,3 +169,25 @@ async def test_non_nit_document_never_overwrites_nit_values():
     assert t.authority == "CPWD" and t.title == "Upload title"
     assert t.summary_jsonb["bid_validity_days"] == 90 and t.summary_jsonb["location"] == "Pune"
     assert t.summary_jsonb["tender_category"] == "Works"
+
+
+_ASKING = "The bidder shall submit the PAN card.\nAverage annual turnover of the last three years shall be at least Rs. 5 crore."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ['{"raw_requirements": []}', '{"raw_requirements": [{"title": "PAN" "x"'])
+async def test_pages_that_ask_something_are_read_again_when_no_condition_came_back(first):
+    """A repair that loses the list answers just as emptily as a lazy model. The tender then showed "no conditions"."""
+    good = json.dumps({"raw_requirements": [{"category": "document", "title": "PAN card", "exact_snippet": "The bidder shall submit the PAN card.", "page_number": 1}]})
+    answers = [first, *(['{"raw_requirements": []}'] if "x" in first else []), good]
+    llm = _SeqLLM(answers)
+    rows = await _engine(llm)._extract_requirements([(1, _ASKING)])
+    assert [r["title"] for r in rows] == ["PAN card"] and not llm.contents
+
+
+@pytest.mark.asyncio
+async def test_pages_without_conditions_are_not_read_twice():
+    llm = _SeqLLM(['{"raw_requirements": []}'])
+    assert await _engine(llm)._extract_requirements([(1, "Name of work: road. General conditions of the contract apply.")]) == []
+    llm = _SeqLLM(['{"raw_requirements": []}'] * 2)
+    assert await _engine(llm)._extract_requirements([(1, _ASKING)]) == [] and not llm.contents  # asked once more, then believed

@@ -7,7 +7,7 @@ export const BUCKETS = [
   { id: 'missing', title: msg('Missing company paper'), hint: msg('Add the paper, then re-check. Re-checking is free.') },
   { id: 'check', title: msg('Check yourself'), hint: msg('We couldn’t decide these from the tender and your papers. Read the clause.') },
   { id: 'met', title: msg('Met'), hint: msg('Your company papers satisfy these.') },
-  { id: 'na', title: msg('Not applicable'), hint: msg('Doesn’t apply to this bid, or changed by a corrigendum.') },
+  { id: 'na', title: msg('Terms, repeats and what doesn’t apply'), hint: msg('Terms for after the award, lines the tender repeats, and what doesn’t apply to you.') },
 ];
 
 const BUCKET_OF = {

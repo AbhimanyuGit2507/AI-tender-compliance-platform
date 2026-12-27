@@ -27,7 +27,7 @@ function closing(d) {
 }
 
 /** Go / no-go: the answer, the three reasons that matter, the money and how sure we are. */
-export function Decision({ verdict, decision: d, actions }) {
+export function Decision({ verdict, decision: d, fee, actions }) {
   const tr = useTr();
   const [tone, label] = CONFIDENCE[d.confidence.level] || CONFIDENCE.low;
   const m = d.money;
@@ -57,7 +57,7 @@ export function Decision({ verdict, decision: d, actions }) {
               {m.emd_maybe_exempt && <span className="xsmall faint co-line">{tx('You may be exempt. See the EMD condition.')}</span>}
             </dd>
           </div>
-          <div><dt>{tx('Tender fee')}</dt><dd>{m.tender_fee_inr == null ? tx('Not found') : formatINRShort(m.tender_fee_inr)}</dd></div>
+          <div><dt>{tx('Tender fee')}</dt><dd>{m.tender_fee_inr == null ? fee || tx('Not found') : formatINRShort(m.tender_fee_inr)}</dd></div>
           {m.performance_security_inr != null && (
             <div><dt>{tx('{security}, if you win', { security: <Term k="pbg">{tx('Performance security')}</Term> })}</dt><dd>{tx('About {performance_security_inr}', { performance_security_inr: formatINRShort(m.performance_security_inr) })}</dd></div>
           )}
@@ -133,57 +133,79 @@ export function ClauseReading({ reading }) {
   );
 }
 
+function PathRow({ p, byKey, tenderId, sectionFor }) {
+  const tr = useTr();
+  const [tone, label] = STATUS[p.status] || ['warn', tx('You need to check')];
+  const [to, cta] = sectionFor(p.kind);
+  const c = p.citation || {};
+  return (
+    <li key={p.requirement_id} className="stack-sm">
+      <div className="row-between">
+        <span className="strong">{tr(p.title)}</span>
+        <Badge tone={tone}>{tx(label)}</Badge>
+      </div>
+      <dl className="vd-need">
+        {p.need && <div><dt>{tx('Tender needs')}</dt><dd>{tr(p.need)}</dd></div>}
+        <div>
+          <dt>{tx('You have')}</dt>
+          <dd>{p.have || tx('Not in your papers')}{p.shortfall?.text && <span className="shortfall">{p.shortfall.text}</span>}</dd>
+        </div>
+      </dl>
+      {p.confirmable && <ClauseText snippet={c.snippet} unread={p.unread} />}
+      {p.confirmable && <ClauseReading reading={p.reading} />}
+      {p.how_to_fix && <p className="small">{tr(p.how_to_fix)}</p>}
+      {p.routes.map((k) => byKey[k] && (
+        <p key={k} className="small vd-route">
+          <span className="strong">{tr(byKey[k].title)}: </span>{tr(byKey[k].text)}{' '}
+          {byKey[k].snippet && <CitationChip page={byKey[k].page} clause={byKey[k].clause} snippet={byKey[k].snippet} status={byKey[k].page ? 'verified' : null} />}
+        </p>
+      ))}
+      <div className="row">
+        {p.awaiting_confirmation
+          ? <Button as={Link} to="/company/details" size="sm" variant="primary">{tx('Confirm your details')}</Button>
+          : !p.clause_unclear && !(p.unread?.length && p.have) && <Button as={Link} to={to} size="sm">{tx(cta)}</Button>}
+        <CitationChip page={c.page} clause={c.clause} snippet={c.snippet} status={c.status} docId={c.doc_id} />
+      </div>
+      {p.confirmable && <AnswerButtons tenderId={tenderId} requirementId={p.requirement_id} />}
+    </li>
+  );
+}
+
 /** Each condition still in the way, worst first, with what settles it. */
 export function PathToEligible({ tenderId, path, routes, sectionFor }) {
-  const tr = useTr();
   const byKey = Object.fromEntries(routes.map((r) => [r.key, r]));
+  const conditions = path.filter((p) => p.group !== 'paper');
+  const papers = path.filter((p) => p.group === 'paper');
+  const rows = (list) => (
+    <ol className="vd-path ledger">
+      {quickTogether(list).map((p) => <PathRow key={p.requirement_id} p={p} byKey={byKey} tenderId={tenderId} sectionFor={sectionFor} />)}
+    </ol>
+  );
   return (
-    <section className="panel" aria-labelledby="vd-path">
-      <div className="panel-head">
-        <div>
-          <h2 id="vd-path">{tx('What stands between you and eligible')} <span className="muted small">({path.length})</span></h2>
-          <p className="xsmall muted">{tx('Settle each one. Updating your papers and checking again is free.')}</p>
-        </div>
-      </div>
-      <ol className="vd-path ledger">
-        {quickTogether(path).map((p) => {
-          const [tone, label] = STATUS[p.status] || ['warn', tx('You need to check')];
-          const [to, cta] = sectionFor(p.kind);
-          const c = p.citation || {};
-          return (
-            <li key={p.requirement_id} className="stack-sm">
-              <div className="row-between">
-                <span className="strong">{tr(p.title)}</span>
-                <Badge tone={tone}>{tx(label)}</Badge>
-              </div>
-              <dl className="vd-need">
-                {p.need && <div><dt>{tx('Tender needs')}</dt><dd>{tr(p.need)}</dd></div>}
-                <div>
-                  <dt>{tx('You have')}</dt>
-                  <dd>{p.have || tx('Not in your papers')}{p.shortfall?.text && <span className="shortfall">{p.shortfall.text}</span>}</dd>
-                </div>
-              </dl>
-              {p.confirmable && <ClauseText snippet={c.snippet} unread={p.unread} />}
-              {p.confirmable && <ClauseReading reading={p.reading} />}
-              {p.how_to_fix && <p className="small">{tr(p.how_to_fix)}</p>}
-              {p.routes.map((k) => byKey[k] && (
-                <p key={k} className="small vd-route">
-                  <span className="strong">{tr(byKey[k].title)}: </span>{tr(byKey[k].text)}{' '}
-                  {byKey[k].snippet && <CitationChip page={byKey[k].page} clause={byKey[k].clause} snippet={byKey[k].snippet} status={byKey[k].page ? 'verified' : null} />}
-                </p>
-              ))}
-              <div className="row">
-                {p.awaiting_confirmation
-                  ? <Button as={Link} to="/company/details" size="sm" variant="primary">{tx('Confirm your details')}</Button>
-                  : !p.clause_unclear && !(p.unread?.length && p.have) && <Button as={Link} to={to} size="sm">{tx(cta)}</Button>}
-                <CitationChip page={c.page} clause={c.clause} snippet={c.snippet} status={c.status} />
-              </div>
-              {p.confirmable && <AnswerButtons tenderId={tenderId} requirementId={p.requirement_id} />}
-            </li>
-          );
-        })}
-      </ol>
-    </section>
+    <>
+      {conditions.length > 0 && (
+        <section className="panel" aria-labelledby="vd-path">
+          <div className="panel-head">
+            <div>
+              <h2 id="vd-path">{tx('What stands between you and eligible')} <span className="muted small">({conditions.length})</span></h2>
+              <p className="xsmall muted">{tx('Settle each one. Updating your papers and checking again is free.')}</p>
+            </div>
+          </div>
+          {rows(conditions)}
+        </section>
+      )}
+      {papers.length > 0 && (
+        <details className="panel bucket">
+          <summary className="panel-head">
+            <div>
+              <h2>{tx('Papers to prepare for this bid')} <span className="muted small">({papers.length})</span></h2>
+              <p className="xsmall muted">{tx('These do not decide if you qualify. The bid file makes or lists them for you.')}</p>
+            </div>
+          </summary>
+          {rows(papers)}
+        </details>
+      )}
+    </>
   );
 }
 

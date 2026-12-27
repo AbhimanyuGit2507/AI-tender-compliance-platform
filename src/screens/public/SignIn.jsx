@@ -110,11 +110,12 @@ export default function SignIn({ mode = 'login' }) {
         if (params.get('download') === '1') {
           try { await api.downloadTenderBrief(mig?.primary_tender_id || g.id); } catch { /* the brief is also on the tender */ }
         }
-      } catch {
-        /* the trial tender stays unclaimed; the user can upload it again */
+        clearGuestTender();
+      } catch (err) {
+        // Gone or already someone's: forget it. Anything else is tried again at the next sign-in.
+        if ([404, 409, 410].includes(err?.status)) clearGuestTender();
       }
     }
-    clearGuestTender();
     await refreshUser();
     navigate(dest || '/today', { replace: true });
   }

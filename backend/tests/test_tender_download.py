@@ -312,6 +312,7 @@ async def test_the_document_discount_is_used_once(portal):
     irn = _irn()
     await _download(headers, irn)
     first = (await _analyse(headers, irn)).json()
+    await _finish_analysis(tenant_id, first["tender_id"])  # deleted before that, the read and its discount come back
     await _delete(headers, first["tender_id"])
 
     assert (await _view(headers, irn)).json()["read_cost"] == 15

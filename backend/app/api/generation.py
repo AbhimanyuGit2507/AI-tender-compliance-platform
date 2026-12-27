@@ -162,7 +162,7 @@ async def _notify_ready(db: AsyncSession, user: CurrentUser, tender: Tender, doc
         u = await db.get(User, user.user_id)
         tenant = await db.get(Tenant, user.tenant_id)
         if u and u.email and not u.is_anonymous:
-            await get_email_service().send_bid_package_ready_alert(u.email, tenant.name if tenant else "your company", tender.title, tender.id, tenant_id=user.tenant_id)
+            await get_email_service().send_bid_package_ready_alert(u.email, (tenant.name if tenant else "") or "your company", tender.title, tender.id, tenant_id=user.tenant_id)
             base = get_settings().public_app_url.rstrip("/")
             await notify_user_whatsapp(u, "bid_package_ready", [tender.title[:80], f"{base}/tenders/{tender.id}/overview"], related_id=f"bid_package:{doc_id}")
     except Exception as exc:

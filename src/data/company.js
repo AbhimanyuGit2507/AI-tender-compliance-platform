@@ -13,13 +13,7 @@ export const qkx = {
 export function useSaveProject() {
   const invalidate = useCompanyChanged();
   return useMutation({
-    // The API has no update endpoint: an edit adds the new version first, then removes the old one,
-    // so a failure never loses the work.
-    mutationFn: async ({ id, data }) => {
-      const created = await api.addCompanyProject(data);
-      if (id) await api.deleteCompanyProject(id);
-      return created;
-    },
+    mutationFn: ({ id, data }) => (id ? api.changeCompanyProject(id, data) : api.addCompanyProject(data)),
     onSettled: invalidate,
   });
 }
@@ -34,16 +28,17 @@ export function useUploadCompanyDoc() {
   const invalidate = useCompanyChanged();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ file, category, docType, replaceId }) => {
-      const doc = await api.uploadCompanyDocument(file, category, docType);
-      if (replaceId) await api.deleteCompanyDocument(replaceId);
-      return doc;
-    },
+    mutationFn: ({ file, category, docType, replaceId, later }) => api.uploadCompanyDocument(file, category, docType, { replaceId, later }),
     onSettled: () => {
       invalidate();
       qc.invalidateQueries({ queryKey: qk.credits }); // daily document-read counter
     },
   });
+}
+
+export function useChangeDocKind() {
+  const invalidate = useCompanyChanged();
+  return useMutation({ mutationFn: ({ id, docType }) => api.changeCompanyDocumentKind(id, docType), onSettled: invalidate });
 }
 
 export function useDeleteCompanyDoc() {

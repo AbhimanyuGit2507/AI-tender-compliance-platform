@@ -10,7 +10,7 @@ import re
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from app.services.bidpack.money import dec, group, paise, percent_words, rupees_words
+from app.services.bidpack.money import dec, exact, group, paise, percent_words, rupees_words
 
 BASES = ("item", "percentage", "lump_sum")
 HUNDRED = Decimal(100)
@@ -23,6 +23,12 @@ def item_sort_key(item_no: str | None) -> tuple:
     return (not parts, tuple((0, int(p), "") if p.isdigit() else (1, 0, p.lower()) for p in parts))
 
 
+def _number(value: Any) -> Decimal | None:
+    if exact(value) is not None and dec(value) is None:
+        raise ValueError("This number is too large.")
+    return dec(value)
+
+
 def clean_pricing(raw: dict | None) -> dict:
     """Only the fields we know, as strings. Raises ValueError with a plain message for bad input."""
     raw = raw or {}
@@ -31,7 +37,7 @@ def clean_pricing(raw: dict | None) -> dict:
         if raw["basis"] not in BASES:
             raise ValueError("Choose item rate, percentage rate or lump sum.")
         out["basis"] = raw["basis"]
-    pct = dec(raw.get("percent"))
+    pct = _number(raw.get("percent"))
     if raw.get("percent") not in (None, "") and pct is None:
         raise ValueError("The percentage must be a number.")
     if pct is not None:
@@ -43,7 +49,7 @@ def clean_pricing(raw: dict | None) -> dict:
         out["percent"], out["direction"] = str(abs(pct)), direction
     for k in ("lump_sum", "estimate", "gst_percent"):
         if raw.get(k) not in (None, ""):
-            v = dec(raw[k])
+            v = _number(raw[k])
             if v is None or v < 0 or (k == "gst_percent" and v > HUNDRED):
                 raise ValueError("Enter a positive number.")
             out[k] = str(v)
@@ -53,7 +59,7 @@ def clean_pricing(raw: dict | None) -> dict:
         out["gst_mode"] = raw["gst_mode"]
     costs = {}
     for k in (*COST_FIELDS, "overhead_percent", "margin_percent"):
-        v = dec((raw.get("costs") or {}).get(k))
+        v = _number((raw.get("costs") or {}).get(k))
         if v is not None:
             if v < 0:
                 raise ValueError("Costs cannot be negative.")

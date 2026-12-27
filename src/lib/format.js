@@ -57,6 +57,23 @@ export function formatDateTime(value) {
   return `${date}, ${time}`;
 }
 
+/** "03/01/2026 (16.00 Hrs)" as "2026-01-03T16:00:00": the day comes first in Indian notices. Anything else stays null. */
+export function noticeDate(text) {
+  const m = /^\s*(\d{1,2})[/.-](\d{1,2})[/.-](20\d{2})(?:[\s,(]*(?:at\s*)?(\d{1,2})[.:](\d{2})\s*(?:hrs?\.?|hours?)?[\s)]*)?$/i.exec(text || '');
+  if (!m || +m[1] < 1 || +m[1] > 31 || +m[2] < 1 || +m[2] > 12 || +(m[4] || 0) > 23 || +(m[5] || 0) > 59) return null;
+  const two = (n) => String(n).padStart(2, '0');
+  return `${m[3]}-${two(m[2])}-${two(m[1])}T${two(m[4] || 0)}:${m[5] || '00'}:00`;
+}
+
+/** Years as people say them: 0.12 is 45 days, 0.5 is 6 months. The server keeps two decimals, so days are rounded to 5. */
+export function periodOf(years) {
+  if (years >= 1 && Math.abs(years * 4 - Math.round(years * 4)) < 0.01) return { unit: 'year', n: years };
+  const months = years * 12;
+  if (Math.round(months) >= 1 && Math.abs(months - Math.round(months)) <= 0.13) return { unit: 'month', n: Math.round(months) };
+  if (years < 1) return { unit: 'day', n: Math.max(1, Math.round((years * 365) / 5) * 5) };
+  return { unit: 'year', n: Math.round(years * 100) / 100 };
+}
+
 /** "14 Dec 2026" */
 export function formatDate(value) {
   const d = toDate(value);

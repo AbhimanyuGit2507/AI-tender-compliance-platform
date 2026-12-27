@@ -9,14 +9,15 @@ from datetime import UTC, datetime
 import uuid
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from html import escape
 
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.messages import LABELS, page
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.rate_limiter import rate_limiter
@@ -40,10 +41,6 @@ class SubscribeRequest(BaseModel):
     name: str | None = Field(None, max_length=255)
     company: str | None = Field(None, max_length=255)
     source: str = Field("landing_page", max_length=64)
-
-
-class UnsubscribeRequest(BaseModel):
-    token: str | None = None  # from the link in a newsletter email; an email address alone is refused
 
 
 class UpdatePreferencesRequest(BaseModel):
@@ -152,12 +149,7 @@ async def confirm_newsletter(token: str, db: AsyncSession = Depends(get_db)):
 
 
 async def _perform_unsubscribe(token: str | None, db: AsyncSession) -> None:
-    if not token:
-        raise HTTPException(status_code=400, detail={"code": "token_required"})
-    try:
-        clean_email = read_token(token, UNSUBSCRIBE_PURPOSE, _no_salt)
-    except InvalidToken:
-        raise HTTPException(status_code=400, detail={"code": "invalid_token"})
+    clean_email = _subject(token, UNSUBSCRIBE_PURPOSE)
 
     subscriber = (await db.execute(
         select(NewsletterSubscriber).where(NewsletterSubscriber.email == clean_email)
@@ -165,7 +157,7 @@ async def _perform_unsubscribe(token: str | None, db: AsyncSession) -> None:
     if subscriber:
         subscriber.is_active = False
         subscriber.updated_at = _utc_now()
-    user = (await db.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
+    user = (await db.execute(select(User).where(func.lower(User.email) == clean_email))).scalar_one_or_none()
     if user:
         user.marketing_opt_in = False
         user.newsletter_opt_in = False
@@ -180,39 +172,54 @@ async def _perform_unsubscribe(token: str | None, db: AsyncSession) -> None:
         logger.warning("newsletter_brevo_unsub_failed", email=clean_email, error=str(e))
 
 
+def _subject(token: str | None, purpose: str) -> str:
+    if not token:
+        raise HTTPException(status_code=400, detail={"code": "token_required"})
+    try:
+        return read_token(token, purpose, _no_salt)
+    except InvalidToken:
+        raise HTTPException(status_code=400, detail={"code": "invalid_token"}) from None
+
+
+def _ask(what: str, email: str, path: str, token: str) -> HTMLResponse:
+    """Asks once. Mail scanners open every link, so opening it must not change anything."""
+    return page("Stop these emails?", f"<p><b>{escape(what)}</b> will no longer come to {escape(email)}.</p>"
+                f"<form method='post' action='/api/newsletter{path}?token={escape(token)}'><button>Stop them</button></form>")
+
+
 @router.get("/unsubscribe", response_class=HTMLResponse)
-async def unsubscribe_newsletter_get(token: str | None = None, db: AsyncSession = Depends(get_db)):
-    """One-click email footer unsubscribe link."""
-    await _perform_unsubscribe(token, db)
-    return HTMLResponse(
-        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Unsubscribed</title></head>"
-        "<body style='font-family:sans-serif;padding:40px;'><h1>Unsubscribed</h1>"
-        "<p>You have been unsubscribed from BidBharo newsletters and marketing updates.</p>"
-        f"<p><a href='{escape(_api_url('/'))}'>Back to BidBharo</a></p></body></html>"
-    )
+async def unsubscribe_newsletter_get(token: str | None = None):
+    return _ask(LABELS["news"], _subject(token, UNSUBSCRIBE_PURPOSE), "/unsubscribe", token)
 
 
 @router.post("/unsubscribe")
-async def unsubscribe_newsletter(
-    body: UnsubscribeRequest | None = None,
-    token: str | None = None,
-    db: AsyncSession = Depends(get_db),
-):
-    """Unsubscribe with signed token (supports JSON body or RFC 8058 One-Click query param)."""
-    await _perform_unsubscribe(token or (body.token if body else None), db)
+async def unsubscribe_newsletter(request: Request, token: str | None = None, db: AsyncSession = Depends(get_db)):
+    """The button on the page above, a mail program's one-click button (RFC 8058: a form, not JSON), or {"token": ...}."""
+    if not token:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        token = str(body.get("token") or "") if isinstance(body, dict) else None
+    await _perform_unsubscribe(token, db)
+    if "text/html" in request.headers.get("accept", ""):
+        return page("Stopped", f"<p>You will get no more tips, offers or newsletters from us.</p><p><a href='{escape(_api_url('/'))}'>Go to BidBharo</a></p>")
     return {"success": True, "message": "You have been unsubscribed from BidBharo newsletters and product updates."}
 
 
-@router.api_route("/weekly-summary/off", methods=["GET", "POST"], response_class=HTMLResponse)
+@router.get("/weekly-summary/off", response_class=HTMLResponse)
+async def weekly_summary_off_page(token: str = ""):
+    return _ask(LABELS["weekly_summary"], _subject(token, WEEKLY_SUMMARY_OFF_PURPOSE), "/weekly-summary/off", token)
+
+
+@router.post("/weekly-summary/off", response_class=HTMLResponse)
 async def weekly_summary_off(token: str = "", db: AsyncSession = Depends(get_db)):
-    """The link in the weekly summary (GET), or the mail program's one-click button (POST, RFC 8058)."""
-    try:
-        email = read_token(token, WEEKLY_SUMMARY_OFF_PURPOSE, _no_salt)
-    except InvalidToken:
-        raise HTTPException(status_code=400, detail={"code": "invalid_token"}) from None
+    """The button on that page, or the mail program's one-click button (RFC 8058)."""
+    email = _subject(token, WEEKLY_SUMMARY_OFF_PURPOSE)
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user:
-        user.weekly_summary_opt_in = False
+        consent.record(db, user_id=user.id, address=email, source="email_link",
+                       changes=prefs.apply(user, {"streams": {"weekly_summary": {"email": False}}}))
         await db.commit()
     return HTMLResponse(
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Weekly summary off</title></head>"
@@ -266,8 +273,10 @@ async def update_email_preferences(
     if body.tender_alerts_opt_in != u.tender_alerts_opt_in:
         # The older Settings page has one switch for alerts and reminders: it still moves both.
         chosen |= {"deadlines": body.tender_alerts_opt_in, "updates": body.tender_alerts_opt_in}
-    consent.record(db, user_id=u.id, address=u.email, source="settings",
-                   changes=prefs.apply(u, {"streams": {k: {"email": v} for k, v in chosen.items()}}))
+    changes = prefs.apply(u, {"streams": {k: {"email": v} for k, v in chosen.items()}})
+    consent.record(db, user_id=u.id, address=u.email, source="settings", changes=changes)
+    if u.email and any(stream == "newsletter" for stream, _, _ in changes):
+        await consent.set_subscriber(db, u.email, u.newsletter_opt_in)
     u.opt_in_updated_at = _utc_now()
 
     await db.flush()

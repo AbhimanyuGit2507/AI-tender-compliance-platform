@@ -76,6 +76,8 @@ WHATSAPP_TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 
+PARAM_MAX = 600  # what the campaign form allows; Meta takes 1024 letters for the whole message
+
 # Meta's price per delivered message in India from 1 Oct 2026 (INR rate card), with 18% GST.
 PRICE_INR = {"MARKETING": 0.8631 * 1.18, "UTILITY": 0.115 * 1.18, "AUTHENTICATION": 0.115 * 1.18}
 
@@ -196,7 +198,7 @@ class WhatsAppService:
         if template_name not in WHATSAPP_TEMPLATES:
             return {"success": False, "status": "unknown_template", "error": f"Unknown template: {template_name}"}
 
-        str_params = [str(p or "")[:250] for p in params]
+        str_params = [str(p or "")[:PARAM_MAX] for p in params]
         provider = (self.settings.whatsapp_provider or "disabled").lower()
         info = self.readiness()
 

@@ -108,7 +108,7 @@ async def test_patch_bid_pipeline_fields():
         body = res.json()
         assert body["bid_stage"] == "submitted" and body["submitted_at"] and body["bid_stage_updated_at"]
         assert body["notes"] == "EMD BG sent" and body["title"] == "Renamed"
-        assert body["outcome"] == {"rank": "L2", "our_quote_inr": 1000.0, "winning_quote_inr": 950.0}
+        assert body["outcome"] == {"rank": 2, "our_quote_inr": 1000.0, "winning_quote_inr": 950.0}
         assert body["unlocked_stages"] == []
         listed = (await c.get("/api/tenders", headers=a_auth)).json()
     item = next(t for t in listed if t["id"] == str(tid))

@@ -85,7 +85,10 @@ async def test_figures_and_dates_not_in_the_text_are_dropped(answer):
         work = next(r for r in rows if r["type"] == "work")
         assert set(work["missing"]) == {"client", "value_inr", "completion_date"}
         assert not any(r["type"] == "amount" for r in rows)
-        cert = next(r for r in rows if r["type"] == "certificate")
+        assert not any(r["type"] == "certificate" for r in rows)  # a completion certificate proves a work; it is not one of ours
+        answer["json"] = {"certificate_name": "ISO 9001:2015", "valid_until": "2028-03-31"}
+        await upload(c, h, "Certificate of registration ISO 9001:2015 for the quality management system of the firm.", "iso_cert", "certifications_licenses")
+        cert = next(r for r in (await c.get("/api/company/pending", headers=h)).json() if r["type"] == "certificate")
         assert cert["fields"]["valid_until"] is None and "valid_until" in cert["missing"]
         blocked = await c.post(f"/api/company/pending/{work['id']}/confirm", headers=h, json={})
         assert blocked.status_code == 422 and "amount" in blocked.json()["detail"]
@@ -109,13 +112,13 @@ async def test_a_document_never_overwrites_what_the_user_typed(answer):
 async def test_identity_number_on_its_own_certificate_is_saved_other_papers_ask(answer):
     answer["json"] = {}
     _, h = await account()
-    text = "Form GST REG-06 Registration Certificate. Registration number 27ABCDE1234F1Z5 Legal name Papers Infra"
+    text = "Form GST REG-06 Registration Certificate. Registration number 27ABCDE1234F1Z0 Legal name Papers Infra"
     async with client() as c:
         await upload(c, h, text, "gst_cert", "registration_identity")
-        assert (await c.get("/api/company/vault", headers=h)).json()["gstin"] == "27ABCDE1234F1Z5"
+        assert (await c.get("/api/company/vault", headers=h)).json()["gstin"] == "27ABCDE1234F1Z0"
     _, h = await account()
     async with client() as c:
-        await upload(c, h, "Work order from client with GSTIN 27ABCDE1234F1Z5 for road work at Pune", "work_order", "work_experience")
+        await upload(c, h, "Work order from client with GSTIN 27ABCDE1234F1Z0 for road work at Pune", "work_order", "work_experience")
         assert (await c.get("/api/company/vault", headers=h)).json()["gstin"] is None
 
 

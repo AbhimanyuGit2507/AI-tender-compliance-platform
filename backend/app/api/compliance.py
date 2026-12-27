@@ -131,6 +131,8 @@ async def run_compliance_check(tender_id: uuid.UUID, without_papers: bool = Fals
     if owned.scalar_one_or_none() is None:
         raise HTTPException(status_code=404, detail="Tender not found")
 
+    if "eligibility" not in (await credits_svc.unlocked_stages(db, user.tenant_id, [tender_id]))[tender_id]:
+        await _require_conditions(db, tender_id)
     await credits_svc.require_papers(db, user.tenant_id, tender_id, "eligibility", accepted=without_papers)
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "eligibility", tender_id)
     await db.commit()
@@ -145,6 +147,20 @@ async def run_compliance_check(tender_id: uuid.UUID, without_papers: bool = Fals
     # The check is saved and paid for by now: outside the refund above, so nothing that happens here can give the credits back.
     await _explain_open_clauses(db, tender_id, user.tenant_id)
     return result
+
+
+async def _require_conditions(db: AsyncSession, tender_id: uuid.UUID) -> None:
+    """409 before the first charge when there is nothing to check yet: the tender is not read, or no condition was found in it."""
+    status = (await db.execute(select(Tender.status).where(Tender.id == tender_id))).scalar_one()
+    if status != "ready":
+        raise HTTPException(status_code=409, detail={
+            "code": "tender_not_ready", "message": "This tender has not been read yet. Check eligibility when the reading is done. You were not charged."})
+    found = await db.execute(select(TenderRequirement.id).where(
+        TenderRequirement.tender_id == tender_id, TenderRequirement.is_superseded.is_(False)).limit(1))
+    if found.first() is None:
+        raise HTTPException(status_code=409, detail={
+            "code": "no_conditions", "message": "We found no eligibility conditions in this tender's files, so there is nothing to check. "
+                                                "Add the full tender notice first. You were not charged."})
 
 
 async def _explain_open_clauses(db: AsyncSession, tender_id: uuid.UUID, tenant_id: uuid.UUID) -> None:

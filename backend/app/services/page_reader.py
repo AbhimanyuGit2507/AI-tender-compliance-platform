@@ -140,6 +140,30 @@ def read_locally(png: bytes, language: str) -> ReadPage:
     return ReadPage(_layout(words), sorted(set(doubtful)))
 
 
+@dataclass
+class PlainPage:
+    text: str
+    clear: bool      # the reader was sure of its words; a blurred photo is better given to a vision model
+
+
+def read_locally_plain(png: bytes) -> PlainPage:
+    """A page in any language, for papers whose figures the user confirms: one reading, no second look."""
+    model = next((x.tesseract for x in LANGUAGES.values() if x.script == (script_of(png) or "Latin")), None)
+    words = _words(_run(png, f"{model}+eng" if model and model in installed() else "eng", "tsv"))
+    sure = [w.conf for w in words if len(w.text) > 2]
+    return PlainPage(_layout(words), len(sure) >= 15 and sum(sure) / len(sure) >= 80)
+
+
+async def read_plain(png: bytes) -> PlainPage | None:
+    if "eng" not in installed():
+        return None
+    try:
+        return await asyncio.to_thread(read_locally_plain, png)
+    except (subprocess.TimeoutExpired, RuntimeError, OSError) as exc:
+        logger.warning("page_reader_failed", language="any", error=str(exc)[:200])
+        return None
+
+
 def picture(page, dpi: int = DPI) -> bytes:
     import pymupdf
     scale = min(dpi / 72, 3000 / max(page.rect.width, page.rect.height, 1))  # a poster-size page must not fill the memory

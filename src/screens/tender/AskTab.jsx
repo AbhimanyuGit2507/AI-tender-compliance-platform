@@ -88,7 +88,7 @@ export function AskTab({ t }) {
   const showSource = (c) => {
     if (c.where === 'boq') return navigate(`/tenders/${t.id}/boq`);
     if (window.matchMedia?.(WIDE).matches) setSource(c);
-    else openPage(c.page_number, c.snippet);
+    else openPage(c.page_number, c.snippet, c.doc_id);
     return undefined;
   };
 

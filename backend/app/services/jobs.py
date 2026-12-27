@@ -27,7 +27,7 @@ from datetime import timedelta
 from typing import Any, Awaitable, Callable
 
 import structlog
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +38,7 @@ logger = structlog.get_logger(__name__)
 
 KIND_INGEST_DOCUMENT = "ingest_document"
 KIND_DISCOVERY_IMPORT = "discovery_import"
+KIND_COMPANY_PAPER = "company_paper"
 
 STALE_RUNNING_SECONDS = 90  # a live job refreshes its lock every HEARTBEAT_SECONDS
 HEARTBEAT_SECONDS = 20
@@ -131,6 +132,20 @@ async def has_pending_jobs(db: AsyncSession, tender_ids: list[uuid.UUID]) -> set
     return {uuid.UUID(v) for v in res.scalars().all() if v}
 
 
+async def notice_to_come(db: AsyncSession, tender_id: uuid.UUID, categories: tuple[str, ...], besides: uuid.UUID) -> bool:
+    """A notice of this tender (a file of these categories) still waits to be downloaded or read. `besides`: the caller's own job."""
+    return (await db.execute(select(Job.id).where(
+        Job.status.in_(("queued", "running")), Job.payload["tender_id"].astext == str(tender_id), Job.dedupe_key != str(besides),
+        (Job.kind == KIND_DISCOVERY_IMPORT) | ((Job.kind == KIND_INGEST_DOCUMENT) & Job.payload["doc_category"].astext.in_(categories)),
+    ).limit(1))).first() is not None
+
+
+async def cancel_queued(db: AsyncSession, tender_id: uuid.UUID) -> None:
+    """Drop the work that waits for a tender that is being deleted. Does NOT commit."""
+    await db.execute(delete(Job).where(Job.status == "queued", Job.kind.in_((KIND_INGEST_DOCUMENT, KIND_DISCOVERY_IMPORT)),
+                                       Job.payload["tender_id"].astext == str(tender_id)))
+
+
 async def running(db: AsyncSession, dedupe_keys: list[str]) -> bool:
     """Is one of these files being worked on right now? Queueing it again would be lost."""
     return (await db.execute(select(Job.id).where(
@@ -180,12 +195,13 @@ _gates: dict[tuple[int, str], asyncio.Semaphore] = {}
 
 
 def _gate(kind: str):
-    """Ingestion is memory-heavy: at most `ingest_concurrency` at once per instance. Other kinds are not limited."""
-    if kind != KIND_INGEST_DOCUMENT:
+    """Ingestion is memory-heavy: at most `ingest_concurrency` at once per instance. Company papers, which may be read
+    from their picture, go one at a time. Other kinds are not limited."""
+    if kind not in (KIND_INGEST_DOCUMENT, KIND_COMPANY_PAPER):
         return contextlib.nullcontext()
     key = (id(asyncio.get_running_loop()), kind)
     if key not in _gates:
-        _gates[key] = asyncio.Semaphore(max(1, get_settings().ingest_concurrency))
+        _gates[key] = asyncio.Semaphore(max(1, get_settings().ingest_concurrency) if kind == KIND_INGEST_DOCUMENT else 1)
     return _gates[key]
 
 
@@ -201,6 +217,8 @@ async def _claim(worker_id: str, tender_id: uuid.UUID | None = None, kinds: tupl
     if kinds:
         extra += " AND kind = ANY(:kinds)"
         params["kinds"] = list(kinds)
+    if _gate(KIND_COMPANY_PAPER).locked():  # a second paper would hold a worker that a tender could use
+        extra += f" AND kind <> '{KIND_COMPANY_PAPER}'"
     async with _session() as db:
         row = (await db.execute(text(_CLAIM_SQL.format(extra=extra)), params)).first()
         await db.commit()
@@ -431,7 +449,7 @@ async def _fail_ingest(payload: dict[str, Any], error: str) -> None:
 
 async def _run_discovery_import(payload: dict[str, Any], ctx: JobContext) -> None:
     from app.api.discovery import import_documents_job
-    await import_documents_job(payload)
+    await import_documents_job(payload, last_attempt=ctx.is_last_attempt)
 
 
 async def _fail_discovery_import(payload: dict[str, Any], error: str) -> None:
@@ -498,6 +516,25 @@ async def _run_campaign(payload: dict[str, Any], ctx: JobContext) -> None:
     await run_campaign(payload, ctx)
 
 
+async def _run_open_orders(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.open_orders import settle_open_orders
+    await settle_open_orders()
+
+
+register("open_orders", _run_open_orders)
+
+
+async def _run_company_paper(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services import company_papers
+    await company_papers.run(payload)
+
+
+async def _fail_company_paper(payload: dict[str, Any], error: str) -> None:
+    from app.services import company_papers
+    await company_papers.fail(payload)
+
+
+register(KIND_COMPANY_PAPER, _run_company_paper, _fail_company_paper)
 register("campaign_run", _run_campaign)
 register("verdict_refresh", _run_verdict_refresh)
 register("weekly_summary", _run_weekly_summary)

@@ -6,12 +6,15 @@ import { useAddCompany, useSwitchCompany, useWorkspaces } from '../data/platform
 import { tx, txCredits } from '../lib/i18n';
 import '../screens/platform.css';
 
+// Nobody is made to give a name at sign-up.
+const nameOf = (company) => company.name || tx('Company without a name');
+
 /** The company being worked on, shown only to people who have more than one. */
 export function CurrentCompany() {
   const companies = useWorkspaces().data || [];
   const current = companies.find((c) => c.is_current);
   if (companies.length < 2 || !current) return null;
-  return <span className="current-company small" title={current.name}><Building2 aria-hidden="true" /><span>{current.name}</span></span>;
+  return <span className="current-company small" title={nameOf(current)}><Building2 aria-hidden="true" /><span>{nameOf(current)}</span></span>;
 }
 
 /** Account-menu items: the companies this person works in. */
@@ -31,7 +34,7 @@ export function CompanyMenuItems({ onAdd }) {
           disabled={change.isPending}
           onClick={() => !c.is_current && change.mutate({ tenantId: c.tenant_id }, { onError: (e) => toast(e.message, 'error') })}
         >
-          <span className="menu-ellipsis">{c.name}</span>
+          <span className="menu-ellipsis">{nameOf(c)}</span>
         </MenuItem>
       ))}
       {companies.length > 1 && <MenuItem as={Link} to="/desk" icon={LayoutGrid}>{tx('All companies')}</MenuItem>}

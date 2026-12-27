@@ -1,24 +1,33 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, AlertCircle, AlertTriangle, FileWarning, Gift, Languages, Plus, Search, Building2, MapPin, Landmark } from 'lucide-react';
 import { Button, Countdown, EmptyState, ErrorState, Money, SkeletonList } from '../ui';
-import { useCredits, useDiscoveryFeed, useTenders, useVault } from '../data/hooks';
+import { useCredits, useDiscoveryFeed, useTenders, useUpdateVault, useVault } from '../data/hooks';
 import { closingInfo, formatDate, formatINRShort, titleCaseSlug } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import { useInstrumentSummary, useSavedSearches } from '../data/phase2';
 import { useShell } from '../app/shellContext';
+import { useAuth } from '../context/AuthContext';
+import { PapersDrop, paperKind } from './company/PapersDrop';
 import { NextActionButton, TenderStatus } from './shared/TenderBits';
 import { tx, txCount } from '../lib/i18n';
+import './company/company.css';
 import './screens.css';
 
 const ACTIVE = ['new', 'reviewing', 'preparing'];
 
+/** The shortest way to a first answer: a tender, then the papers it is checked against. */
 function setupSteps(vault, tenders, alerts) {
   const v = vault || {};
-  return [
+  const byHand = [
     { label: tx('Add company details (name, GSTIN, PAN)'), done: Boolean(v.company_name && v.gstin && v.pan), to: '/company/details' },
     { label: tx('Add turnover for the last 3 years'), done: (v.turnovers || []).length >= 3, to: '/company/finances' },
     { label: tx('Add at least one completed work'), done: (v.projects || []).length >= 1, to: '/company/works' },
+  ].filter((p) => !p.done);
+  return [
+    ...(v.company_name ? [] : [{ key: 'name', label: tx('Tell us your company name'), done: false }]),
     { label: tx('Add your first tender'), done: (tenders || []).length >= 1, to: null },
+    { key: 'papers', label: tx('Add your company papers'), done: !byHand.length, byHand },
     // Left out while unknown, so the list never asks for something that is done.
     ...(alerts ? [{ label: tx('Set a tender alert'), done: alerts.length >= 1, to: '/alerts' }] : []),
   ];
@@ -111,7 +120,7 @@ export default function Today() {
         key: `d-${d.id}`,
         tone: 'warn',
         icon: FileWarning,
-        title: tx(closingInfo(d.expiry_date).tone === 'closed' ? '{paper} has expired' : '{paper} expires soon', { paper: d.doc_type || d.filename }),
+        title: tx(closingInfo(d.expiry_date).tone === 'closed' ? '{paper} has expired' : '{paper} expires soon', { paper: d.doc_type && d.doc_type !== 'custom' ? paperKind(d.doc_type) : d.filename }),
         body: tx('Valid until {expiry_date}. Upload the renewed copy before your next bid.', { expiry_date: formatDate(d.expiry_date) }),
         to: '/company/documents',
         cta: tx('Update'),
@@ -133,9 +142,19 @@ export default function Today() {
           <li key={s.label} className={`setup-item${s.done ? ' done' : ''}`}>
             <span className="setup-check" aria-hidden="true">{s.done && <Check />}</span>
             <span className="setup-label grow">{s.label}<span className="visually-hidden">{s.done ? tx(' (done)') : ''}</span></span>
-            {!s.done && (s.to
+            {!s.done && !s.key && (s.to
               ? <Button as={Link} to={s.to} size="sm">{tx('Add')}</Button>
               : <Button size="sm" onClick={openAddTender}>{tx('Add')}</Button>)}
+            {s.key === 'name' && <NameCompany />}
+            {s.key === 'papers' && !s.done && (
+              <div className="setup-body stack-sm">
+                <PapersDrop showCheckLink />
+                <p className="small muted">
+                  {tx('Or type them in:')}{' '}
+                  {s.byHand.map((p, i) => <span key={p.to}>{i > 0 && ' · '}<Link to={p.to}>{p.label}</Link></span>)}
+                </p>
+              </div>
+            )}
           </li>
         ))}
       </ol>
@@ -231,6 +250,24 @@ export default function Today() {
   );
 }
 
+/** Bid papers carry this name, so it is asked for and never guessed. */
+function NameCompany() {
+  const [name, setName] = useState('');
+  const save = useUpdateVault();
+  const { refreshUser } = useAuth();
+  const submit = (e) => {
+    e.preventDefault();
+    if (name.trim()) save.mutate({ company_name: name.trim() }, { onSuccess: () => refreshUser?.() });
+  };
+  return (
+    <form className="setup-body row" onSubmit={submit}>
+      <input className="input grow" aria-label={tx('Company name')} placeholder={tx('As on your GST certificate')} autoComplete="organization" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+      <Button type="submit" variant="primary" loading={save.isPending} disabled={!name.trim()}>{tx('Save')}</Button>
+      {save.isError && <span className="field-error" role="alert">{save.error.message}</span>}
+    </form>
+  );
+}
+
 function NewMatches() {
   const feed = useDiscoveryFeed({ category: 'works', sort: 'newest' });
   if (feed.isError || feed.isLoading) return null;
@@ -244,7 +281,7 @@ function NewMatches() {
       </div>
       <div className="ledger">
         {items.map((t) => (
-          <Link key={t.external_id} to={`/find?q=${encodeURIComponent(t.portal_tender_id || t.title)}`} className="t-row t-row-single">
+          <Link key={t.external_id} to={`/find/${encodeURIComponent(t.external_id)}`} className="t-row t-row-single">
             <span className="t-title small">{t.title}</span>
             <span className="t-meta">
               <Countdown at={t.closing_at} />

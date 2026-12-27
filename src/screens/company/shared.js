@@ -2,22 +2,38 @@ import { useEffect, useState } from 'react';
 import { formatINR, formatINRShort, parseINR } from '../../lib/format';
 
 export const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+/** The last character of a GSTIN is a checksum of the first fourteen, so a mistyped one shows. */
+export function gstinAddsUp(gstin) {
+  const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const total = [...gstin.slice(0, 14)].reduce((sum, c, n) => {
+    const v = chars.indexOf(c) * (n % 2 ? 2 : 1);
+    return sum + Math.floor(v / 36) + (v % 36);
+  }, 0);
+  return chars[(36 - (total % 36)) % 36] === gstin[14];
+}
 export const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 export const UDYAM_RE = /^UDYAM-[A-Z]{2}-[0-9]{2}-[0-9]{7}$/;
 
 export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+/** New server values for what the user has not touched; what they typed stays. */
+export function followServer(form, base, server) {
+  return Object.fromEntries(Object.keys(server).map((k) => [k, same(form[k], base[k]) ? server[k] : form[k]]));
+}
+
 /**
- * Form state that follows the server until the user edits it.
- * A refetch (e.g. after a document upload fills in facts) never wipes unsaved edits.
+ * Form state that follows the server, field by field, until the user edits that field.
+ * A refetch (e.g. after confirming a detail read from a paper) never wipes unsaved edits, and saving never sends back
+ * an old value of a field the user did not touch.
  */
-export function useServerForm(server) {
+export function useServerForm(server, merge = followServer) {
   const [form, setForm] = useState(server);
   const [base, setBase] = useState(server);
   const dirty = !same(form, base);
   if (base !== server) {
     setBase(server);
-    if (!dirty) setForm(server);
+    setForm(dirty ? merge(form, base, server) : server);
   }
   return { form, setForm, dirty, reset: () => setForm(server) };
 }

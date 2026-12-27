@@ -1,6 +1,8 @@
 import { Link, Navigate, useParams } from 'react-router-dom';
-import { ErrorState, Meter, SkeletonList, TabList } from '../ui';
+import { Button, ErrorState, Meter, Notice, SkeletonList, TabList } from '../ui';
 import { useVault } from '../data/hooks';
+import { usePendingFacts } from '../data/verdict';
+import { pluralize } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import Details from './company/Details';
 import Finances from './company/Finances';
@@ -8,6 +10,7 @@ import Works from './company/Works';
 import Documents from './company/Documents';
 import Letterhead from './company/Letterhead';
 import { ConfirmList } from './company/ConfirmList';
+import { PapersDrop } from './company/PapersDrop';
 import './company/company.css';
 
 const SECTIONS = [
@@ -57,6 +60,18 @@ function Completeness({ vault }) {
   );
 }
 
+/** On the other sections one line is enough; the list itself is under Details. */
+function ToConfirm() {
+  const pending = usePendingFacts();
+  const count = Array.isArray(pending.data) ? pending.data.length : 0;
+  if (!count) return null;
+  return (
+    <Notice action={<Button as={Link} to="/company/details" size="sm">Check them</Button>}>
+      {pluralize(count, 'detail')} from your papers {count === 1 ? 'is' : 'are'} waiting for you to confirm.
+    </Notice>
+  );
+}
+
 export default function Company() {
   const { section } = useParams();
   const vault = useVault();
@@ -81,7 +96,6 @@ export default function Company() {
       ) : (
         <div className="stack">
           <Completeness vault={vault.data || {}} />
-          <ConfirmList />
           <TabList label="Company sections">
             {SECTIONS.map((s) => (
               <Link
@@ -98,7 +112,9 @@ export default function Company() {
               </Link>
             ))}
           </TabList>
-          <section id="co-panel" role="tabpanel" aria-labelledby={`co-tab-${current.id}`}>
+          <section id="co-panel" role="tabpanel" aria-labelledby={`co-tab-${current.id}`} className="stack">
+            {(current.id === 'details' || current.id === 'documents') && <PapersDrop />}
+            {current.id === 'details' ? <ConfirmList /> : <ToConfirm />}
             <Component vault={vault.data || {}} />
           </section>
         </div>

@@ -93,6 +93,19 @@ async def test_a_prompt_that_can_never_fit_says_so_and_the_local_model_is_not_tr
 
 
 @pytest.mark.asyncio
+async def test_a_used_up_model_does_not_hide_that_the_others_want_less_text(groq):
+    """After a restart the first request is full size; with the main model's day used up this put the tender off for 15 minutes."""
+    s = get_settings()
+    server = SmallGroq(exhausted=(s.model_fast_text,), answer=_answer)
+    router = groq(server)
+    with pytest.raises(LLMRequestTooLargeError) as err:
+        await ask(router, "word " * 12000)
+    assert err.value.retry_after and router.tokens_per_request() == LIMIT  # so the tender is sent in small parts now
+    facts = await _engine(router)._extract_tender_facts([(n, "The bidder shall submit the form. " * 90) for n in range(1, 13)])
+    assert facts.title == "Road work" and {x["model"] for x in server.sent} <= {s.model_fallback_groq, s.model_overflow_groq}
+
+
+@pytest.mark.asyncio
 async def test_calls_spread_over_the_models_and_wait_for_room(groq):
     server = SmallGroq()
     router = groq(server)

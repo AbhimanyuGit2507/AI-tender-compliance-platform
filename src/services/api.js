@@ -453,6 +453,10 @@ class ApiService {
     });
   }
 
+  async changeCompanyProject(projectId, projectData) {
+    return await this.request(`/api/company/projects/${projectId}`, { method: 'PUT', body: JSON.stringify(projectData) });
+  }
+
   async deleteCompanyProject(projectId) {
     return await this.request(`/api/company/projects/${projectId}`, {
       method: 'DELETE',
@@ -476,13 +480,20 @@ class ApiService {
     return await this.request('/api/company/documents');
   }
 
-  async uploadCompanyDocument(file, category, docType) {
+  /** docType 'auto': the server sorts the paper. `later`: it is read in the background. `replaceId`: the paper this one replaces. */
+  async uploadCompanyDocument(file, category, docType, { later = false, replaceId } = {}) {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('category', category);
     formData.append('doc_type', docType);
+    if (later) formData.append('later', 'true');
+    if (replaceId) formData.append('replace', replaceId);
 
     return this.request('/api/company/documents', { method: 'POST', body: formData });
+  }
+
+  async changeCompanyDocumentKind(docId, docType) {
+    return this.request(`/api/company/documents/${docId}`, { method: 'PATCH', body: JSON.stringify({ doc_type: docType }) });
   }
 
   async deleteCompanyDocument(docId) {
@@ -754,6 +765,10 @@ class ApiService {
     });
   }
 
+  async confirmPendingFacts(ids) {
+    return await this.request('/api/company/pending/confirm-all', { method: 'POST', body: JSON.stringify({ ids }) });
+  }
+
   async rejectPendingFact(id) {
     return await this.request(`/api/company/pending/${id}/reject`, { method: 'POST' });
   }
@@ -849,6 +864,11 @@ class ApiService {
       method: 'POST',
       body: JSON.stringify({ plan_id: planId }),
     });
+  }
+
+  /** Asks Razorpay about orders we have no answer for: { credited, credit_balance }. */
+  async checkOpenOrders() {
+    return await this.request('/api/plans/razorpay/check-open', { method: 'POST' });
   }
 
   async verifyRazorpayPayment({ razorpay_order_id, razorpay_payment_id, razorpay_signature, plan_id }) {

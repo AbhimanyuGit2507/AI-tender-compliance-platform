@@ -1,4 +1,5 @@
 // Server state for the app. The server is the source of truth (UX_SPEC §1, §6).
+import { useEffect, useRef } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../services/api';
 
@@ -67,6 +68,21 @@ export function useTender(id) {
   });
 }
 
+/** A file that was read may have brought BOQ lines, changes or conditions: what the page loaded before that is out of date. */
+export function useRefreshAfterReading(t) {
+  const qc = useQueryClient();
+  const id = t?.id;
+  const read = t && t.documents.filter((d) => !isBeingRead(d)).map((d) => `${d.id}:${d.status}`).sort().join();
+  const before = useRef({});
+  useEffect(() => {
+    const last = before.current;
+    before.current = { id, read };
+    if (!id || last.id !== id || last.read === read) return;
+    [qk.corrigenda(id), qk.boq(id), qk.compliance(id), qk.generated(id), qk.tenders].forEach((queryKey) => qc.invalidateQueries({ queryKey }));
+    invalidateBilling(qc); // a read that failed gave its credits back
+  }, [qc, id, read]);
+}
+
 export function useUploadTender() {
   const qc = useQueryClient();
   return useMutation({
@@ -118,7 +134,10 @@ export function useDeleteTender() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id) => api.deleteTender(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.tenders }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.tenders });
+      invalidateBilling(qc); // deleted before it was read: the read is refunded
+    },
   });
 }
 
@@ -242,7 +261,11 @@ export function useUpdateVault() {
 }
 
 export function useCompanyDocuments() {
-  return useQuery({ queryKey: qk.companyDocs, queryFn: () => api.listCompanyDocuments() });
+  return useQuery({
+    queryKey: qk.companyDocs,
+    queryFn: () => api.listCompanyDocuments(),
+    refetchInterval: (q) => (Array.isArray(q.state.data) && q.state.data.some((d) => d.analysis_status === 'processing') ? 3000 : false),
+  });
 }
 
 /* ── Credits & plans ─────────────────────────────────── */
@@ -326,9 +349,10 @@ export function useImportTender() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (irn) => api.importDiscoveryTender(irn),
-    onSuccess: (_res, irn) => {
+    onSuccess: (res, irn) => {
       qc.invalidateQueries({ queryKey: ['listing', irn] });
       qc.invalidateQueries({ queryKey: qk.tenders });
+      qc.invalidateQueries({ queryKey: qk.tender(res?.tender_id) }); // a failed import is repeated into the same tender
     },
     onSettled: () => invalidateBilling(qc),
   });

@@ -13,9 +13,9 @@ POST   /api/company/upload-old-bid       — 'Drop Old Bid to Auto-Fill Profile'
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
-import json
 import uuid
 from datetime import date, datetime
 from typing import Any, Literal
@@ -26,18 +26,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.office_files import open_docx
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user
 from app.models import CompanyDocument, CompanyFact, CreditLedgerEntry, Tenant
 from app.schemas.schemas import CompanyFactCreate, CompanyFactRead
-from app.services import company_facts
+from app.services import company_facts, company_papers, jobs
 from app.services import credits as credits_svc
 from app.services.clause_text import fmt_inr
 from app.services.company_profile import PENDING, is_unconfirmed
 from app.services.compliance_rules import company_msme_activity, company_msme_category
-from app.services.llm_router import LLMTier, get_llm_router, with_less_text
 from app.services.storage import get_storage_backend, make_storage_key
 
 logger = structlog.get_logger(__name__)
@@ -337,22 +335,7 @@ async def get_company_vault(
         .order_by(CompanyDocument.created_at.desc())
     )
     company_docs = docs_res.scalars().all()
-    docs_list = [
-        {
-            "id": str(d.id),
-            "category": d.category,
-            "doc_type": d.doc_type,
-            "filename": d.filename,
-            "mime_type": d.mime_type,
-            "file_size": d.file_size,
-            "analysis_status": d.analysis_status,
-            "analysis_summary": d.analysis_summary,
-            "extracted_facts": d.extracted_facts_jsonb or {},
-            "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
-            "created_at": d.created_at.isoformat(),
-        }
-        for d in company_docs
-    ]
+    docs_list = [_doc_view(d) for d in company_docs]
 
     # Prepare sorted turnovers
     turnover_list = []
@@ -447,6 +430,7 @@ async def update_company_vault(
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
+    await credits_svc.lock_tenant(db, user.tenant_id)  # two first saves at once must not store a detail twice
     if body.company_name:
         tenant.name = body.company_name.strip()
 
@@ -457,7 +441,9 @@ async def update_company_vault(
                 CompanyFact.fact_key == key,
             ).order_by(CompanyFact.created_at)
         )
-        fact = res.scalars().first()
+        fact, *extra = res.scalars().all() or [None]
+        for row in extra:
+            await db.delete(row)
         if fact:
             fact.fact_category = category
             fact.raw_value = raw
@@ -581,6 +567,26 @@ async def update_company_vault(
 
 # ── 2. Project Sub-Resource Endpoints ────────────────────────────────
 
+def _fill_project(fact: CompanyFact, body: ProjectCreateRequest) -> dict[str, Any]:
+    name, client = body.name.strip(), body.client.strip()
+    fact.fact_category, fact.fact_key = "project", name[:128]
+    fact.raw_value, fact.numeric_value = f"{name} for {client} ({fmt_inr(body.value_inr)})", body.value_inr
+    fact.json_payload = {
+        "name": name,
+        "client": client,
+        "value_inr": body.value_inr,
+        "completion_year": body.completion_date.year if body.completion_date else body.completion_year,
+        "completion_date": body.completion_date.isoformat() if body.completion_date else None,
+        "completion_status": body.completion_status,
+        "role": body.role,
+        "share_pct": body.share_pct,
+        "category": body.category,
+    }
+    fact.verification_status, fact.confidence = "verified", 1.0
+    return {"id": str(fact.id), "name": body.name, "client": body.client, "value_inr": body.value_inr,
+            "completion_year": body.completion_year, "category": body.category}
+
+
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
 async def add_company_project(
     body: ProjectCreateRequest,
@@ -588,39 +594,25 @@ async def add_company_project(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Add a completed project to the Company Vault (directly feeds 1x80/2x50/3x40 checks)."""
-    fact = CompanyFact(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        fact_category="project",
-        fact_key=body.name.strip(),
-        raw_value=f"{body.name} for {body.client} ({fmt_inr(body.value_inr)})",
-        numeric_value=body.value_inr,
-        json_payload={
-            "name": body.name.strip(),
-            "client": body.client.strip(),
-            "value_inr": body.value_inr,
-            "completion_year": body.completion_date.year if body.completion_date else body.completion_year,
-            "completion_date": body.completion_date.isoformat() if body.completion_date else None,
-            "completion_status": body.completion_status,
-            "role": body.role,
-            "share_pct": body.share_pct,
-            "category": body.category,
-        },
-        verification_status="verified",
-        confidence=1.0,
-    )
+    fact = CompanyFact(id=uuid.uuid4(), tenant_id=user.tenant_id)
+    out = _fill_project(fact, body)
     db.add(fact)
     await db.commit()
-    await db.refresh(fact)
-    logger.info("company_project_added", project_id=str(fact.id), name=body.name)
-    return {
-        "id": str(fact.id),
-        "name": body.name,
-        "client": body.client,
-        "value_inr": body.value_inr,
-        "completion_year": body.completion_year,
-        "category": body.category,
-    }
+    logger.info("company_project_added", project_id=str(fact.id))
+    return out
+
+
+@router.put("/projects/{project_id}")
+async def change_company_project(project_id: uuid.UUID, body: ProjectCreateRequest, db: AsyncSession = Depends(get_db),
+                                 user: CurrentUser = Depends(get_current_user)):
+    fact = (await db.execute(select(CompanyFact).where(
+        CompanyFact.id == project_id, CompanyFact.tenant_id == user.tenant_id, CompanyFact.fact_category == "project")
+        .with_for_update())).scalar_one_or_none()
+    if fact is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    out = _fill_project(fact, body)
+    await db.commit()
+    return out
 
 
 @router.delete("/projects/{project_id}")
@@ -658,7 +650,7 @@ async def add_company_certificate(
         id=uuid.uuid4(),
         tenant_id=user.tenant_id,
         fact_category="certification",
-        fact_key=body.name.strip(),
+        fact_key=body.name.strip()[:128],
         raw_value=body.name.strip() + (f" (valid until {body.valid_until:%d %b %Y})" if body.valid_until else ""),
         valid_from=body.valid_from,
         valid_until=body.valid_until,
@@ -875,18 +867,15 @@ async def upload_old_bid_to_autofill(
         db, user.tenant_id, get_settings().company_doc_reads_per_day, note=(file.filename or "")[:128]
     )
 
-    text_excerpt = ""
-    try:
-        import fitz  # PyMuPDF
-        doc = fitz.open(stream=content, filetype="pdf")
-        pages_text = [page.get_text() for page in doc[:15]]
-        text_excerpt = "\n".join(pages_text)
-    except Exception:
-        text_excerpt = content[:50000].decode("utf-8", errors="ignore")
+    text_excerpt = await asyncio.to_thread(company_papers.plain_text, content, file.filename or "")
+    if not company_papers.is_readable(text_excerpt):
+        text_excerpt = await company_papers.picture_text(content, user.tenant_id)
+    if not company_papers.is_readable(text_excerpt):
+        raise HTTPException(status_code=422, detail="We could not read any text in this file.")
 
     saved: list[CompanyFact] = []
     try:
-        found = await _read_company_text(text_excerpt[:12000], "old_bid", user.tenant_id)
+        found = await company_papers.ask_model(text_excerpt[:12000], "old_bid", user.tenant_id)
         items = company_facts.proposals(found, text_excerpt, category="old_bid", doc_type="old_bid")
         saved = await company_facts.save_proposals(db, user.tenant_id, items, doc=None, filename=file.filename or "Old bid",
                                                    source_type="old_bid_ai_extracted")
@@ -905,43 +894,6 @@ async def upload_old_bid_to_autofill(
 
 # ── 6. AI-Analyzed Company Documents Library ─────────────────────────
 
-def _extract_company_text_from_bytes(content: bytes, filename: str) -> str:
-    """Extract text from PDF, DOCX, or plain text file safely."""
-    ext = (filename or "").lower().rsplit(".", 1)[-1] if "." in (filename or "") else ""
-    if ext == "pdf":
-        try:
-            try:
-                import pymupdf as fitz
-            except ImportError:
-                import fitz
-            doc = fitz.open(stream=content, filetype="pdf")
-            text = "\n".join(page.get_text("text") for page in doc[:15])
-            doc.close()
-            return text
-        except Exception:
-            pass
-    elif ext in ("docx",):
-        try:
-            doc = open_docx(content)
-            return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-        except Exception:
-            pass
-    if content[:4] in (b"%PDF", b"PK\x03\x04") or b"\x00" in content[:2000]:
-        return ""       # a binary file that could not be opened has no text to read
-    return content[:50000].decode("utf-8", errors="ignore")
-
-
-async def _read_company_text(text: str, doc_type: str, tenant_id: uuid.UUID) -> dict[str, Any]:
-    """The model's reading of a company document. Its values are checked against the text before they are proposed."""
-    resp = await with_less_text(lambda share: get_llm_router().complete(
-        tier=LLMTier.FAST_TEXT,
-        messages=[{"role": "user", "content": company_facts.DOC_PROMPT.format(doc_type=doc_type.replace("_", " "), text=text[:int(len(text) * share)])}],
-        tenant_id=tenant_id, operation_type="company_doc_extraction", max_tokens=1500, temperature=0.0))
-    raw = (resp.content or "").strip()
-    parsed = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
-    return parsed if isinstance(parsed, dict) else {}
-
-
 @router.get("/documents")
 async def list_company_documents(
     db: AsyncSession = Depends(get_db),
@@ -953,122 +905,131 @@ async def list_company_documents(
         .where(CompanyDocument.tenant_id == user.tenant_id)
         .order_by(CompanyDocument.created_at.desc())
     )
-    docs = res.scalars().all()
-    return [
-        {
-            "id": str(d.id),
-            "category": d.category,
-            "doc_type": d.doc_type,
-            "filename": d.filename,
-            "mime_type": d.mime_type,
-            "file_size": d.file_size,
-            "analysis_status": d.analysis_status,
-            "analysis_summary": d.analysis_summary,
-            "extracted_facts": d.extracted_facts_jsonb or {},
-            "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
-            "created_at": d.created_at.isoformat(),
-        }
-        for d in docs
-    ]
+    return [_doc_view(d) for d in res.scalars()]
+
+
+def _doc_view(d: CompanyDocument) -> dict[str, Any]:
+    return {
+        "id": str(d.id),
+        "category": d.category,
+        "doc_type": d.doc_type,
+        "filename": d.filename,
+        "mime_type": d.mime_type,
+        "file_size": d.file_size,
+        "analysis_status": d.analysis_status,
+        "analysis_summary": d.analysis_summary,
+        "extracted_facts": d.extracted_facts_jsonb or {},
+        "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
+        "created_at": d.created_at.isoformat(),
+    }
+
+
+async def _remove_document(db: AsyncSession, tenant_id: uuid.UUID, doc: CompanyDocument) -> str | None:
+    """Remove a document and the unconfirmed details read from it (does not commit). Returns the key of its file."""
+    await db.execute(delete(CompanyFact).where(
+        CompanyFact.tenant_id == tenant_id, CompanyFact.source_doc_id == doc.id,
+        CompanyFact.verification_status.in_(company_facts.READ_STATUSES)))
+    await db.delete(doc)
+    return doc.storage_key
+
+
+async def _delete_file(storage_key: str | None) -> None:
+    if storage_key:
+        try:
+            await get_storage_backend().delete(storage_key)
+        except Exception as e:
+            logger.warning("company_doc_file_delete_failed", error=str(e)[:200])
+
+
+async def _document(db: AsyncSession, tenant_id: uuid.UUID, doc_id: uuid.UUID) -> CompanyDocument:
+    doc = (await db.execute(select(CompanyDocument).where(CompanyDocument.id == doc_id, CompanyDocument.tenant_id == tenant_id))
+           ).scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return doc
 
 
 @router.post("/documents", status_code=status.HTTP_201_CREATED)
 async def upload_and_analyze_company_document(
     file: UploadFile = File(...),
-    category: str = Form(default="registration_identity"),
-    doc_type: str = Form(default="custom"),
+    category: str = Form(default="registration_identity", max_length=64),
+    doc_type: str = Form(default="custom", max_length=64),
+    replace: uuid.UUID | None = Form(default=None),
+    later: bool = Form(default=False),
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
     """
-    Upload any Company Profile document (Registration, Financial, Work Experience, Certification).
-    AI automatically extracts key structured parameters (GSTIN, PAN, Udyam, Turnovers, Projects,
-    Solvency, Certificate Validities) and persists them directly into CompanyFact & CompanyDocument.
+    Keep a company paper and read it. What is read waits for the user's yes. `doc_type=auto` sorts the paper by itself.
+    A scan or a photo, and every paper sent with `later`, is read by a job: it comes back as "processing".
+    `replace` is the document this one takes the place of.
     """
     content = await file.read()
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File exceeds 25MB limit")
+    if not content:
+        raise HTTPException(status_code=422, detail="This file is empty.")
+    filename = (file.filename or "company_document").replace("\x00", "")[-255:]
+    mime_type = (file.content_type or "application/octet-stream")[:128]
+    auto = doc_type == company_papers.AUTO
+    old = await _document(db, user.tenant_id, replace) if replace else None
+    if auto and old is None:  # a whole folder dropped twice
+        again = (await db.execute(select(CompanyDocument).where(
+            CompanyDocument.tenant_id == user.tenant_id, CompanyDocument.filename == filename, CompanyDocument.file_size == len(content),
+            CompanyDocument.storage_key.is_not(None), CompanyDocument.analysis_status != "failed").limit(1))).scalar_one_or_none()
+        if again is not None:
+            return {**_doc_view(again), "to_confirm": 0, "already_added": True}
+    text = await asyncio.to_thread(company_papers.plain_text, content, filename)
+    picture = not company_papers.is_readable(text) and await asyncio.to_thread(company_papers.has_picture, content)
+
     # Free, but capped per tenant per IST day (429 daily_limit); logged in the ledger with credits_delta=0.
     await credits_svc.record_company_doc_read(
-        db, user.tenant_id, get_settings().company_doc_reads_per_day, note=(file.filename or "")[:128]
+        db, user.tenant_id, get_settings().company_doc_reads_per_day, note=filename[:128]
     )
-
-    filename = file.filename or "company_document"
-    mime_type = file.content_type or "application/octet-stream"
-    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
-
-    text_content = ""
-    if ext in ("png", "jpg", "jpeg", "webp"):
-        try:
-            router_svc = get_llm_router()
-            text_content = await router_svc.ocr_page(
-                content,
-                prompt="Extract all text, registration numbers (GSTIN/PAN/Udyam), rupee amounts, dates, and company details from this document.",
-            )
-        except Exception as e:
-            logger.warning("company_doc_image_ocr_failed", error=str(e)[:200])
-    else:
-        text_content = _extract_company_text_from_bytes(content, filename)
-
-    text_content = (text_content or "").replace("\x00", "")
-    readable = len(text_content.strip()) > 30
-    extracted: dict[str, Any] = company_facts.read_plain(text_content, doc_type) if readable else {}
-    analysis_summary = "Stored. We could not read the text in this file." if not readable else "Stored and read."
-    if readable:
-        try:
-            parsed = await _read_company_text(text_content[:10000], doc_type, user.tenant_id)
-            extracted.update({k: v for k, v in parsed.items() if v not in (None, "", [])})
-            analysis_summary = str(parsed.get("summary") or analysis_summary)[:1000]
-        except Exception as e:
-            logger.warning("company_doc_llm_failed", error=str(e)[:200])
-    items = company_facts.proposals(extracted, text_content, category=category, doc_type=doc_type) if readable else []
-
-    doc_record = CompanyDocument(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
-        category=category,
-        doc_type=doc_type,
-        filename=filename,
-        mime_type=mime_type,
-        file_size=len(content),
-        extracted_text=text_content[:20000],
-        extracted_facts_jsonb=extracted,
-        analysis_status="analyzed" if readable else "failed",
-        analysis_summary=analysis_summary,
-    )
-
-    if expiry := company_facts.grounded_day(extracted.get("valid_until"), text_content):
-        doc_record.expiry_date = datetime.combine(expiry, datetime.min.time())
-
-    # Keep the file itself: the bid pack encloses it. A storage failure must not lose the facts just read.
+    doc = CompanyDocument(id=uuid.uuid4(), tenant_id=user.tenant_id, category="other" if auto else category,
+                          doc_type="custom" if auto else doc_type, filename=filename, mime_type=mime_type,
+                          file_size=len(content), extracted_facts_jsonb={}, analysis_status="processing")
+    # The bid file encloses the paper itself, so a paper that could not be kept is not a success.
     try:
-        storage_key = make_storage_key(user.tenant_id, doc_record.id, filename)
-        await get_storage_backend().put(storage_key, content, mime_type)
-        doc_record.storage_key = storage_key
+        doc.storage_key = make_storage_key(user.tenant_id, doc.id, filename)
+        await get_storage_backend().put(doc.storage_key, content, mime_type)
     except Exception as e:
-        logger.warning("company_doc_store_failed", doc_id=str(doc_record.id), error=str(e)[:200])
+        logger.warning("company_doc_store_failed", doc_id=str(doc.id), error=str(e)[:200])
+        raise HTTPException(status_code=503, detail="We could not save this file just now. Nothing was added. Try again in a few minutes.") from e
 
-    db.add(doc_record)
+    db.add(doc)
     await db.flush()
-
-    queued = await company_facts.save_proposals(db, user.tenant_id, items, doc=doc_record, filename=filename, source_type="document_ai_extracted")
-    to_confirm = sum(f.fact_category == PENDING for f in queued)
-
+    to_confirm = 0
+    if later or picture:
+        await jobs.enqueue(db, jobs.KIND_COMPANY_PAPER, {"doc_id": str(doc.id), "auto": auto}, dedupe_key=str(doc.id))
+    else:
+        if auto:
+            doc.doc_type = company_papers.AUTO
+        to_confirm = await company_papers.take_in(db, doc, text)
+    old_key = await _remove_document(db, user.tenant_id, old) if old is not None else None
     await db.commit()
-    await db.refresh(doc_record)
+    jobs.wake()
+    await _delete_file(old_key)
+    await db.refresh(doc)
+    return {**_doc_view(doc), "to_confirm": to_confirm}
 
-    return {
-        "id": str(doc_record.id),
-        "category": doc_record.category,
-        "doc_type": doc_record.doc_type,
-        "filename": doc_record.filename,
-        "analysis_status": doc_record.analysis_status,
-        "analysis_summary": doc_record.analysis_summary,
-        "extracted_facts": doc_record.extracted_facts_jsonb,
-        "to_confirm": to_confirm,
-        "expiry_date": doc_record.expiry_date.isoformat() if doc_record.expiry_date else None,
-        "created_at": doc_record.created_at.isoformat(),
-    }
+
+class DocumentKindRequest(BaseModel):
+    doc_type: str
+
+
+@router.patch("/documents/{doc_id}")
+async def change_document_kind(doc_id: uuid.UUID, body: DocumentKindRequest, db: AsyncSession = Depends(get_db),
+                               user: CurrentUser = Depends(get_current_user)):
+    """Put a paper under another heading, when it was sorted wrongly."""
+    if body.doc_type not in company_papers.CATEGORY:
+        raise HTTPException(status_code=422, detail="Choose a kind of paper from the list.")
+    doc = await _document(db, user.tenant_id, doc_id)
+    if doc.analysis_status == "processing":
+        raise HTTPException(status_code=409, detail="We are still reading this paper. Try again in a minute.")
+    doc.doc_type, doc.category = body.doc_type, company_papers.CATEGORY[body.doc_type]
+    await db.commit()
+    return _doc_view(doc)
 
 
 # ── 7. Details waiting for the user's confirmation ───────────────────
@@ -1089,13 +1050,38 @@ async def _pending_fact(db: AsyncSession, tenant_id: uuid.UUID, fact_id: uuid.UU
 async def list_pending_details(db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Details read from documents that the user has not confirmed. They are not used as proof until then."""
     facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id).order_by(CompanyFact.created_at))).scalars().all()
+    sure = {f.id for f in company_facts.sure_ones(facts)}
     names = dict((await db.execute(select(CompanyDocument.id, CompanyDocument.filename).where(CompanyDocument.tenant_id == user.tenant_id))).all())
-    return [{**v, "filename": names.get(f.source_doc_id) or v["filename"]} for f in company_facts.waiting(facts) for v in [company_facts.view(f)]]
+    return [{**v, "filename": names.get(f.source_doc_id) or v["filename"], "sure": f.id in sure} for f in company_facts.waiting(facts) for v in [company_facts.view(f)]]
+
+
+class ConfirmManyRequest(BaseModel):
+    ids: list[uuid.UUID] = Field(..., min_length=1, max_length=200)
+
+
+@router.post("/pending/confirm-all")
+async def confirm_pending_details(body: ConfirmManyRequest, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """One yes for the details the user has in front of them. One that needs a closer look (incomplete, replacing a saved
+    value, or different in two papers) is left waiting."""
+    await credits_svc.lock_tenant(db, user.tenant_id)
+    facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id, CompanyFact.fact_category == PENDING)
+                              .order_by(CompanyFact.created_at).with_for_update())).scalars().all()
+    wanted, done = set(body.ids), 0
+    for fact in company_facts.sure_ones(facts):
+        if fact.id in wanted:
+            try:
+                await company_facts.confirm(db, fact)
+                done += 1
+            except company_facts.NotReady:
+                continue
+    await db.commit()
+    return {"confirmed": done, "waiting": len(facts) - done}
 
 
 @router.post("/pending/{fact_id}/confirm")
 async def confirm_pending_detail(fact_id: uuid.UUID, body: PendingConfirmRequest, db: AsyncSession = Depends(get_db),
                                  user: CurrentUser = Depends(get_current_user)):
+    await credits_svc.lock_tenant(db, user.tenant_id)
     fact = await _pending_fact(db, user.tenant_id, fact_id)
     try:
         row = await company_facts.confirm(db, fact, body.fields)
@@ -1119,35 +1105,24 @@ async def delete_company_document(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Remove a document and the unconfirmed details read from it. What the user confirmed is theirs and stays."""
-    res = await db.execute(
-        select(CompanyDocument).where(
-            CompanyDocument.id == doc_id,
-            CompanyDocument.tenant_id == user.tenant_id,
-        )
-    )
-    doc_rec = res.scalar_one_or_none()
-    if not doc_rec:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    await db.execute(
-        delete(CompanyFact).where(
-            CompanyFact.tenant_id == user.tenant_id,
-            CompanyFact.source_doc_id == doc_id,
-            CompanyFact.verification_status.in_(company_facts.READ_STATUSES),
-        )
-    )
-    storage_key = doc_rec.storage_key
-    await db.delete(doc_rec)
+    key = await _remove_document(db, user.tenant_id, await _document(db, user.tenant_id, doc_id))
     await db.commit()
-    if storage_key:
-        try:
-            await get_storage_backend().delete(storage_key)
-        except Exception as e:
-            logger.warning("company_doc_file_delete_failed", doc_id=str(doc_id), error=str(e)[:200])
+    await _delete_file(key)
     return {"ok": True, "message": "Company document removed."}
 
 
 # ── 7. Company Letterhead Studio (Top Header & Bottom Footer) ────────
+
+async def _letterhead(db: AsyncSession, tenant_id: uuid.UUID, change: bool = False) -> CompanyFact | None:
+    """The one row that holds the letterhead. `change` keeps other saves out until commit and removes older copies."""
+    if change:
+        await credits_svc.lock_tenant(db, tenant_id)
+    rows = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant_id, CompanyFact.fact_key == "company_letterhead_config")
+                             .order_by(CompanyFact.created_at.desc()))).scalars().all()
+    for old in rows[1:] if change else ():
+        await db.delete(old)
+    return rows[0] if rows else None
+
 
 @router.get("/letterhead")
 async def get_company_letterhead(
@@ -1155,13 +1130,7 @@ async def get_company_letterhead(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Get tenant's configured Company Letterhead settings & images."""
-    res = await db.execute(
-        select(CompanyFact).where(
-            CompanyFact.tenant_id == user.tenant_id,
-            CompanyFact.fact_key == "company_letterhead_config",
-        )
-    )
-    fact = res.scalar_one_or_none()
+    fact = await _letterhead(db, user.tenant_id)
     cfg = {**DEFAULT_LETTERHEAD, **(fact.json_payload or {})} if fact else dict(DEFAULT_LETTERHEAD)
     return cfg
 
@@ -1174,13 +1143,7 @@ async def update_company_letterhead(
 ):
     """Save Company Letterhead toggle, rules, top header and bottom footer."""
     payload = body.model_dump()
-    res = await db.execute(
-        select(CompanyFact).where(
-            CompanyFact.tenant_id == user.tenant_id,
-            CompanyFact.fact_key == "company_letterhead_config",
-        )
-    )
-    fact = res.scalar_one_or_none()
+    fact = await _letterhead(db, user.tenant_id, change=True)
     if fact:
         fact.json_payload = payload
         fact.raw_value = f"Letterhead ({'Enabled' if body.enabled else 'Disabled'}, {body.apply_mode})"
@@ -1264,13 +1227,7 @@ async def upload_letterhead_image(
     b64 = base64.b64encode(img_bytes).decode("ascii")
     data_url = f"data:{out_mime};base64,{b64}"
 
-    res = await db.execute(
-        select(CompanyFact).where(
-            CompanyFact.tenant_id == user.tenant_id,
-            CompanyFact.fact_key == "company_letterhead_config",
-        )
-    )
-    fact = res.scalar_one_or_none()
+    fact = await _letterhead(db, user.tenant_id, change=True)
     cfg = {**DEFAULT_LETTERHEAD, **(fact.json_payload or {})} if fact else dict(DEFAULT_LETTERHEAD)
     cfg["enabled"] = True
     if position == "header":

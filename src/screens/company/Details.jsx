@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Button, Field, Notice, Term, useToast } from '../../ui';
 import { useUpdateVault } from '../../data/hooks';
-import { GSTIN_RE, PAN_RE, UDYAM_RE, useServerForm, useUnsavedWarning } from './shared';
+import { GSTIN_RE, PAN_RE, UDYAM_RE, gstinAddsUp, useServerForm, useUnsavedWarning } from './shared';
 
 const BUSINESS_TYPES = [
   'Proprietorship',
@@ -39,7 +39,8 @@ function toForm(v) {
 function validate(f) {
   const e = {};
   if (!f.company_name.trim()) e.company_name = 'Enter your company name.';
-  if (f.gstin && !GSTIN_RE.test(f.gstin)) e.gstin = 'GSTIN has 15 characters, like 27ABCDE1234F1Z5. Check the number on your GST certificate.';
+  if (f.gstin && !GSTIN_RE.test(f.gstin)) e.gstin = 'GSTIN has 15 characters, like 27ABCDE1234F1Z0. Check the number on your GST certificate.';
+  else if (f.gstin && !gstinAddsUp(f.gstin)) e.gstin = 'One character of this GSTIN is wrong. Compare it with your GST certificate.';
   if (f.pan && !PAN_RE.test(f.pan)) e.pan = 'PAN has 10 characters, like ABCDE1234F.';
   if (!e.gstin && !e.pan && f.gstin && f.pan && f.gstin.slice(2, 12) !== f.pan) {
     e.pan = `This PAN doesn’t match the one inside your GSTIN (${f.gstin.slice(2, 12)}).`;
@@ -108,6 +109,11 @@ export default function Details({ vault }) {
     const v = upper ? e.target.value.toUpperCase().replace(/\s/g, '') : e.target.value;
     setForm((f) => ({ ...f, [k]: v }));
   };
+  // Characters 3 to 12 of a GSTIN are its owner's PAN.
+  const setGstin = (e) => {
+    const gstin = e.target.value.toUpperCase().replace(/\s/g, '');
+    setForm((f) => ({ ...f, gstin, pan: !f.pan && GSTIN_RE.test(gstin) ? gstin.slice(2, 12) : f.pan }));
+  };
   const blur = (k) => () => setTouched((t) => ({ ...t, [k]: true }));
   const types = form.business_type && !BUSINESS_TYPES.includes(form.business_type)
     ? [form.business_type, ...BUSINESS_TYPES]
@@ -134,7 +140,7 @@ export default function Details({ vault }) {
         <input
           className="input"
           value={form[k]}
-          onChange={set(k, extra.upper)}
+          onChange={extra.onChange || set(k, extra.upper)}
           onBlur={blur(k)}
           autoComplete={extra.autoComplete || 'off'}
           type={extra.type || 'text'}
@@ -162,7 +168,7 @@ export default function Details({ vault }) {
               </select>
             )}
           </Field>
-          {text('gstin', 'GSTIN', { upper: true, maxLength: 15, placeholder: '27ABCDE1234F1Z5', hint: '15 characters, from your GST certificate.' })}
+          {text('gstin', 'GSTIN', { upper: true, onChange: setGstin, maxLength: 15, placeholder: '27ABCDE1234F1Z0', hint: '15 characters, from your GST certificate. We fill in the PAN from it.' })}
           {text('pan', 'PAN', { upper: true, maxLength: 10, placeholder: 'ABCDE1234F', hint: 'Company PAN, or the proprietor’s PAN.' })}
         </div>
       </div>

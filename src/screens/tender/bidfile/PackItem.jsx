@@ -6,6 +6,8 @@ import { useQuery } from '@tanstack/react-query';
 import { packKey, useDeletePackFile, useUpdatePack, useUploadPackFile } from '../../../data/bidpack';
 import { itemStatus, needsText } from '../../../lib/bidpack';
 import { formatDate } from '../../../lib/format';
+import { canManage } from '../../../data/platform';
+import { useAuth } from '../../../context/AuthContext';
 import api from '../../../services/api';
 import { BlankForm } from './BlankForm';
 import { Source } from './Source';
@@ -50,7 +52,8 @@ export function PackItem({ tenderId, item, onPreview }) {
   const [open, setOpen] = useState(false);
   const [edit, setEdit] = useState(false);
   const update = useUpdatePack(tenderId);
-  const remove = useDeletePackFile(tenderId);
+  const remove = useDeletePackFile(tenderId); // the server lets only owners and admins delete
+  const { user } = useAuth();
   const { toast } = useToast();
   const id = useId();
   const st = itemStatus(item);
@@ -86,7 +89,7 @@ export function PackItem({ tenderId, item, onPreview }) {
             <ul className="pack-files">
               {item.files.map((f) => (
                 <li key={f.id}><FileCheck2 aria-hidden="true" /><span>{f.filename}</span>
-                  <IconButton label={tx('Remove {filename}', { filename: f.filename })} icon={X} onClick={() => remove.mutate(f.id, fail)} />
+                  {canManage(user) && <IconButton label={tx('Remove {filename}', { filename: f.filename })} icon={X} onClick={() => remove.mutate(f.id, fail)} />}
                 </li>
               ))}
             </ul>

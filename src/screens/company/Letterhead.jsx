@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { ImageUp, X } from 'lucide-react';
+import { ImageUp, Wand2, X } from 'lucide-react';
 import { Button, ErrorState, Field, Notice, SkeletonList, useToast } from '../../ui';
 import { useLetterhead, useSaveLetterhead, useUploadLetterheadImage } from '../../data/company';
 import { useServerForm, useUnsavedWarning } from './shared';
@@ -89,7 +89,18 @@ function Preview({ f, companyName }) {
   );
 }
 
-function LetterheadForm({ data, companyName }) {
+/** The usual three lines, from what the company page already knows. */
+export function fromCompany(v = {}) {
+  return {
+    header_text: v.company_name || '',
+    header_subtext: v.location || '',
+    footer_text: [v.gstin && `GSTIN ${v.gstin}`, v.office_phone, v.office_email].filter(Boolean).join(' · '),
+  };
+}
+
+function LetterheadForm({ data, vault }) {
+  const companyName = vault.company_name;
+  const known = fromCompany(vault);
   const server = useMemo(() => toForm(data), [data]);
   const { form, setForm, dirty, reset } = useServerForm(server);
   const save = useSaveLetterhead();
@@ -154,6 +165,11 @@ function LetterheadForm({ data, companyName }) {
               <input type="checkbox" checked={form.enabled} onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))} />
               Print my letterhead on generated forms
             </label>
+            {!form.header_text && !form.header_subtext && !form.footer_text && known.header_text && (
+              <div className="row">
+                <Button size="sm" icon={Wand2} onClick={() => setForm((f) => ({ ...f, ...known }))}>Fill from my company details</Button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -223,5 +239,5 @@ export default function Letterhead({ vault }) {
   const q = useLetterhead();
   if (q.isLoading) return <SkeletonList rows={3} />;
   if (q.isError) return <ErrorState title="Your letterhead didn’t load." error={q.error} onRetry={q.refetch} />;
-  return <LetterheadForm data={q.data} companyName={vault.company_name} />;
+  return <LetterheadForm data={q.data} vault={vault} />;
 }

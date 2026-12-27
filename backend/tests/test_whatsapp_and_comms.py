@@ -173,7 +173,7 @@ async def test_channel_prefs_and_admin_comms_and_unsubscribe():
             unsub_token = make_token(email, "newsletter_unsubscribe", ttl_days=10)
             ug = await client.get(f"/api/newsletter/unsubscribe?token={unsub_token}")
             assert ug.status_code == 200
-            assert "Unsubscribed" in ug.text
+            assert "Stop these emails?" in ug.text  # asks first: mail scanners open links
             up = await client.post(f"/api/newsletter/unsubscribe?token={unsub_token}")
             assert up.status_code == 200
             assert up.json()["success"] is True

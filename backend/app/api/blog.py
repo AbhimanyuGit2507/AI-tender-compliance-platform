@@ -132,7 +132,7 @@ async def list_published_blog_posts(
     q: str = Query("", max_length=120),
     category: str = Query("", max_length=64),
     limit: int = Query(20, ge=1, le=50),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=1_000_000),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = select(BlogPost).where(BlogPost.status == "published")

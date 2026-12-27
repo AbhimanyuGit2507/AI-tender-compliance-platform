@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Button, Working, useToast } from '../../ui';
+import { Button, Notice, Working, useToast } from '../../ui';
 import { useCredits } from '../../data/hooks';
 import { costState } from '../../lib/costState';
 import { tx, txCredits } from '../../lib/i18n';
@@ -14,12 +15,21 @@ export function Paywall({ title, points, costKey, action, label, anyway, pending
   const cost = costState(costKey, { costs: { ...credits.data?.costs, ...costs } });
   const balance = credits.data?.balance;
   const short = typeof cost.credits === 'number' && typeof balance === 'number' && balance < cost.credits;
+  const [refused, setRefused] = useState(null); // why there is nothing to pay for yet; nothing was charged
+  const go = () => {
+    setRefused(null);
+    action(Boolean(missing)).catch((e) => {
+      if (e?.status === 409 && e.code !== 'no_company_papers') setRefused(e.message);
+      else if (e?.status !== 402) toast(e.message, 'error');
+    });
+  };
 
   return (
     <section className="panel panel-pad paywall">
       <h2>{title}</h2>
       <ul>{points.map((p) => <li key={p}>{p}</li>)}</ul>
       {missing && !pending && <EmptyProfileNotice stage={costKey} missing={missing} className="mb-4" />}
+      {refused && !pending && <Notice tone="warn" className="mb-4">{refused}</Notice>}
       <div className="row">
         {missing && !pending && <Button as={Link} to={missing.to} variant="primary" size="lg">{missing.waiting ? tx('Confirm details') : tx('Add company details')}</Button>}
         {!pending && <Button
@@ -27,7 +37,7 @@ export function Paywall({ title, points, costKey, action, label, anyway, pending
           size="lg"
           icon={icon}
           cost={cost}
-          onClick={() => action(Boolean(missing)).catch((e) => e?.status !== 402 && toast(e.message, 'error'))}
+          onClick={go}
         >
           {missing ? anyway : label}
         </Button>}

@@ -78,7 +78,7 @@ const NAV = [
   { to: '/today', label: msg('Today'), icon: Home },
   { to: '/find', label: msg('Find tenders'), icon: Search },
   { to: '/alerts', label: msg('Tender alerts'), icon: BellRing },
-  { to: '/intel', label: msg('Award data'), icon: Award },
+  { to: '/intel', label: msg('Award data'), icon: Award, when: 'award_data' },
   { to: '/tenders', label: msg('My tenders'), icon: FolderKanban, count: true },
   { to: '/company', label: msg('Company'), icon: Building2 },
   { to: '/instruments', label: msg('EMD and guarantees'), icon: Landmark },
@@ -144,7 +144,7 @@ export function AppShell() {
         <aside className="rail" aria-label={tx('Main')}>
           <div className="rail-logo"><Logo to="/today" /></div>
           <nav className="rail-nav">
-            {NAV.map(({ to, label, icon: Icon, count }) => (
+            {NAV.filter((n) => !n.when || user?.[n.when]).map(({ to, label, icon: Icon, count }) => (
               <NavLink key={to} to={to} className="rail-link">
                 <Icon aria-hidden="true" />
                 {tx(label)}

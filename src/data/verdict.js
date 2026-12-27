@@ -27,6 +27,11 @@ export function useConfirmFact() {
   return useMutation({ mutationFn: ({ id, fields }) => api.confirmPendingFact(id, fields), onSettled: changed });
 }
 
+export function useConfirmFacts() {
+  const changed = useCompanyChanged();
+  return useMutation({ mutationFn: (ids) => api.confirmPendingFacts(ids), onSettled: changed });
+}
+
 export function useRejectFact() {
   const changed = useCompanyChanged();
   return useMutation({ mutationFn: (id) => api.rejectPendingFact(id), onSettled: changed });

@@ -112,7 +112,7 @@ _avoided: ContextVar[str | None] = ContextVar("avoided_model", default=None)
 
 
 @contextmanager
-def without_model(model: str):
+def without_model(model: str | None):
     """Inside this block another model answers, where there is one, the best first: a second opinion on a doubtful answer."""
     token = _avoided.set(model)
     try:
@@ -646,6 +646,7 @@ class LLMRouter:
     async def _call_groq(self, primary: str | None, *, provider_name: str, **call: Any) -> LLMResponse:
         """Ask Groq. A model that rejects the call, is too small for it or has used up its limit gives way to the next."""
         problem: Exception | None = None
+        too_large: pace.RequestTooLarge | None = None
         for model in self._groq_models(primary):
             try:
                 return await self._call_openai_compatible(
@@ -657,8 +658,10 @@ class LLMRouter:
             except pace.ModelExhausted as e:
                 problem = e
             except pace.RequestTooLarge as e:
-                problem = e if not isinstance(problem, pace.ModelExhausted) else problem
+                problem, too_large = problem or e, e
             logger.warning("groq_next_model", from_model=model, error=str(problem)[:200])
+        if too_large:  # one model has used up its day, another only wants less text at a time: that is no reason to wait
+            raise too_large from problem if problem is not too_large else None
         raise problem or RuntimeError("no Groq model is configured")
 
     def tokens_per_request(self) -> int | None:
@@ -666,7 +669,8 @@ class LLMRouter:
         s = self._settings
         if s.openrouter_api_key or s.gemini_api_key or not s.groq_api_key or s.llm_provider == "ollama":
             return None
-        model = s.model_fast_text or s.model_fallback_groq
+        models = self._groq_models(s.model_fast_text or s.model_fallback_groq)
+        model = next((m for m in models if not pace.blocked_for(m)), models[0])
         return pace.limit_of(model) if pace.is_small(model) else None
 
     # ── Streaming ────────────────────────────────────────────────────
@@ -1148,7 +1152,10 @@ class LLMRouter:
     def _stub_response(tier: LLMTier, model: str, refused: Exception | None = None) -> LLMResponse:
         """Never fabricate output: every provider failed, so fail loudly."""
         if isinstance(refused, pace.RequestTooLarge):
-            raise LLMRequestTooLargeError(tier, str(refused))
+            error = LLMRequestTooLargeError(tier, str(refused))
+            if isinstance(refused.__cause__, pace.ModelExhausted):
+                error.retry_after = refused.__cause__.seconds
+            raise error
         logger.error("llm_all_providers_failed", tier=str(tier), model=model)
         error = LLMUnavailableError(tier)
         if isinstance(refused, pace.ModelExhausted):

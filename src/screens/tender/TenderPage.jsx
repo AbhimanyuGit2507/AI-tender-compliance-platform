@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { ArrowLeft, MoreHorizontal, RotateCcw, Trash2, ExternalLink, Languages } from 'lucide-react';
 import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, Thinking, Working, useOpenTabInView, useToast } from '../../ui';
 import { useElapsed } from '../../ui/Working';
-import { useCredits, useDeleteTender, useReadAgain, useTender } from '../../data/hooks';
+import { useCredits, useDeleteTender, useImportTender, useReadAgain, useRefreshAfterReading, useTender } from '../../data/hooks';
 import { costState } from '../../lib/costState';
 import { readLabel, readStep } from '../../lib/waiting';
 import { formatDateTime, formatINRShort } from '../../lib/format';
@@ -48,6 +48,7 @@ export default function TenderPage() {
   const [pickLanguage, setPickLanguage] = useState(false);
   const t = tender.data;
   useTitle(t ? t.title : tx('Tender'));
+  useRefreshAfterReading(t);
 
   const active = TABS.find((x) => x.id === tab);
   if (!active) return <Navigate to={`/tenders/${id}/overview`} replace />;
@@ -73,7 +74,7 @@ export default function TenderPage() {
     );
   }
 
-  const openPage = (page, highlight) => setPdf({ page: Number(page) || 1, highlight });
+  const openPage = (page, highlight, docId) => setPdf({ page: Number(page) || 1, highlight, docId });
 
   return (
     <PdfCtx.Provider value={openPage}>
@@ -93,7 +94,7 @@ export default function TenderPage() {
         )}
       </div>
       {pickLanguage && <LanguageDialog t={t} open onClose={() => setPickLanguage(false)} />}
-      <PdfSheet tenderId={t.id} pageCount={t.pageCount} state={pdf} onClose={() => setPdf(null)} onPage={(p) => setPdf((s) => ({ ...s, page: p }))} />
+      <PdfSheet tenderId={t.id} pageCount={t.pageCount} documents={t.documents} state={pdf} onClose={() => setPdf(null)} onPage={(p) => setPdf((s) => ({ ...s, page: p }))} />
     </PdfCtx.Provider>
   );
 }
@@ -104,6 +105,8 @@ function Header({ t, tab, showTabs, onLanguage }) {
   const navigate = useNavigate();
   const { toast } = useToast();
   const [confirm, setConfirm] = useState(false);
+  // The server refunds a paid read when no file of the tender was read yet.
+  const readComesBack = t.unlocked.includes('read') && !s.read_coverage && !t.documents.some((d) => d.status === 'done');
   const strip = useOpenTabInView(`${tab}${showTabs}`);
   const sub = [t.authority, t.refNo && tx('Ref. {refNo}', { refNo: t.refNo }), t.portal].filter(Boolean).join(' · ');
   const emdNote = s.emd_exemption_note || (t.emd && s.msme_emd_exempt ? tx('MSE may be exempt') : null);
@@ -185,7 +188,7 @@ function Header({ t, tab, showTabs, onLanguage }) {
           </>
         }
       >
-        <p>{tx('This removes “{title}”, its eligibility check and bid file. Credits already used are not returned.', { title: t.title })}</p>
+        <p>{readComesBack ? tx('This removes “{title}”. It has not been read yet, so its credits or free read come back.', { title: t.title }) : tx('This removes “{title}”, its eligibility check and bid file. Credits already used are not returned.', { title: t.title })}</p>
       </Dialog>
     </header>
   );
@@ -236,7 +239,10 @@ function Failed({ t }) {
   const credits = useCredits();
   const refunded = t.summary.credits_refunded;
   // The files are still here after a failure on our side, so the user need not find and upload them again.
-  const canReadAgain = t.status === 'error' && t.documents.length > 0;
+  const imp = useImportTender();
+  // The portal gave us no notice: get the files again. Reading what is here would cost credits and find nothing.
+  const irn = t.status === 'error' && !t.documents.some((d) => ['nit', 'tender'].includes(d.category)) ? t.summary.itr_irn : null;
+  const canReadAgain = t.status === 'error' && t.documents.length > 0 && !irn;
   const cost = costState('read', { costs: credits.data?.costs, unlocked: t.unlocked, dailyFree: credits.data?.dailyFreeAvailable });
   // With language support its extra went back too, and is charged again.
   // Read without language support, and nothing usable came out: offer to read it in its language.
@@ -266,7 +272,12 @@ function Failed({ t }) {
             {tx('Read again')}
           </Button>
         )}
-        <Button variant={canReadAgain || found ? 'secondary' : 'primary'} onClick={openAddTender}>{canReadAgain ? tx('Upload another file') : tx('Upload again')}</Button>
+        {irn && (
+          <Button variant="primary" icon={RotateCcw} cost={cost} loading={imp.isPending} busyLabel={tx('Starting…')} onClick={() => imp.mutate(irn, { onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
+            {tx('Get the files again')}
+          </Button>
+        )}
+        <Button variant={canReadAgain || found || irn ? 'secondary' : 'primary'} onClick={openAddTender}>{canReadAgain ? tx('Upload another file') : tx('Upload again')}</Button>
       </div>
     </div>
   );

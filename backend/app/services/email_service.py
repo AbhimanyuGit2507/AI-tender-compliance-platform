@@ -434,7 +434,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         self, to_email: str, company_name: str, trial_credits: int = 25, tenant_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
         inner = f"""
-        <h1 style="font-size:20px;margin:0 0 12px;">Welcome to BidBharo, {_e(company_name)}</h1>
+        <h1 style="font-size:20px;margin:0 0 12px;">Welcome to BidBharo{_e(", " + company_name if company_name else "")}</h1>
         <p>Your workspace is ready. Read a tender, check your eligibility against your company papers, and make the bid file.</p>
         <p><strong>{_e(trial_credits)} free credits</strong> are added once your email address is verified.</p>
         <ul>
@@ -459,7 +459,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
     ) -> dict[str, Any]:
         inner = f"""
         <h1 style="font-size:20px;margin:0 0 12px;">Your credits are running low</h1>
-        <p>{_e(company_name)} has <strong>{_e(current_credits)} credits</strong> left (below {_e(threshold)} credits).</p>
+        <p>{_e(company_name or "Your company")} has <strong>{_e(current_credits)} credits</strong> left (below {_e(threshold)} credits).</p>
         <p>Reading a tender, checking eligibility and making a bid file each use credits.</p>
         {self._button(self._url("/billing"), "Add credits")}
         """
@@ -534,7 +534,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         )
         inner = f"""
         <h1 style="font-size:20px;margin:0 0 12px;">Payment received</h1>
-        <p>Thank you, {_e(company_name)}. <strong>{_e(credits_added)} credits</strong> ({_e(plan_name)}) are in your account.</p>
+        <p>Thank you{_e(", " + company_name if company_name else "")}. <strong>{_e(credits_added)} credits</strong> ({_e(plan_name)}) are in your account.</p>
         <p>Credits valid for 12 months.</p>
         <table role="presentation" style="font-size:13px;width:100%;">{rows}</table>
         <p style="font-size:12px;color:#6b7280;margin-top:12px;">This is a payment invoice. No GST is charged.</p>
@@ -718,7 +718,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             html_content=self._base_email_shell(f"Join {company_name}", "Team invite", inner), tenant_id=tenant_id)
 
     async def send_tender_digest(
-        self, to_email: str, sections: list[dict[str, Any]], tenant_id: uuid.UUID | None = None,
+        self, to_email: str, sections: list[dict[str, Any]], tenant_id: uuid.UUID | None = None, related_id: str | None = None,
     ) -> dict[str, Any]:
         """
         sections: [{name, edit_link, more, items: [{title, authority, state, value, emd, closing, verdict, basis, why, link, not_for_me}]}].
@@ -751,6 +751,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             html_content=self._base_email_shell("New tender matches", "Tender alerts", inner),
             template_type="tender_digest",
             tenant_id=tenant_id,
+            related_id=related_id,
         )
 
     @staticmethod
@@ -774,7 +775,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
     # ── Daily reminders ──
 
     async def send_reminders_digest(
-        self, to_email: str, items: list[dict[str, Any]], tenant_id: uuid.UUID | None = None,
+        self, to_email: str, items: list[dict[str, Any]], tenant_id: uuid.UUID | None = None, related_id: str | None = None,
     ) -> dict[str, Any]:
         """items: [{title, body, link}] (link is absolute), the most urgent first."""
         rows = "".join(
@@ -794,6 +795,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             html_content=self._base_email_shell("Reminders", "Reminders", inner),
             template_type="reminders",
             tenant_id=tenant_id,
+            related_id=related_id,
         )
 
     async def send_weekly_summary(

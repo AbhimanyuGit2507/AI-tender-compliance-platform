@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.rate_limiter import rate_limiter
 from app.core.security import CurrentUser, get_current_user, get_manager
 from app.models import (
     CompanyFact,
@@ -28,9 +29,11 @@ from app.models import (
 )
 from app.schemas.schemas import CreditBalanceResponse, LedgerPage, PlanTier
 from app.services import credits as credits_svc
+from app.services import open_orders
 from app.services.audit_service import log_audit_event
 from app.services.credits import STAGE_CREDIT_COSTS  # noqa: F401  (re-export for legacy imports)
 from app.services.email.receipts import send_receipt_once
+from app.services.scheduler import now_ist
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/plans", tags=["plans"])
@@ -428,7 +431,7 @@ async def create_razorpay_order(
         logger.warning("razorpay_blocked_unconfigured_production", tenant_id=str(user.tenant_id))
         raise HTTPException(
             status_code=503,
-            detail="Live Razorpay payments are not configured yet on this server. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Render Environment.",
+            detail="Online payments are switched off right now. Email support@bidbharo.com and we will help you.",
         )
 
     tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
@@ -453,7 +456,7 @@ async def create_razorpay_order(
         mode="demo" if is_demo_mode else "razorpay",
         status="created",
         buyer_gstin=buyer_gstin,
-        buyer_company=tenant.name if tenant else "Registered Contractor",
+        buyer_company=(tenant.name if tenant else "") or (u.display_name if u else None) or "Registered Contractor",
         metadata_jsonb={"requested_plan_id": body.plan_id, "key_mode": key_mode},
     )
     db.add(payment_order)
@@ -478,7 +481,10 @@ async def create_razorpay_order(
     )
 
 
-def _verify_pending(order: PaymentOrder) -> JSONResponse:
+async def _verify_pending(db: AsyncSession, order: PaymentOrder, payment_id: str) -> JSONResponse:
+    """The signature is good, so the payment exists: remember it, and the open-order job asks about it until it is captured."""
+    order.payment_id = payment_id
+    await db.commit()
     return JSONResponse(status_code=202, content={
         "status": "pending",
         "order_id": order.order_id,
@@ -542,7 +548,7 @@ async def verify_razorpay_payment(
 
     if order.mode != "demo":
         if not key_secret:
-            raise HTTPException(status_code=503, detail="Razorpay secret is not configured for verification")
+            raise HTTPException(status_code=503, detail="We could not check this payment right now. If money left your account, the credits are added on their own.")
 
         msg = f"{body.razorpay_order_id}|{body.razorpay_payment_id}"
         expected_sig = hmac.new(
@@ -570,7 +576,7 @@ async def verify_razorpay_payment(
                     if pay_res.status_code != 200:
                         logger.warning("razorpay_payment_fetch_failed", status=pay_res.status_code,
                                        order_id=body.razorpay_order_id)
-                        return _verify_pending(order)
+                        return await _verify_pending(db, order, body.razorpay_payment_id)
                     if pay_res.status_code == 200:
                         pay_data = pay_res.json()
                         payment_method = pay_data.get("method")
@@ -586,11 +592,11 @@ async def verify_razorpay_payment(
                         if rzp_amount is not None and int(rzp_amount) < order.amount_paise:
                             raise HTTPException(status_code=400, detail="Captured payment amount mismatch")
                         if rzp_status != "captured":  # "authorized" is only a hold: the money is not ours yet
-                            return _verify_pending(order)
+                            return await _verify_pending(db, order, body.razorpay_payment_id)
             except httpx.RequestError as exc:
                 # Never credit an unconfirmed payment: the webhook (or the next verify) settles it.
                 logger.warning("razorpay_payment_fetch_error", error=str(exc), order_id=body.razorpay_order_id)
-                return _verify_pending(order)
+                return await _verify_pending(db, order, body.razorpay_payment_id)
     else:
         if not _demo_checkout_allowed():
             raise HTTPException(status_code=403, detail="Demo checkout verification is disabled on this server")
@@ -730,7 +736,7 @@ async def get_tax_invoice_details(
     return {
         "invoice_no": invoice_no,
         "invoice_type": inv_type,
-        "invoice_date": invoice_dt.strftime("%d %B %Y"),
+        "invoice_date": now_ist(invoice_dt).strftime("%d %B %Y"),
         "service_description": f"BidBharo AI Tender Documentation Platform - {plan_title}",
         "credits_added": credits_added,
         "payment_id": payment_ref,
@@ -746,6 +752,13 @@ async def get_tax_invoice_details(
         "payment_status": "PAID",
         "note": note,
     }
+
+
+@router.post("/razorpay/check-open", dependencies=[Depends(rate_limiter(max_requests=30, window_seconds=600, key_prefix="check_open"))])
+async def check_open_orders(user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """After the payment window closed without an answer: ask Razorpay whether this company's money arrived."""
+    settled = await open_orders.settle_open_orders(user.tenant_id, days=2)
+    return {"credited": settled, "credit_balance": (await db.execute(select(Tenant.credit_balance).where(Tenant.id == user.tenant_id))).scalar_one()}
 
 
 @router.post("/razorpay/webhook")

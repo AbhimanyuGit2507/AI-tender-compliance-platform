@@ -5,10 +5,11 @@ import { InstrumentDialog } from '../instruments/InstrumentDialog';
 import { AlertTriangle, FileText, Search } from 'lucide-react';
 import { Button, Notice, Term, useToast } from '../../ui';
 import { useLookAgain } from '../../data/hooks';
-import { formatDateTime, formatINRShort } from '../../lib/format';
+import { formatDateTime, formatINRShort, noticeDate, periodOf } from '../../lib/format';
 import { useOpenPage } from './pdfContext';
 import { CitationChip } from './CitationChip';
 import { Localized } from './Localized';
+import { FileNotes, isFailed } from './FileNotes';
 import { FindBox } from './FindBox';
 import { AddFilesButton } from './AddFilesButton';
 import { useTr } from '../../data/localized';
@@ -17,11 +18,11 @@ import { msg, tx } from '../../lib/i18n';
 const NotFound = () => <span className="not-found">{tx('Not found')}</span>;
 const NF = <NotFound />;
 
-export function PageChip({ page, text }) {
+export function PageChip({ page, text, docId }) {
   const open = useOpenPage();
   if (!page) return null;
   return (
-    <button type="button" className="page-chip" onClick={() => open(page, text)} aria-label={tx('Open page {page}', { page })}>
+    <button type="button" className="page-chip" onClick={() => open(page, text, docId)} aria-label={tx('Open page {page}', { page })}>
       <FileText aria-hidden="true" />p. {page}
     </button>
   );
@@ -29,7 +30,9 @@ export function PageChip({ page, text }) {
 
 const val = (v) => (v === null || v === undefined || v === '' ? NF : v);
 const money = (v) => (v ? formatINRShort(v) : NF);
-const when = (v) => (v ? (/\d{4}-\d{2}-\d{2}/.test(v) ? formatDateTime(v) : v) : NF);
+const when = (v) => (v ? (/\d{4}-\d{2}-\d{2}/.test(v) ? formatDateTime(v) : formatDateTime(noticeDate(v)) || v) : NF);
+const PERIOD = { year: [msg('{n} year'), msg('{n} years')], month: [msg('{n} month'), msg('{n} months')], day: [msg('{n} day'), msg('{n} days')] };
+const period = (years) => { const { unit, n } = periodOf(Number(years)); return tx(PERIOD[unit][n === 1 ? 0 : 1], { n }); };
 
 /** The facts that can be blank, with the summary key of the notice's own words (services/second_look.py). */
 const FACTS = [
@@ -78,7 +81,7 @@ function Gaps({ t }) {
 /** Verified source for a key fact (summary.citations from ingestion); renders nothing for legacy tenders. */
 function FactCite({ c }) {
   if (!c || typeof c !== 'object') return null;
-  return <CitationChip page={c.page_number} clause={c.clause_ref} snippet={c.source_snippet} status={c.status} />;
+  return <CitationChip page={c.page_number} clause={c.clause_ref} snippet={c.source_snippet} status={c.status} docId={c.doc_id} />;
 }
 
 /** What the notice left unclear about a fact (summary.fact_notes): rival amounts, two closing times. */
@@ -127,6 +130,7 @@ function Overview({ t }) {
       <div className="stack">
         <FindBox t={t} />
         <Coverage c={s.read_coverage} />
+        <FileNotes t={t} only={isFailed} />
         <section className="panel">
           <div className="panel-head">
             <h2>{tx('What the work is')}</h2>
@@ -196,7 +200,7 @@ function Overview({ t }) {
         <section className="panel">
           <div className="panel-head"><h2>{tx('Contract')}</h2></div>
           <dl className="kv">
-            <dt>{tx('Period')}</dt><dd>{t.contractYears ? tx(t.contractYears === 1 ? '{n} year' : '{n} years', { n: Math.round(t.contractYears * 100) / 100 }) : val(said('contract_period_years'))}<FactCite c={cites.contract_period} /></dd>
+            <dt>{tx('Period')}</dt><dd>{t.contractYears ? period(t.contractYears) : val(said('contract_period_years'))}<FactCite c={cites.contract_period} /></dd>
             <dt><Term k="cover">{tx('Bid type')}</Term></dt><dd>{val(cover)}<FactCite c={cites.evaluation_type} /></dd>
             <dt>{tx('Bid valid for')}</dt><dd>{s.bid_validity_days ? tx('{bid_validity_days} days', { bid_validity_days: s.bid_validity_days }) : val(said('bid_validity_days'))}<FactCite c={cites.bid_validity} /></dd>
             <dt>{tx('Defect liability')}</dt><dd>{s.defect_liability_months ? tx('{defect_liability_months} months', { defect_liability_months: s.defect_liability_months }) : val(said('defect_liability_months'))}<FactCite c={cites.defect_liability} /></dd>

@@ -8,6 +8,7 @@ import { amountError } from '../company/shared';
 import { MoneyField } from '../company/MoneyField';
 import { AddFilesButton } from './AddFilesButton';
 import { CitationChip } from './CitationChip';
+import { FileNotes } from './FileNotes';
 import { msg, tx, txCount } from '../../lib/i18n';
 import './verdict.css';
 
@@ -87,7 +88,7 @@ function Change({ c, tenderId, onDone }) {
         )}
         <p><span className="muted">{c.removes_condition ? tx('Condition removed: ') : tx('Corrigendum says: ')}</span><ins>{c.updated_text || tx('Not stated')}</ins></p>
       </div>
-      <CitationChip page={c.page_number} snippet={c.updated_text} status={c.citation_status} />
+      <CitationChip page={c.page_number} snippet={c.updated_text} status={c.citation_status} docId={c.corrigendum_doc_id} />
       {pending && (
         <>
           {c.needs_value && <div className="vd-change-value"><ValueField change={c} value={typed} onChange={setTyped} /></div>}
@@ -117,15 +118,20 @@ export function ChangesTab({ t }) {
   const [result, setResult] = useState(null);
   const upload = <AddFilesButton tenderId={t.id} unlocked={t.unlocked} category="corrigendum" accept=".pdf,.docx" label={tx('Upload corrigendum')} variant="primary" />;
 
+  const notes = <FileNotes t={t} only={(d) => d.is_corrigendum} />;
+
   if (changes.isLoading) return <SkeletonList rows={3} />;
   if (changes.isError) return <ErrorState error={changes.error} onRetry={changes.refetch} />;
   const list = changes.data || [];
 
   if (!list.length) {
     return (
-      <EmptyState icon={FileDiff} title={tx('No changes yet')} actions={upload}>
-        {tx('When the department issues a corrigendum or addendum, upload it here. We show what changed. Once you accept a change, the tender is updated and your eligibility is checked again.')}
-      </EmptyState>
+      <div className="stack">
+        {notes}
+        <EmptyState icon={FileDiff} title={tx('No changes yet')} actions={upload}>
+          {tx('When the department issues a corrigendum or addendum, upload it here. We show what changed. Once you accept a change, the tender is updated and your eligibility is checked again.')}
+        </EmptyState>
+      </div>
     );
   }
 
@@ -139,6 +145,7 @@ export function ChangesTab({ t }) {
         </p>
         {upload}
       </div>
+      {notes}
       {result && <Notice>{result}</Notice>}
       {waiting.length > 0 && (
         <Notice

@@ -111,7 +111,9 @@ function Sent({ change }) {
                 <tr key={c.id}>
                   <td className="admin-msg"><span className="strong">{c.subject}</span><span className="block xsmall muted">{c.channel === 'whatsapp' ? 'WhatsApp' : 'Email'} · {c.segment_name}{c.audience.state && ` · ${titleCaseSlug(c.audience.state)}`} · {when(c.scheduled_at || c.created_at)}</span></td>
                   <td><Badge tone={tone}>{label}</Badge></td>
-                  <td className="num">{c.sent_count} of {c.total_recipients}{c.failed_count > 0 && <span className="block xsmall text-fail">{c.failed_count} failed</span>}</td>
+                  <td className="num">{c.sent_count} of {c.total_recipients}{c.failed_count > 0 && <span className="block xsmall text-fail">{c.failed_count} failed</span>}
+                    {r.members?.late > 0 && <span className="block xsmall text-fail">{r.members.late} had no room in 3 days</span>}
+                    {r.members?.unknown > 0 && <span className="block xsmall faint">{r.members.unknown} not known: the server stopped while sending</span>}</td>
                   <td className="num">{pct(r.opened, c.sent_count)}</td>
                   <td className="num">{r.clicked === null ? '–' : pct(r.clicked, c.sent_count)}</td>
                   <td className="small">{r.bought || 0} ({pct(r.bought, c.sent_count)}){kept > 0 && <span className="block xsmall faint">{r.bought_held_out} of {kept} kept back ({pct(r.bought_held_out, kept)})</span>}</td>

@@ -65,18 +65,19 @@ def apply(user: User, changes: dict[str, Any]) -> list[tuple[str, str, bool]]:
     """Set choices. Returns what really changed, as (kind, channel, yes) for the consent record."""
     changed: list[tuple[str, str, bool]] = []
     prefs = {k: (dict(v) if isinstance(v, dict) else v) for k, v in _saved(user).items()}
+    before = {s: wants_email(user, s) for s in STREAMS}  # deadlines and updates may follow a switch that changes below
     for stream, channels in (changes.get("streams") or {}).items():
         if stream not in STREAMS:
             raise ValueError(f"Unknown kind of message: {stream}")
         for channel, value in channels.items():
             if channel == "email":
-                if wants_email(user, stream) != bool(value):
+                if before[stream] != bool(value):
                     changed.append((stream, "email", bool(value)))
                 if stream in EMAIL_COLUMN:
                     # Deadlines and updates that still follow this switch keep what they have now.
                     if stream == "tender_alerts" and user.tender_alerts_opt_in != bool(value):
                         for follower in ("deadlines", "updates"):
-                            prefs.setdefault(follower, {}).setdefault("email", wants_email(user, follower))
+                            prefs.setdefault(follower, {}).setdefault("email", before[follower])
                     setattr(user, EMAIL_COLUMN[stream], bool(value))
                 else:
                     prefs.setdefault(stream, {})["email"] = bool(value)

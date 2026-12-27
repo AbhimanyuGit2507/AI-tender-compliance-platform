@@ -117,6 +117,8 @@ async def create_saved_search(body: SavedSearchCreate, db: AsyncSession = Depend
 async def update_saved_search(search_id: uuid.UUID, body: SavedSearchPatch, db: AsyncSession = Depends(get_db),
                               user: CurrentUser = Depends(get_current_user)):
     s = await _owned(db, search_id, user)
+    if s.user_id != user.user_id and user.role not in ("owner", "admin"):
+        raise role_forbidden("You can change only the alerts you set.")
     fields = body.model_fields_set
     if "name" in fields and body.name:
         s.name = body.name.strip()

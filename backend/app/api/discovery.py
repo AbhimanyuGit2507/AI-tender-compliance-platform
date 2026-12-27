@@ -51,6 +51,9 @@ router = APIRouter(prefix="/api/discovery", tags=["discovery"])
 
 TURNOVER_NORM = 0.30  # CPWD Works Manual: avg annual turnover >= 30% of estimated cost
 IMPORT_DOC_KINDS = ("nit", "bid_document", "boq", "corrigendum", "spec")
+NOTICE_KINDS = ("nit", "bid_document")
+NOTICE_CATEGORIES = ("nit", "tender")
+IMPORT_ATTEMPTS = 5  # about 7 minutes of waiting for a portal that has not released the notice yet
 # Provider tender ids look like T49E7B53D7638. Anything else must never reach an upstream URL.
 IRN = Path(pattern=r"^[A-Za-z0-9_-]{1,40}$")
 MAX_ZIP_DOCS = 25
@@ -555,7 +558,7 @@ async def get_discovery_tender(irn: str = IRN, db: AsyncSession = Depends(get_db
         "documents_analysing": access == "analysing",
         "documents_cost": costs["documents"],
         "read_cost": read_cost,
-        "tender_id": str(tender.id) if tender else None,
+        "tender_id": str(tender.id) if tender and not await _import_failed(db, tender) else None,  # a failed import can be repeated
     }
 
 
@@ -684,6 +687,18 @@ async def download_tender_documents(irn: str = IRN, partial: bool = False, db: A
                         background=BackgroundTask(os.unlink, path))
 
 
+async def _import_failed(db: AsyncSession, tender: Tender) -> bool:
+    """The import brought no notice, so its credits went back: the tender can be imported again."""
+    if tender.status != "error" or "read" in (await credits_svc.unlocked_stages(db, tender.tenant_id, [tender.id]))[tender.id]:
+        return False
+    return not await _has_notice(db, tender.id)
+
+
+async def _has_notice(db: AsyncSession, tender_id: uuid.UUID, categories: tuple[str, ...] = NOTICE_CATEGORIES) -> bool:
+    return (await db.execute(select(TenderDocument.id).where(
+        TenderDocument.tender_id == tender_id, TenderDocument.doc_category.in_(categories)).limit(1))).first() is not None
+
+
 def _already_imported(tender: Tender) -> dict[str, Any]:
     return {"tender_id": str(tender.id), "title": tender.title, "status": tender.status,
             "message": "Tender already in your workspace.", "redirect_url": f"/tenders/{tender.id}/overview"}
@@ -701,21 +716,22 @@ async def import_discovery_tender(
     """
     _require_feed()
 
-    if existing := await _workspace_tender(db, user.tenant_id, irn):
+    if (existing := await _workspace_tender(db, user.tenant_id, irn)) and not await _import_failed(db, existing):
         return _already_imported(existing)
 
     await credits_svc.require_import_allowance(db, user.tenant_id, irn)
     _, t = await _listed_tender(db, user, irn)
     await credits_svc.lock_tenant(db, user.tenant_id)  # a double click waits here and finds the first one's tender
     if existing := await _workspace_tender(db, user.tenant_id, irn):
-        return _already_imported(existing)
+        await db.refresh(existing)
+        if not await _import_failed(db, existing):
+            return _already_imported(existing)
 
     dates = t.get("dates") or {}
     buyer_chain = (t.get("buyer") or {}).get("chain") or []
     src = t.get("source") or {}
-    tender = Tender(
-        id=uuid.uuid4(),
-        tenant_id=user.tenant_id,
+    tender = existing or Tender(id=uuid.uuid4(), tenant_id=user.tenant_id)
+    for column, value in dict(
         title=(t.get("title") or "Imported tender")[:512],
         authority=" / ".join(buyer_chain[-2:])[:255] or None,
         reference_no=(t.get("ref_no") or irn)[:128],
@@ -735,7 +751,8 @@ async def import_discovery_tender(
             "corrigenda_count": len(t.get("corrigenda") or []),
             "imported_at": datetime.now(timezone.utc).isoformat(),
         },
-    )
+    ).items():
+        setattr(tender, column, value)
     db.add(tender)
     await db.flush()
     await credits_svc.reserve_trial_import(db, user.tenant_id, tender.id, irn)
@@ -743,12 +760,19 @@ async def import_discovery_tender(
     # Raises 402 (and rolls back the tender) when credits are short.
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "read", tender.id)
 
+    if existing:  # files that did arrive the last time, but were not read
+        for d in (await db.execute(select(TenderDocument).where(
+                TenderDocument.tender_id == tender.id, TenderDocument.processing_status != "done"))).scalars():
+            d.processing_status, d.processing_error = "queued", None
+            await _queue_reading(db, d)
+
     docs = [d for d in (t.get("documents") or []) if d.get("kind") in IMPORT_DOC_KINDS]
+    docs.sort(key=lambda d: d["kind"] not in NOTICE_KINDS)  # the notice first, also when the list is cut
     docs = docs[: get_settings().itr_max_import_docs]
     # Durable: the tender, the charge and the import job commit together.
     await jobs_svc.enqueue(db, jobs_svc.KIND_DISCOVERY_IMPORT, {
         "tenant_id": str(user.tenant_id), "tender_id": str(tender.id), "irn": irn, "docs": docs,
-    }, dedupe_key=str(tender.id))
+    }, dedupe_key=str(tender.id), max_attempts=IMPORT_ATTEMPTS)
     await db.commit()
     jobs_svc.wake()
 
@@ -782,9 +806,22 @@ async def _store_provider_ocr(feed: ITRClient, storage, irn: str | None, d: dict
                           json.dumps({"source": "itr_ocr", "pages": pages}).encode("utf-8"), "application/json")
 
 
-async def import_documents_job(payload: dict[str, Any]) -> None:
+class NoticeNotReady(Exception):
+    """The portal has not released the tender notice yet: the import job tries again later."""
+
+
+async def _queue_reading(db: AsyncSession, doc: TenderDocument) -> None:
+    await jobs_svc.enqueue(db, jobs_svc.KIND_INGEST_DOCUMENT, {
+        "tenant_id": str(doc.tenant_id), "tender_id": str(doc.tender_id), "doc_id": str(doc.id),
+        "storage_key": doc.storage_key, "filename": doc.filename, "doc_category": doc.doc_category,
+        "is_corrigendum": doc.is_corrigendum,
+    }, dedupe_key=str(doc.id))
+
+
+async def import_documents_job(payload: dict[str, Any], last_attempt: bool = True) -> None:
     """
     Job `discovery_import`: download each listed document, store it and queue its `ingest_document` job.
+    While the portal has not released a notice the job is retried; when none arrives at all, the read is refunded.
     Safe to retry: document ids are derived from (tender, ITR document id), and a document already stored
     by an earlier attempt is not downloaded or queued again.
     """
@@ -796,13 +833,14 @@ async def import_documents_job(payload: dict[str, Any]) -> None:
 
     storage = get_storage_backend()
     session_factory = get_session_factory()
-    queued = 0
+    queued, notice_late = 0, False
     live = progress.begin("read", tender_id)
     live.plan(download=len(docs), pages=12, tables=3, facts=4, index=2)
     live.start("download", len(docs))
     for i, d in enumerate(docs):
         live.step("download", int(i > 0))
         name = d.get("name") or f"document_{d.get('id')}"
+        is_notice = d.get("kind") in NOTICE_KINDS
         doc_id = uuid.uuid5(tender_id, f"itr-doc:{d.get('id')}")
         async with session_factory() as db:
             if await db.get(TenderDocument, doc_id) is not None:
@@ -813,9 +851,11 @@ async def import_documents_job(payload: dict[str, Any]) -> None:
                 feed, payload.get("irn") or str(tender_id), int(d["id"]), size=d.get("size_bytes"))
         except (TenderFeedError, KeyError, ValueError) as exc:
             logger.warning("discovery_doc_download_failed", tender_id=str(tender_id), doc=name, error=str(exc))
+            notice_late |= is_notice and getattr(exc, "status_code", 0) >= 500
             continue
         if content is None:
             logger.warning("discovery_doc_not_ready", tender_id=str(tender_id), doc=name)
+            notice_late |= is_notice
             continue
 
         category = DOC_KIND_TO_CATEGORY.get(d.get("kind"), "tender")
@@ -823,23 +863,27 @@ async def import_documents_job(payload: dict[str, Any]) -> None:
         await storage.put(storage_key, content, "application/octet-stream")
         await _store_provider_ocr(feed, storage, payload.get("irn"), d, storage_key)
         async with session_factory() as db:
-            db.add(TenderDocument(
+            doc = TenderDocument(
                 id=doc_id, tenant_id=tenant_id, tender_id=tender_id, filename=name[:512],
                 doc_category=category, storage_key=storage_key,
                 is_corrigendum=category == "corrigendum", processing_status="queued",
-            ))
-            await jobs_svc.enqueue(db, jobs_svc.KIND_INGEST_DOCUMENT, {
-                "tenant_id": str(tenant_id), "tender_id": str(tender_id), "doc_id": str(doc_id),
-                "storage_key": storage_key, "filename": name, "doc_category": category,
-                "is_corrigendum": category == "corrigendum",
-            }, dedupe_key=str(doc_id))
+            )
+            db.add(doc)
+            await _queue_reading(db, doc)
             await db.commit()
         jobs_svc.wake()
         queued += 1
 
-    if queued == 0:
-        from app.services.ingestion import fail_tender_and_refund
-        msg = "No documents could be downloaded from the portal. Upload them manually."
+    if notice_late and not last_attempt:
+        raise NoticeNotReady("The tender notice is not available from the portal yet.")
+    from app.services.ingestion import PRIMARY_DOC_CATEGORIES, detect_pending_corrigenda, fail_tender_and_refund
+    listed = any(d.get("kind") in NOTICE_KINDS for d in docs)
+    async with session_factory() as db:  # where the portal lists no notice, a specification has to do
+        has_notice = await _has_notice(db, tender_id, NOTICE_CATEGORIES if listed else PRIMARY_DOC_CATEGORIES)
+    if has_notice:
+        await detect_pending_corrigenda(tenant_id, tender_id, besides=tender_id)
+    else:
+        msg = "The portal did not give us the tender notice. Try again later, or download it there and upload it here."
         await fail_tender_and_refund(tenant_id, tender_id, msg, "import_no_documents")
         async with session_factory() as db:
             tender = await db.get(Tender, tender_id)

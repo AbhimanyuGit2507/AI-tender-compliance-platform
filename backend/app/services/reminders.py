@@ -14,8 +14,9 @@ Each person gets the closing reminders of the days they chose, on the channels t
 
 Days are IST calendar days. Thresholds are "days left <= n" and only the tightest one crossed is emitted, so a
 day the scheduler missed is caught on the next run. A dedupe key is inserted once per tenant (ON CONFLICT DO
-NOTHING), so a reminder is never repeated. Reminder rows whose email has not gone out yet (emailed_at IS NULL,
-created in the last RETRY_DAYS) are emailed each run until a send succeeds.
+NOTHING), so a reminder is never repeated. Each person has their own record of what was sent (messages/once.py): an
+email that failed for one of them goes out on the next run, for RETRY_DAYS, with that day's wording and only while it
+is still true; the others do not get it again. emailed_at is set once nobody is waiting for it any more.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ from app.services import credits as credits_svc
 from app.services import watches
 from app.services.clause_text import first_date
 from app.services.memberships import people_by_company
+from app.services.messages.once import last_told, locks
 from app.services.messages.prefs import closing_days, wants_email, wants_whatsapp
 from app.services.scheduler import ist_date, today_ist
 
@@ -46,6 +48,7 @@ RESULT_AFTER_DAYS = 15
 REFUND_FOLLOW_UP_DAYS = 30
 INSTRUMENT_EXPIRED_CATCH_UP_DAYS = 3  # an instrument that expired on a missed run still gets its day-0 reminder
 RETRY_DAYS = 3
+WHATSAPP_WITHIN = timedelta(hours=20)  # not tried again the next day
 TITLE_MAX = 255
 KIND_LABEL = {"emd": "EMD", "bg": "Bank guarantee", "pbg": "Performance guarantee", "bsd": "Bid security declaration"}
 
@@ -145,7 +148,8 @@ async def collect(db, today: date) -> list[dict[str, Any]]:
                              + (f"Still to do: {', '.join(steps)}." if steps else "Everything we track is done. Submit it on the portal."),
                         link=f"/tenders/{t.id}/overview"))
     for t in tenders:
-        meeting = first_date((t.summary_jsonb or {}).get("pre_bid_meeting_date"))
+        said = (t.summary_jsonb or {}).get("pre_bid_meeting_date")
+        meeting = first_date(said) if isinstance(said, str) else None
         if meeting and (left := (meeting - today).days) in (0, 1):
             out.append(dict(tenant_id=t.tenant_id, kind="pre_bid", dedupe_key=f"tender-prebid:{t.id}:{meeting:%Y%m%d}",
                             title=_title(f"Pre-bid meeting {_in_days(left)}: {t.title[:180]}"),
@@ -186,7 +190,13 @@ async def _still_to_do(db, tenders: list[Tender]) -> dict[uuid.UUID, list[str]]:
 
 
 async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -> dict[str, int]:
-    from app.services.email_service import get_email_service
+    async with locks() as held:
+        await held.wait("daily_reminders")
+        return await _run(payload)
+
+
+async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
+    from app.services.email_service import HELD, get_email_service
     from app.services.jobs import _session
 
     today = date.fromisoformat(payload["date"]) if payload and payload.get("date") else today_ist()
@@ -197,63 +207,74 @@ async def run_daily_reminders(payload: dict[str, Any] | None = None, ctx=None) -
         await watches.refresh_due(db, today)
         due = [{"user_id": None, **r} for r in await collect(db, today)]
         due += await watches.due_reminders(db, today, lambda left: _threshold(left, CLOSING_DAYS))
+        active = set((await db.execute(select(Tenant.id).where(Tenant.is_active.is_(True)))).scalars())
+        due = [r for r in due if r["tenant_id"] in active]
         for r in due:
             stmt = pg_insert(Notification).values(id=uuid.uuid4(), **r).on_conflict_do_nothing(
                 constraint="uq_notifications_tenant_dedupe").returning(Notification.id)
             created_ids.update((await db.execute(stmt)).scalars())
         await db.commit()
 
-        # Everything not yet emailed (new now, or a send that failed on an earlier run).
+        # Everything somebody still waits for (new now, or a send that failed on an earlier run).
         pending = (await db.execute(
             select(Notification).where(Notification.emailed_at.is_(None),
                                        Notification.created_at >= datetime.utcnow() - timedelta(days=RETRY_DAYS))
             .order_by(Notification.created_at)
         )).scalars().all()
+        still_true = {(r["tenant_id"], r["dedupe_key"]): r for r in due}
         by_tenant: dict[uuid.UUID, list[Notification]] = defaultdict(list)
         for n in sorted(pending, key=lambda n: _URGENCY.get(n.kind, 9)):  # what closes first comes first
-            by_tenant[n.tenant_id].append(n)
+            if n.tenant_id in active and (n.kind not in _URGENCY or (n.tenant_id, n.dedupe_key) in still_true):
+                by_tenant[n.tenant_id].append(n)
         people = await people_by_company(db, by_tenant)
+        mailed, chatted = await last_told(db, "reminders", datetime.utcnow() - timedelta(days=RETRY_DAYS))
 
         base = get_settings().public_app_url.rstrip("/")
         email_svc = get_email_service()
         from app.services.whatsapp_service import notify_user_whatsapp
         emails = 0
-        sent_ids: set[uuid.UUID] = set()
-        for tenant_id, u in [(t, u) for t, users in people.items() for u in users]:
-            theirs = [n for n in by_tenant[tenant_id] if n.user_id in (None, u.id) and _wanted(n, u)]
-            if not theirs:
-                continue
-            try:
-                if wants_email(u, "deadlines"):
-                    items = [{"title": n.title, "body": n.body, "link": f"{base}{n.link}"} for n in theirs]
-                    res = await email_svc.send_reminders_digest(u.email, items, tenant_id=tenant_id)
-                    if res.get("success"):
-                        emails += 1
-                        sent_ids.update(n.id for n in theirs)
-                    else:
-                        logger.error("reminder_email_failed", tenant_id=str(tenant_id), error=str(res.get("error"))[:300])
-                # An email that failed is sent again tomorrow; the WhatsApp message of a reminder goes out once.
-                new = [n for n in theirs if n.id in created_ids]
-                if new and wants_whatsapp(u, "deadlines"):
-                    await notify_user_whatsapp(
-                        u,
-                        "deadline_reminder",
-                        [str(len(new)), new[0].title[:80], f"{base}{new[0].link}"],
-                        related_id=f"reminders:{today.isoformat()}:{tenant_id}",
-                    )
-            except Exception as exc:
-                logger.error("reminder_email_failed", tenant_id=str(tenant_id), error=str(exc)[:300])
-        if sent_ids:
-            await db.execute(update(Notification).where(Notification.id.in_(sent_ids))
-                             .values(emailed_at=datetime.now(timezone.utc)))
-            await db.commit()
+        for tenant_id, users in people.items():
+            waiting: set[uuid.UUID] = set()  # for at least one person
+            for u in users:
+                theirs = [n for n in by_tenant[tenant_id] if n.user_id in (None, u.id) and _wanted(n, u)]
+                me = (str(tenant_id), str(u.id))
+                try:
+                    unsent = [n for n in theirs if n.created_at > mailed.get(me, datetime.min)]
+                    if unsent and wants_email(u, "deadlines"):
+                        res = await email_svc.send_reminders_digest(
+                            u.email, [_item(n, still_true, base) for n in unsent], tenant_id=tenant_id,
+                            related_id=f"reminders:{tenant_id}:{u.id}:{datetime.utcnow().isoformat()}")
+                        if not res.get("success"):
+                            waiting.update(n.id for n in unsent)
+                            logger.error("reminder_email_failed", tenant_id=str(tenant_id), error=str(res.get("error"))[:300])
+                        elif res.get("status") not in HELD:
+                            emails += 1
+                    # An email that failed is sent again tomorrow; the WhatsApp message of a reminder goes out once.
+                    new = [n for n in theirs if n.created_at > max(chatted.get(me, datetime.min), datetime.utcnow() - WHATSAPP_WITHIN)]
+                    if new and wants_whatsapp(u, "deadlines"):
+                        first = _item(new[0], still_true, base)
+                        await notify_user_whatsapp(u, "deadline_reminder", [str(len(new)), first["title"][:80], first["link"]],
+                                                   related_id=f"reminders:{today.isoformat()}:{tenant_id}")
+                except Exception as exc:
+                    waiting.update(n.id for n in theirs)
+                    logger.error("reminder_email_failed", tenant_id=str(tenant_id), error=str(exc)[:300])
+            if users:  # saved company by company: a restart goes on where it stopped
+                await db.execute(update(Notification).where(Notification.id.in_([n.id for n in by_tenant[tenant_id] if n.id not in waiting]))
+                                 .values(emailed_at=datetime.now(timezone.utc)))
+                await db.commit()
     logger.info("reminders_done", created=len(created_ids), emails=emails)
     return {"created": len(created_ids), "emails": emails}
 
 
 # What closes soonest is worth most of the subject line.
 _URGENCY = {"tender_closing": 0, "watch_closing": 1, "pre_bid": 2, "watch_prebid": 2, "document_expired": 3,
-            "document_expiry": 4, "instrument_expiry": 4, "refund_follow_up": 5}
+            "document_expiry": 4, "instrument_expiry": 4, "refund_follow_up": 5, "result_question": 9}
+
+
+def _item(n: Notification, still_true: dict, base: str) -> dict[str, str]:
+    """In today's words: what closed "in 3 days" when it was noted may close tomorrow by the time it is sent."""
+    r = still_true.get((n.tenant_id, n.dedupe_key)) or {"title": n.title, "body": n.body}
+    return {"title": r["title"], "body": r["body"], "link": f"{base}{n.link}"}
 
 
 def _wanted(n: Notification, u) -> bool:

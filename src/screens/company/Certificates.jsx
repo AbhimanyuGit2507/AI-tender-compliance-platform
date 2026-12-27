@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Badge, Button, Field, IconButton, Notice, useToast } from '../../ui';
 import { useAddCertificate, useDeleteCertificate } from '../../data/verdict';
-import { formatDate } from '../../lib/format';
+import { closingInfo, formatDate } from '../../lib/format';
 
 const EMPTY = { name: '', valid_until: '' };
 
@@ -44,7 +44,7 @@ export function Certificates({ list }) {
       {list.length > 0 && (
         <ul className="ledger co-doclist">
           {list.map((c) => {
-            const expired = c.expiry_date && new Date(c.expiry_date) < new Date();
+            const expired = c.expiry_date && closingInfo(c.expiry_date).tone === 'closed';
             return (
               <li key={c.id} className="co-certrow">
                 <div className="grow">

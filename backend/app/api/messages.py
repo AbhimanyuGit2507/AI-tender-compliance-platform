@@ -65,8 +65,7 @@ async def _apply(db: AsyncSession, u: User, changes: dict[str, Any], source: str
     consent.record(db, user_id=u.id, address=u.email, changes=changed, source=source)
     touched = {s for s, channel, _ in changed if channel == "email"}
     if "newsletter" in touched:  # the footer's sign-up list knows the address too
-        await db.execute(update(NewsletterSubscriber).where(func.lower(NewsletterSubscriber.email) == u.email.lower())
-                         .values(is_active=u.newsletter_opt_in))
+        await consent.set_subscriber(db, u.email, u.newsletter_opt_in)
     await db.commit()
     if touched & {"tips", "newsletter"}:
         try:
@@ -153,9 +152,7 @@ async def manage_save(request: Request, token: str = "", db: AsyncSession = Depe
 
 
 async def _subscriber(db: AsyncSession, email: str, on: bool) -> None:
-    changed = (await db.execute(update(NewsletterSubscriber).where(
-        func.lower(NewsletterSubscriber.email) == email, NewsletterSubscriber.is_active.is_not(on)).values(is_active=on))).rowcount
-    if changed:
+    if await consent.set_subscriber(db, email, on):
         consent.record(db, address=email, changes=[("newsletter", "email", on)], source="email_link")
     await db.commit()
 
@@ -237,6 +234,10 @@ async def _one_report(db: AsyncSession, event: dict[str, Any]) -> None:
         known = (await db.execute(select(EmailLog.id).where(EmailLog.recipient_email == email).limit(1))).first()
         if known:
             await db.execute(pg_insert(EmailSuppression).values(email=email, reason=_GONE[name]).on_conflict_do_nothing())
-    if name in ("spam", "unsubscribed") and email and (u := await _by_email(db, email)):
-        consent.record(db, user_id=u.id, address=email, source="brevo_" + name,
-                       changes=prefs.apply(u, {"streams": {"tips": {"email": False}, "newsletter": {"email": False}}}))
+    if name in ("spam", "unsubscribed") and email:
+        u = await _by_email(db, email)
+        changes = prefs.apply(u, {"streams": {"tips": {"email": False}, "newsletter": {"email": False}}}) if u else []
+        no = ("newsletter", "email", False)
+        if await consent.set_subscriber(db, email, False) and no not in changes:
+            changes.append(no)
+        consent.record(db, user_id=u.id if u else None, address=email, source="brevo_" + name, changes=changes)

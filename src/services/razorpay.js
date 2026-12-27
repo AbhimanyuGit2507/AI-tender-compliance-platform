@@ -164,7 +164,7 @@ export async function startRazorpayCheckout({
     ]);
 
     if (!order || !order.order_id) {
-      throw new Error('Failed to generate secure payment order with backend');
+      throw new Error('The payment couldn’t be started. Try again in a minute.');
     }
 
     // Explicit demo simulation shortcut ONLY when server explicitly created a demo order
@@ -197,7 +197,7 @@ export async function startRazorpayCheckout({
 
     if (!isSdkReady || !window.Razorpay) {
       throw new Error(
-        'Razorpay payment popup failed to load. Please disable ad/script blockers for checkout.razorpay.com and try again.'
+        'The payment window didn’t load. Turn off your ad blocker for this page and try again.'
       );
     }
 
@@ -316,7 +316,7 @@ export async function startRazorpayCheckout({
   } catch (err) {
     console.error('[BidKaro Razorpay] Checkout error:', err);
     if (typeof onError === 'function') {
-      onError(err?.message || 'Unable to open payment gateway.');
+      onError(err?.message || 'Unable to open payment gateway.', { opened: false });
     }
   }
 }

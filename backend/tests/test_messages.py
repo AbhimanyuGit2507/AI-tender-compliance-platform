@@ -523,7 +523,7 @@ async def test_paused_out_of_hours_edited_and_kept_back(sent):
     assert to(sent, email)[0]["subject"] == "Namaste Asha"
     assert limits.held_back("x@y.in", 100) and not limits.held_back("x@y.in", 0)
     with pytest.raises(ValueError):
-        control.Control(lifecycle_hour="22:00")
+        await set_control(marketing_to="19:30", lifecycle_hour="22:00")
 
 
 async def test_a_payment_not_finished_is_followed_up_after_a_day_not_an_hour(sent):

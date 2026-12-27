@@ -1,11 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { closingInfo, formatCredits, formatDateTime, formatINR, formatINRShort, formatStamp, parseINR, pluralize } from './format';
+import { closingInfo, formatCredits, formatDateTime, formatINR, formatINRShort, formatStamp, noticeDate, parseINR, periodOf, pluralize } from './format';
 
 describe('formatINR', () => {
   it('uses Indian grouping', () => expect(formatINR(4850000)).toBe('₹48,50,000'));
   it('returns null for missing values', () => {
     expect(formatINR(null)).toBeNull();
     expect(formatINR('abc')).toBeNull();
+  });
+});
+
+describe('what a notice says about time', () => {
+  it('reads Indian dates, day first', () => {
+    expect(formatDateTime(noticeDate('03/01/2026 (16.00 Hrs)'))).toBe('3 Jan, 4:00 pm');
+    expect(formatDateTime(noticeDate('3-1-2026'))).toBe('3 Jan 2026');
+    for (const t of ['13/13/2026', '03/01/2026 and 04/01/2026', 'As per portal', null]) expect(noticeDate(t)).toBeNull();
+  });
+  it('says a period the way people do', () => {
+    const say = (y) => { const { n, unit } = periodOf(y); return `${n} ${unit}`; };
+    expect([0.12, 0.08, 0.5, 0.33, 0.75, 1, 1.5, 1.33, 2].map(say)).toEqual(['45 day', '1 month', '6 month', '4 month', '9 month', '1 year', '1.5 year', '16 month', '2 year']);
   });
 });
 

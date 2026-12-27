@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button, Dialog, Notice, useToast } from '../../ui';
 import { useCredits, usePapersFor } from '../../data/hooks';
@@ -51,8 +52,10 @@ export function SpendDialog({ stage, tender, onClose, onGo, pending }) {
   const balance = credits.data?.balance;
   const known = typeof cost.credits === 'number' && typeof balance === 'number';
   const short = known && balance < cost.credits;
+  const [refused, setRefused] = useState(null); // why there is nothing to pay for yet; nothing was charged
   const go = () => onGo(Boolean(missing)).then(onClose, (e) => {
     if (e?.code === 'no_company_papers') return; // the notice above appears once the profile is loaded again
+    if (e?.status === 409) { setRefused(e.message); return; }
     onClose();
     if (e?.status !== 402) toast(e.message, 'error');
   });
@@ -64,7 +67,7 @@ export function SpendDialog({ stage, tender, onClose, onGo, pending }) {
       description={tender.title}
       footer={(
         <>
-          <Button variant={missing ? 'secondary' : 'primary'} cost={cost} costNote={false} loading={pending} busyLabel={tx('Working…')} onClick={go}>
+          <Button variant={missing ? 'secondary' : 'primary'} cost={cost} costNote={false} disabled={Boolean(refused)} loading={pending} busyLabel={tx('Working…')} onClick={go}>
             {tx((missing ? GO_ANYWAY : GO)[stage])}
           </Button>
           {missing && <Button as={Link} to={missing.to} variant="primary" onClick={onClose}>{missing.waiting ? tx('Confirm details') : tx('Add company details')}</Button>}
@@ -72,9 +75,10 @@ export function SpendDialog({ stage, tender, onClose, onGo, pending }) {
       )}
     >
       <div className="stack-sm">
+        {refused && <Notice tone="warn">{refused}</Notice>}
         {closingInfo(tender.closingAt).tone === 'closed' && <Notice tone="warn">{tx('The last date for this tender has passed: {when}.', { when: closingInfo(tender.closingAt).when })}</Notice>}
         {missing && <EmptyProfileNotice stage={stage} missing={missing} />}
-        {stage === 'bid_file' && !tender.unlocked.includes('eligibility') && (
+        {stage === 'bid_file' && !tender.unlocked.includes('eligibility') && !tender.noConditions && (
           <Notice tone="info">{tx('Check eligibility first, so you don’t prepare a bid you can’t submit.')}</Notice>
         )}
         {known && !short && <p>{tx('You have {balance}. After this you have {left}.', { balance: txCredits(balance), left: txCredits(balance - cost.credits) })}</p>}

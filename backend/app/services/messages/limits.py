@@ -18,6 +18,11 @@ from app.services.scheduler import now_ist
 WHATSAPP_MARKETING = ("offer_update",)
 
 
+def lock_key(address: str) -> str:
+    """Held while a tip or campaign goes to this person, so two jobs cannot both find room for theirs."""
+    return f"marketing:{address}"
+
+
 def in_hours(control: Control, now: datetime | None = None) -> bool:
     return control.marketing_from <= now_ist(now).strftime("%H:%M") < control.marketing_to
 

@@ -806,3 +806,11 @@ svg {
 .working .meter > span { transition: width 1s linear; }
 .thinking { display: inline-flex; align-items: baseline; gap: var(--s-2); }
 .thinking-time { opacity: 0.75; white-space: nowrap; }
+
+/* Phones: a long paid button breaks its line inside the card, and a notice keeps its text at full width. */
+@media (max-width: 767px) {
+  .btn:has(.btn-cost) { max-width: 100%; flex-wrap: wrap; row-gap: 4px; padding-top: 10px; padding-bottom: 10px; }
+  .notice { flex-wrap: wrap; }
+  .notice > .grow { flex: 1 1 calc(100% - 18px - var(--s-3)); width: calc(100% - 18px - var(--s-3)); }
+  .notice > .grow ~ .btn { margin-left: calc(18px + var(--s-3)); }
+}

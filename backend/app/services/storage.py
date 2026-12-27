@@ -162,7 +162,7 @@ class R2StorageBackend:
 def make_storage_key(tenant_id: uuid.UUID, tender_id: uuid.UUID, filename: str) -> str:
     """Generate a deterministic, path-safe storage key."""
     import re
-    safe_name = re.sub(r"[^\w.\-]", "_", filename)[:100]
+    safe_name = re.sub(r"[^\w.\-]", "_", filename).encode()[:100].decode(errors="ignore")  # a disk counts bytes, not letters
     return f"{tenant_id}/{tender_id}/{uuid.uuid4().hex[:8]}_{safe_name}"
 
 

@@ -3,11 +3,15 @@ import { FileText, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Notice, SkeletonList, useToast, Thinking, Working } from '../../ui';
 import { useCompanyDocuments, useCredits } from '../../data/hooks';
 import { Certificates } from './Certificates';
-import { useDeleteCompanyDoc, useUploadCompanyDoc } from '../../data/company';
-import { formatDate, pluralize } from '../../lib/format';
+import { useChangeDocKind, useDeleteCompanyDoc, useUploadCompanyDoc } from '../../data/company';
+import { usePendingFacts } from '../../data/verdict';
+import { closingInfo, formatDate, pluralize } from '../../lib/format';
+import { paperKind } from './PapersDrop';
 
 const MAX_MB = 25;
-const ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp';
+const ACCEPT = '.pdf,.docx,.png,.jpg,.jpeg,.webp';
+const KINDS = ['gst_cert', 'pan_card', 'incorporation_cert', 'msme_udyam', 'audited_balance_sheet', 'ca_turnover_cert', 'net_worth_cert', 'solvency_cert', 'work_order',
+  'completion_cert', 'similar_work_summary', 'iso_cert', 'contractor_license', 'epf_esic', 'custom'];
 
 const CATEGORY_LABEL = {
   registration_identity: 'Registration and tax',
@@ -41,10 +45,9 @@ const sentence = (s) => {
 
 function expiryState(doc, now = Date.now()) {
   if (!doc.expiry_date) return 'ok';
-  const days = (new Date(doc.expiry_date).getTime() - now) / 86400000;
-  if (Number.isNaN(days)) return 'ok';
-  if (days < 0) return 'expired';
-  if (days <= 30) return 'expiring';
+  const { tone, days } = closingInfo(doc.expiry_date, now);
+  if (tone === 'closed') return 'expired'; // the last valid day still counts
+  if (days !== null && days <= 30) return 'expiring';
   return 'ok';
 }
 
@@ -58,6 +61,8 @@ function RowStatus({ docs, mandatory }) {
 
 /** What we honestly know about a stored file. */
 function ReadResult({ doc }) {
+  const pending = usePendingFacts();
+  const waiting = Array.isArray(pending.data) && pending.data.some((f) => f.document_id === doc.id);
   const facts = doc.extracted_facts || {};
   const found = [...new Set(
     Object.entries(facts)
@@ -68,15 +73,20 @@ function ReadResult({ doc }) {
   if (['pending', 'processing', 'queued'].includes(doc.analysis_status)) {
     return <span className="xsmall faint"><Thinking label="Reading the file…" /></span>;
   }
+  if (doc.analysis_status === 'tender') {
+    return <span className="xsmall text-warn">This looks like a tender notice. Use “Add tender” to read it.</span>;
+  }
   if (['failed', 'error'].includes(doc.analysis_status)) {
     return <span className="xsmall faint">Stored. We couldn’t read the text, so nothing was filled in.</span>;
   }
   if (!found.length) return <span className="xsmall faint">Stored. We didn’t find details to use.</span>;
-  return <span className="xsmall muted">We read: {found.join(', ')}. Nothing is used until you confirm it.</span>;
+  return <span className="xsmall muted">We read: {found.join(', ')}.{waiting && ' Nothing is used until you confirm it.'}</span>;
 }
 
 function DocFile({ doc, busy, onReplace, onDelete }) {
   const exp = expiryState(doc);
+  const kind = useChangeDocKind();
+  const reading = doc.analysis_status === 'processing';
   return (
     <li className="co-file">
       <FileText aria-hidden="true" className="co-file-icon" />
@@ -94,6 +104,16 @@ function DocFile({ doc, busy, onReplace, onDelete }) {
           )}
         </span>
         <ReadResult doc={doc} />
+        {!reading && (
+          <label className="row xsmall muted co-kind">
+            Kind of paper
+            <select className="select" value={KINDS.includes(doc.doc_type) ? doc.doc_type : 'custom'} disabled={busy || kind.isPending}
+              onChange={(e) => kind.mutate({ id: doc.id, docType: e.target.value })}>
+              {KINDS.map((k) => <option key={k} value={k}>{paperKind(k)}</option>)}
+            </select>
+          </label>
+        )}
+        {kind.isError && <span className="field-error" role="alert">{kind.error.message}</span>}
       </div>
       <div className="row co-file-actions">
         <Button size="sm" icon={RefreshCw} onClick={onReplace} disabled={busy}>Replace</Button>
@@ -146,7 +166,8 @@ export default function Documents({ vault }) {
     try {
       const doc = await upload.mutateAsync({ file, category: t.category, docType: t.docType, replaceId: t.replaceId });
       const n = doc?.to_confirm || 0;
-      toast(n ? `Uploaded. ${pluralize(n, 'detail')} to confirm` : t.replaceId ? 'Replaced' : 'Uploaded');
+      if (doc?.analysis_status === 'processing') toast('Uploaded. We are reading the scan, it takes about a minute.');
+      else toast(n ? `Uploaded. ${pluralize(n, 'detail')} to confirm` : t.replaceId ? 'Replaced' : 'Uploaded');
     } catch (err) {
       setError(`“${file.name}” wasn’t uploaded: ${err?.message || 'the server didn’t respond.'} Try again.`);
     }
@@ -161,7 +182,7 @@ export default function Documents({ vault }) {
     <div className="stack">
       <input ref={input} type="file" accept={ACCEPT} className="visually-hidden" tabIndex={-1} aria-hidden="true" onChange={onFile} />
       <p className="small muted">
-        PDF, JPG or PNG up to {MAX_MB} MB. We read each file and ask you to confirm what we find, like turnover or expiry dates.
+        PDF, Word, JPG or PNG up to {MAX_MB} MB. We read each file and ask you to confirm what we find, like turnover or expiry dates.
         You can upload more than one file of each type.
       </p>
       <DailyReads used={credits.data?.docReadsUsed} limit={credits.data?.docReadsLimit} />

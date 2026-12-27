@@ -9,15 +9,20 @@ from __future__ import annotations
 import re
 import time
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+import structlog
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import get_settings
 from app.models import SystemSetting
 from app.services.messages.catalog import BY_KEY
+from app.services.scheduler import hhmm
+
+logger = structlog.get_logger(__name__)
 
 CONTROL_KEY, OVERRIDES_KEY = "messages.control", "messages.overrides"
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -30,7 +35,7 @@ EMAIL_OFF_BY_DEFAULT = ("no_alert", "read_no_check", "win_back")
 
 
 def _default(name: str):
-    return lambda: getattr(get_settings(), name)
+    return lambda: hhmm(name, getattr(get_settings(), name))
 
 
 class Control(BaseModel):
@@ -68,13 +73,13 @@ class Control(BaseModel):
             raise ValueError("Enter the number with its country code, like +919876543210")
         return clean
 
-    @model_validator(mode="after")
-    def _hours(self) -> "Control":
+    def problem(self) -> str | None:
+        """Checked when the admin saves. What is already saved is put right instead (get_control): a wrong hour must never stop the scheduler."""
         if self.marketing_from >= self.marketing_to:
-            raise ValueError("The hours for tips and offers must start before they end")
+            return "The hours for tips and offers must start before they end"
         if not self.marketing_from <= self.lifecycle_hour < self.marketing_to:
-            raise ValueError("The daily tips must go out inside the hours for tips and offers")
-        return self
+            return "The daily tips must go out inside the hours for tips and offers"
+        return None
 
 
 _cache: tuple[float, dict[str, Any]] | None = None
@@ -104,9 +109,22 @@ async def _load(db=None) -> dict[str, Any]:
 async def get_control(db=None) -> Control:
     saved = (await _load(db)).get(CONTROL_KEY, {})
     try:
-        return Control(**saved)
+        control = Control(**saved)
     except ValueError:  # a value saved by an older version: keep what is still valid
-        return Control(**{k: v for k, v in saved.items() if _valid(k, v)})
+        control = Control(**{k: v for k, v in saved.items() if _valid(k, v)})
+    if (problem := control.problem()) is None:
+        return control
+    _say_once(problem)
+    if control.marketing_from >= control.marketing_to:
+        control = control.model_copy(update={k: Control.model_fields[k].default for k in ("marketing_from", "marketing_to")})
+    if not control.marketing_from <= control.lifecycle_hour < control.marketing_to:
+        control = control.model_copy(update={"lifecycle_hour": control.marketing_from})
+    return control
+
+
+@lru_cache
+def _say_once(problem: str) -> None:
+    logger.warning("message_hours_corrected", problem=problem)
 
 
 def _valid(k: str, v: Any) -> bool:
@@ -128,6 +146,8 @@ async def _save(db, key: str, value: dict[str, Any], admin_id) -> None:
 async def save_control(db, changes: dict[str, Any], admin_id) -> Control:
     forget()
     new = Control(**{**(await get_control(db)).model_dump(), **changes})
+    if problem := new.problem():
+        raise ValueError(problem)
     await _save(db, CONTROL_KEY, new.model_dump(), admin_id)
     return new
 
@@ -184,10 +204,6 @@ async def save_override(db, key: str, changes: dict[str, Any], admin_id) -> None
     await _save(db, OVERRIDES_KEY, every, admin_id)
 
 
-class _Keep(dict):
-    def __missing__(self, key):
-        return ""
-
-
 def fill(text: str, values: dict[str, Any]) -> str:
-    return re.sub(r"\{(\w+)\}", lambda m: str(_Keep(values)[m.group(1)] or ""), text)
+    """Nothing in place of a word that is missing or None; a 0 is written as 0."""
+    return re.sub(r"\{(\w+)\}", lambda m: "" if values.get(m.group(1)) is None else str(values[m.group(1)]), text)

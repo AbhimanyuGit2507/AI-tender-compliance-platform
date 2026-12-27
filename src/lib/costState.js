@@ -38,5 +38,6 @@ export function stageState(key, t, { costs = {}, dailyFree = false } = {}) {
   // A tender with extracted content has been read, whatever the ledger shows (e.g. an import or an older account).
   if (key === 'read' && t.requirementsCount > 0) return { done: true, text: tx('Done') };
   if (key === 'read' && dailyFree) return { done: false, text: tx('Free daily read available') };
+  if (key === 'eligibility' && t.noConditions) return { done: false, text: tx('Nothing to check yet') };
   return { done: false, text: typeof costs[key] === 'number' ? tx('Unlock for {credits}', { credits: creditsText(costs[key]) }) : tx('Locked') };
 }

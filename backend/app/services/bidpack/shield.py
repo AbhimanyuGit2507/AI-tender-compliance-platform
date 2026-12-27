@@ -22,6 +22,7 @@ from app.services.bidpack.fields import real
 from app.services.bidpack.money import dec, group
 from app.services.bidpack.price_leak import leaks_added, scan_upload
 from app.services.bidpack.works import own_value, sort_works
+from app.services.company_facts import valid_gstin
 
 BLOCKER, WARNING, OK = "blocker", "warning", "ok"
 _PAN = re.compile(r"\b[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]\b")
@@ -60,18 +61,6 @@ def _list(names: list[str], limit: int = 4) -> str:
 
 def _day(d: Any) -> str:
     return f"{d:%d %b %Y}"
-
-
-def valid_gstin(g: str) -> bool:
-    """The last character of a GSTIN is a checksum of the first fourteen."""
-    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    if not _GSTIN.fullmatch(g):
-        return False
-    total = 0
-    for n, c in enumerate(g[:14]):
-        v = chars.index(c) * (2 if n % 2 else 1)
-        total += v // 36 + v % 36
-    return chars[(36 - total % 36) % 36] == g[14]
 
 
 def run_checks(i: pk.Inputs, sources: dict, items: list[pk.Item], price: dict, answers: dict, stale: list[str], now: datetime | None = None, options: dict | None = None) -> list[Check]:

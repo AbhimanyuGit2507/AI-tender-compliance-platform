@@ -52,6 +52,19 @@ def _words(pages: list["PageIR"], content: bytes, is_pdf: bool, limit: int | Non
     return out
 
 
+def convert_old_fonts(pages: list["PageIR"], content: bytes) -> list["PageIR"]:
+    """An English notice with a few pages typed in an old Hindi font: those pages in real Hindi, free of charge. Often it
+    is the first page, with the name of the work, its value and the dates."""
+    from app.services.ingestion import PageIR, clean_text
+
+    out = list(pages)
+    with _open(content) as doc:
+        for i, p in enumerate(pages):
+            if p.extraction_method == "pymupdf" and not p.needs_ocr and (text := legacy_fonts.convert_page(doc[p.page_number - 1], p.text or "")):
+                out[i] = PageIR(page_number=p.page_number, text=clean_text(text), char_count=len(text), extraction_method=CONVERTED, bboxes=[])
+    return out
+
+
 def sample(pages: list["PageIR"], content: bytes, is_pdf: bool) -> Written | None:
     """The language of the file; None while too much of it is still a picture."""
     texts = _words(pages, content, is_pdf, SAMPLE_PAGES)
