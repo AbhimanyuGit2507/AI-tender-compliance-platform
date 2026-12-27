@@ -1,22 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Search, Building2, MapPin, ExternalLink, ChevronDown, Check, X, FileSearch, BellPlus } from 'lucide-react';
-import { SavedSearches, SaveSearchDialog } from './find/SavedSearches';
+import { SavedSearches } from './find/SavedSearches';
+import { AlertEditor } from './alerts/AlertEditor';
 import { Badge, Button, Countdown, EmptyState, ErrorState, Money, Notice, SkeletonList, VerdictStamp } from '../ui';
 import { useDiscoveryFeed, useUnlockedTenders } from '../data/hooks';
+import { STATES } from '../lib/alerts';
 import { formatINRShort, titleCaseSlug } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import { useShell } from '../app/shellContext';
 import './screens.css';
+import './platform.css';
 
-const STATES = [
-  'andaman-and-nicobar-islands', 'andhra-pradesh', 'arunachal-pradesh', 'assam', 'bihar', 'chandigarh',
-  'chhattisgarh', 'dadra-and-nagar-haveli-and-daman-and-diu', 'delhi', 'goa', 'gujarat', 'haryana',
-  'himachal-pradesh', 'jammu-and-kashmir', 'jharkhand', 'karnataka', 'kerala', 'ladakh', 'lakshadweep',
-  'madhya-pradesh', 'maharashtra', 'manipur', 'meghalaya', 'mizoram', 'nagaland', 'odisha', 'puducherry',
-  'punjab', 'rajasthan', 'sikkim', 'tamil-nadu', 'telangana', 'tripura', 'uttar-pradesh', 'uttarakhand',
-  'west-bengal',
-];
 const CATEGORIES = [
   ['', 'All types'],
   ['works', 'Works'],
@@ -72,7 +67,13 @@ function useFilters() {
   return { filters, setFilter, reset, apply };
 }
 
-export default function Find() {
+/** Emails link to an alert as /find?alert=<id> (or "new"). */
+export default function FindPage() {
+  const alert = useSearchParams()[0].get('alert');
+  return alert ? <Navigate to={`/alerts?edit=${encodeURIComponent(alert)}`} replace /> : <Find />;
+}
+
+function Find() {
   useTitle('Find tenders');
   const { openAddTender } = useShell();
   const { filters, setFilter, reset, apply } = useFilters();
@@ -108,7 +109,7 @@ export default function Find() {
         <div>
           <p>Open government tenders from CPPP, GeM and state portals. Browsing and reading a listing are free.</p>
         </div>
-        <Button icon={BellPlus} onClick={() => setSaveOpen(true)}>Save search</Button>
+        <Button icon={BellPlus} onClick={() => setSaveOpen(true)}>Alert me</Button>
       </div>
 
       <div className="stack">
@@ -145,7 +146,7 @@ export default function Find() {
 
         <SavedSearches current={filters} onApply={apply} />
         <Downloaded />
-        {saveOpen && <SaveSearchDialog filters={filters} onClose={() => setSaveOpen(false)} />}
+        {saveOpen && <AlertEditor alert={{ filters }} onClose={() => setSaveOpen(false)} />}
 
         {first && first.profile_complete === false && (
           <Notice tone="info" action={<Button as={Link} to="/company/finances" size="sm">Add turnover and works</Button>}>

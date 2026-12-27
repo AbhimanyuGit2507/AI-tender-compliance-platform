@@ -4,7 +4,7 @@ import { Button, Countdown, EmptyState, ErrorState, Money, SkeletonList } from '
 import { useCredits, useDiscoveryFeed, useTenders, useVault } from '../data/hooks';
 import { closingInfo, formatDate, formatINRShort, titleCaseSlug } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
-import { useInstrumentSummary } from '../data/phase2';
+import { useInstrumentSummary, useSavedSearches } from '../data/phase2';
 import { useShell } from '../app/shellContext';
 import { NextActionButton, TenderStatus } from './shared/TenderBits';
 import { tx, txCount } from '../lib/i18n';
@@ -12,13 +12,15 @@ import './screens.css';
 
 const ACTIVE = ['new', 'reviewing', 'preparing'];
 
-function setupSteps(vault, tenders) {
+function setupSteps(vault, tenders, alerts) {
   const v = vault || {};
   return [
     { label: tx('Add company details (name, GSTIN, PAN)'), done: Boolean(v.company_name && v.gstin && v.pan), to: '/company/details' },
     { label: tx('Add turnover for the last 3 years'), done: (v.turnovers || []).length >= 3, to: '/company/finances' },
     { label: tx('Add at least one completed work'), done: (v.projects || []).length >= 1, to: '/company/works' },
     { label: tx('Add your first tender'), done: (tenders || []).length >= 1, to: null },
+    // Left out while unknown, so the list never asks for something that is done.
+    ...(alerts ? [{ label: tx('Set a tender alert'), done: alerts.length >= 1, to: '/alerts' }] : []),
   ];
 }
 
@@ -27,6 +29,7 @@ export default function Today() {
   const tenders = useTenders();
   const vault = useVault();
   const credits = useCredits();
+  const alerts = useSavedSearches();
   const instruments = useInstrumentSummary();
   const { openAddTender } = useShell();
 
@@ -40,7 +43,7 @@ export default function Today() {
   if (tenders.isError) return <div className="page"><ErrorState error={tenders.error} onRetry={tenders.refetch} /></div>;
 
   const list = tenders.data || [];
-  const steps = setupSteps(vault.data, list);
+  const steps = setupSteps(vault.data, list, alerts.data);
   const doneCount = steps.filter((s) => s.done).length;
 
   const open = list

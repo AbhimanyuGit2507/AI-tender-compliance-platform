@@ -6,7 +6,6 @@ import { useCompanyChanged } from './verdict';
 
 export const qkx = {
   letterhead: ['letterhead'],
-  emailPrefs: ['email-prefs'],
   invoice: (no) => ['invoice', no],
 };
 
@@ -87,21 +86,5 @@ export function useInvoice(invoiceNo) {
     queryFn: () => api.getTaxInvoiceDetails(invoiceNo),
     enabled: Boolean(invoiceNo),
     staleTime: Infinity,
-  });
-}
-
-/* ── Settings ────────────────────────────────────────── */
-export function useEmailPrefs() {
-  return useQuery({ queryKey: qkx.emailPrefs, queryFn: () => api.getEmailPreferences() });
-}
-
-export function useUpdateEmailPrefs() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (prefs) => api.updateEmailPreferences(prefs),
-    onSuccess: (res) => {
-      if (res?.preferences) qc.setQueryData(qkx.emailPrefs, (old) => ({ ...(old || {}), ...res.preferences }));
-      else qc.invalidateQueries({ queryKey: qkx.emailPrefs });
-    },
   });
 }

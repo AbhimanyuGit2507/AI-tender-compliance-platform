@@ -124,8 +124,6 @@ TID = uuid.uuid4()
 ALL_TEMPLATE_SENDERS = [
     ("send_welcome_email", {"to_email": "a@b.in", "company_name": "Shree Infra", "trial_credits": 25}),
     ("send_low_credit_warning", {"to_email": "a@b.in", "company_name": "Shree Infra", "current_credits": 4}),
-    ("send_credit_expiry_email", {"to_email": "a@b.in", "company_name": "Shree", "expiring_credits": 50,
-                                  "expiry_date_str": "1 Jan 2027"}),
     ("send_tender_ready_alert", {"to_email": "a@b.in", "company_name": "Shree", "tender_title": "Road work",
                                  "readiness_score": 72, "tender_id": TID}),
     ("send_new_login_alert", {"to_email": "a@b.in", "ip_address": "1.2.3.4", "device_info": "Firefox"}),
@@ -172,7 +170,7 @@ async def test_links_use_public_app_url(captured_brevo, svc):
 
 @pytest.mark.asyncio
 async def test_receipt_says_twelve_month_validity(captured_brevo, svc):
-    await svc.send_payment_success_invoice(**dict(ALL_TEMPLATE_SENDERS[5][1]))
+    await svc.send_payment_success_invoice(**dict(ALL_TEMPLATE_SENDERS)["send_payment_success_invoice"])
     body = captured_brevo.last_json
     assert "Credits valid for 12 months" in body["htmlContent"]
     assert "90" not in body["textContent"]

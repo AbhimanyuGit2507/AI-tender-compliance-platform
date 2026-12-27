@@ -248,19 +248,29 @@ describe('data that is not there', () => {
 
 describe('admin broadcast', () => {
   it('keeps the key when sending again and changes it with the text', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    vi.spyOn(api, 'getAdminCommsOverview').mockResolvedValue({ segments: { newsletter: 2 } });
-    const send = vi.spyOn(api, 'sendAdminBroadcast').mockRejectedValue(new Error('mail server down'));
+    const sent = [];
+    vi.spyOn(api, 'adminMessages').mockImplementation(async (path, method, body) => {
+      if (path === 'messages') return { messages: [], control: {} };
+      if (path === 'campaigns' && !method) return [];
+      if (path.startsWith('audience')) return { count: 2, no_room_now: 0, in_hours: true, segments: { all_users: 'Everyone who said yes to tips' }, works: {} };
+      sent.push(body);
+      throw new Error('mail server down');
+    });
     renderWithProviders(<AdminCommsTab />);
-    await userEvent.type(await screen.findByLabelText('Email Subject'), 'News');
-    const body = screen.getByLabelText(/Message Body/);
+    await userEvent.click(screen.getByRole('tab', { name: 'Campaigns' }));
+    await userEvent.type(await screen.findByLabelText('Subject'), 'News');
+    const body = screen.getByLabelText('Message');
     await userEvent.type(body, 'Hello all');
-    const go = () => userEvent.click(screen.getByRole('button', { name: /Send Broadcast/ }));
+    const go = async () => {
+      await userEvent.click(await screen.findByRole('button', { name: 'Send' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Send to 2' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
     await go();
     await go();
     await userEvent.type(body, '!');
     await go();
-    const keys = send.mock.calls.map(([p]) => p.idempotency_key);
+    const keys = sent.map((p) => p.idempotency_key);
     expect(keys[0]).toMatch(/^[A-Za-z0-9-]{8,64}$/);
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);

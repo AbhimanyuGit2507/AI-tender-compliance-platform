@@ -32,6 +32,7 @@ const MarketIntel = lazy(() => import('./screens/MarketIntel'));
 const Desk = lazy(() => import('./screens/Desk'));
 const AcceptInvite = lazy(() => import('./screens/AcceptInvite'));
 const Settings = lazy(() => import('./screens/Settings'));
+const Alerts = lazy(() => import('./screens/Alerts'));
 const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
 
 const queryClient = new QueryClient({
@@ -163,6 +164,7 @@ export default function App() {
                     <Route path="/company" element={<Navigate to="/company/details" replace />} />
                     <Route path="/company/:section" element={<Boundary><Company /></Boundary>} />
                     <Route path="/instruments" element={<Boundary><Instruments /></Boundary>} />
+                    <Route path="/alerts" element={<Boundary><Alerts /></Boundary>} />
                     <Route path="/intel" element={<Boundary><MarketIntel /></Boundary>} />
                     <Route path="/desk" element={<Boundary><Desk /></Boundary>} />
                     <Route path="/invite" element={<Boundary><AcceptInvite /></Boundary>} />

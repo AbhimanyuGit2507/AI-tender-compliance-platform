@@ -415,18 +415,6 @@ class ApiService {
     return await res.json();
   }
 
-  async getEmailPreferences() {
-    return await this.request('/api/newsletter/preferences');
-  }
-
-  async updateEmailPreferences(preferences) {
-    return await this.request('/api/newsletter/preferences', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(preferences),
-    });
-  }
-
   async getAuditLogs(limit = 50, offset = 0, action = null) {
     let url = `/api/auth/audit-logs?limit=${limit}&offset=${offset}`;
     if (action) url += `&action=${encodeURIComponent(action)}`;
@@ -939,6 +927,19 @@ class ApiService {
   createSavedSearch(data) { return this.request('/api/alerts/searches', { method: 'POST', body: JSON.stringify(data) }); }
   updateSavedSearch(id, patch) { return this.request(`/api/alerts/searches/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }); }
   deleteSavedSearch(id) { return this.request(`/api/alerts/searches/${id}`, { method: 'DELETE' }); }
+  getAlertIdeas() { return this.request('/api/alerts/ideas'); }
+  previewAlert(filters) { return this.request('/api/alerts/preview', { method: 'POST', body: JSON.stringify({ filters }) }); }
+  listWatches() { return this.request('/api/alerts/watches'); }
+  followTender(irn) { return this.request(`/api/alerts/watches/${encodeURIComponent(irn)}`, { method: 'POST' }); }
+  unfollowTender(irn) { return this.request(`/api/alerts/watches/${encodeURIComponent(irn)}`, { method: 'DELETE' }); }
+
+  // ── What we send (backend/app/api/messages.py and admin_messages.py) ─────────
+  getMessagePrefs() { return this.request('/api/messages/preferences'); }
+  updateMessagePrefs(patch) { return this.request('/api/messages/preferences', { method: 'PATCH', body: JSON.stringify(patch) }); }
+  getWhatsAppLink() { return this.request('/api/whatsapp/link', { method: 'POST' }); }
+  adminMessages(path, method = 'GET', body) {
+    return this.request(`/api/admin/comms/${path}`, body === undefined ? { method } : { method, body: JSON.stringify(body) });
+  }
 
   listInstruments(params = {}) {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
@@ -1166,13 +1167,6 @@ class ApiService {
 
   async getAdminCommsOverview() {
     return await this.request('/api/admin/comms/overview');
-  }
-
-  async sendAdminBroadcast(payload) {
-    return await this.request('/api/admin/comms/broadcast', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
   }
 
   // Bid file (backend/app/api/generation.py)

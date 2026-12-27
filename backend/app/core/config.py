@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     digest_hour_ist: str = "07:30"
     reminder_hour_ist: str = "08:00"
-    lifecycle_hour_ist: str = "09:00"
+    lifecycle_hour_ist: str = "10:30"  # inside the hours for tips and offers (messages/control.py)
     weekly_summary_hour_ist: str = "08:15"  # Mondays
     low_credit_threshold: int = 25
     # Base URL used in email links (saved-search digest, reminders).

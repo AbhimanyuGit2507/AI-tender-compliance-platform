@@ -1,6 +1,6 @@
 # BidBharo roadmap status
 
-Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
+Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-27.
 
 ## Business rules (decided)
 
@@ -27,7 +27,10 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | A person can own up to 25 companies. Added companies get no welcome credits and share the creator's free allowances | Otherwise free reads could be farmed by adding companies. |
 | Credits can move only between companies owned by the same person, keep their expiry date, and welcome credits don't move | Same reason. |
 | A payment that is refunded or disputed takes its credits back in proportion. If they were already used, the rest is recorded as credits owed and shown, not collected automatically | The balance never goes negative. |
-| The morning saved-search digest runs only for tenants with a completed credit purchase (signup bonus and admin grants do not count) | Each saved search is a billed tender-feed call every day (about Rs 18 a month). Saving and browsing searches stays free. |
+| All tender alerts of a tenant with a completed credit purchase run (signup bonus and admin grants do not count). Every other tenant gets its first alert, from a daily number of paid searches shared by all of them (10 by default, Rs 5 a day at most; Admin > Messages) | An alert is what brings a person back. Each one is a billed feed call (Rs 0.50), so the free ones have a fixed ceiling and those who waited longest go first. |
+| Tips, offers, campaigns and the newsletter go only to people who said yes, inside the sending hours, at most 2 a week per person. Alerts, deadlines and account mail are not held back by this. A person's choice per kind and channel always wins | Too many messages end in the spam folder, and then the deadline reminder is lost too. |
+| Alerts by WhatsApp are off until the admin switches them on; reminders are on | Meta counts a saved-search alert as marketing: Rs 1.02 with GST against Rs 0.14 for a deadline. |
+| An offer goes by WhatsApp only to a number proved by a message from it (`START <code>`) | Nobody can sign up somebody else's phone. |
 | A question the tender does not answer is free, and so is one that fails | Nobody pays for "not found". |
 | Only facts the user typed or confirmed count, in matching, eligibility and forms. What the AI reads from a paper waits for confirmation | A guessed year or amount in a verdict or a form can lose a bid. |
 | After a paid eligibility check an AI may explain clause words our rules could not place. It is labelled as an AI reading, costs nothing extra and never changes a status, the verdict or credits (`services/clause_reader.py`) | Rules cannot cover all wording, but a guess must not decide a bid. |
@@ -67,6 +70,16 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 - App screens in Hindi, Marathi and Gujarati, chosen in Settings or the account menu and kept on the device. English text is the key: write `tx('…')` (or `msg('…')` for a constant) and add it to `src/lib/messages/{hi,mr,gu}.json`; `src/lib/i18n.test.jsx` fails for a missing or left-over line. Public pages, Billing, Company, Find, EMD tracker, Admin and all text the server writes (rejection checks, errors) are in English.
 - Sarvam was tried with real scans on 26 December 2026 (8 notices, 21 pages, 6 to 12 seconds a notice). Its own descriptions of seals, logos and signatures are left out (`sarvam.page_text`). If it fails, the server's own reader takes over.
 - Open: `SARVAM_API_KEY` on the live server (and their written terms on how long they keep files; their documentation says 8 days), native speakers to check the wording of each language, a paid language reading with the live AI.
+
+## Messages and alerts (27 December 2026)
+- Every automatic message is in one list, `services/messages/catalog.py`. A new one needs an entry there; a test fails otherwise. `email_service` and `whatsapp_service` ask `messages/control.py` (admin switches, hours, limits), `messages/prefs.py` (the person's choices), `messages/limits.py` (hours, weekly limit, share kept back) and the list of addresses that bounced or complained before each send.
+- A new tip or offer starts switched off (`EMAIL_OFF_BY_DEFAULT`) until the admin has read it.
+- Alerts (`services/alerts.py`): words, words to leave out, up to 3 states, type, value, EMD, likely fit; twice a day, daily or Mondays. Each match says why it was sent, and "Not for me" teaches the alert. Suggestions come from the company's own works, state and turnover (`services/alert_ideas.py`), without AI or feed calls.
+- Reminders (`services/reminders.py`): 7, 3, 1 and 0 days before closing as the person chose, with what is still to do; pre-bid meetings; papers, guarantees and EMD; a question about the result 15 days after closing. A listed tender can be followed without reading it (`services/watches.py`, 50 a person).
+- Campaigns (`services/messages/campaigns.py`) run as a job, can be scheduled, stopped and continued, never write to a person twice, and compare buyers with the share kept back.
+- Every yes and no is kept in `consent_events` with its source and wording. Links in messages use the fallback site while `PUBLIC_APP_URL` does not open this app (`messages/links.py`).
+- Emails open an alert through `/find?alert=<id>`, which also works on an older web build.
+- Open, all outside the code: a sender domain with SPF, DKIM and DMARC; the Brevo webhook address from Admin > Messages > Delivery; a WhatsApp Business number, approved templates and billing in rupees.
 
 ## Phase 1: trustworthy core
 
@@ -120,7 +133,7 @@ Someone must still read the whole tender once before bidding.
 
 | Item | Status |
 |---|---|
-| Saved searches on Find tenders; paying tenants also get a daily email digest of new matches and their estimated verdict | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
+| Tender alerts page; new matches with their estimated verdict by email (all alerts after a purchase, the first one free) | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
 | EMD and bank guarantee ledger (page, tender link, refund due when a tender is lost or dropped) | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
 | Reminders: document expiry, guarantee expiry, refunds pending, tenders closing; bell in the top bar and a morning email | Done (backend + screens; digest 07:30 IST, reminders 08:00 IST) |
 | Win/loss record: moving a tender to Won or Lost asks for your price, L1 and rank; the tender header shows the gap to L1, and Today shows win rate and average gap to L1 | Done |
@@ -128,7 +141,7 @@ Someone must still read the whole tender once before bidding.
 | Teams: invites, roles, several companies in one login, Desk across companies | Done |
 | EMD recovery letters: request, reminder, escalation | Done |
 | CI: lint, tests and build on every push (`.github/workflows/ci.yml`) | Done |
-| WhatsApp alerts | Built and signed; needs a WhatsApp Business account and its secrets |
+| WhatsApp alerts, replies (START, STOP, DUE, HELP) and campaigns | Built; needs a WhatsApp Business account and its secrets |
 
 ## Phase 3: data moat
 

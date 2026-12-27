@@ -1,34 +1,52 @@
 """
-BidBharo — Saved searches: Find-page filters -> ITR feed params, and the daily digest job (which also stores
-each search's `new_count`: listing searches never calls the billed feed).
+BidBharo — Tender alerts: Find-page filters -> ITR feed params, and the digest job (which also stores each
+alert's `new_count`: listing alerts never calls the billed feed).
 
-Filters are the Find page's URL keys (all strings): q, state, category, closing (days), value ("min-max",
-either side optional), fit ("1" = qualified only), sort. They map to the same feed params the Find page
-sends to GET /api/discovery/feed.
+Filters are strings. The Find page's URL keys: q, state, category, closing (days), value ("min-max", either side
+optional), fit ("1" = likely to qualify only), sort. An alert can also have:
+  words        any of these, comma separated: "road, cement concrete, culvert"
+  not_words    none of these in the title or the buyer's name
+  more_states  up to 2 more states, comma separated (each is one more paid search)
+  not_states   never from these states (from "Not for me")
+  dept         department family of the feed (pwd, railway, ...)
+  emd_max      EMD at most this many rupees
+  emd_free     "1" = no EMD, or an exemption
 """
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
-from urllib.parse import quote
 
 import structlog
 from sqlalchemy import select
 
 from app.core.deadlines import closes, closing_text, now_india, parse_closing
-from app.core.config import get_settings
 from app.models import SavedSearch, User
 from app.services import credits as credits_svc
+from app.services.email.tokens import make_token
 from app.services.memberships import role_in
+from app.services.messages import links
+from app.services.messages.control import get_control, is_on
+from app.services.messages.prefs import wants_email, wants_whatsapp
+from app.services.scheduler import today_ist
 from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
 
 logger = structlog.get_logger(__name__)
 
-FILTER_KEYS = ("q", "state", "category", "closing", "value", "fit", "sort")
+FIND_KEYS = ("q", "state", "category", "closing", "value", "fit", "sort")
+LIST_KEYS = {"words": 10, "not_words": 15, "more_states": 2, "not_states": 10}  # how many each may hold
+FILTER_KEYS = (*FIND_KEYS, *LIST_KEYS, "dept", "emd_max", "emd_free")
+FREQUENCIES = ("twice", "daily", "weekly")
 SEEN_CAP = 500
 DIGEST_MAX_PER_SEARCH = 10
+MORE_IS_TOO_MANY = 20           # beyond the ten we send, this many more means the alert is too wide
+AWAY_DAYS = 45                  # not seen for this long: daily alerts come on Mondays only
+_MEANING = "related by meaning"  # the feed fills short result lists with these; they are not matches
+_RANK = {"QUALIFIED": 0, "NEEDS_REVIEW": 1, "NEEDS_PROFILE": 1, "DISQUALIFIED": 2}
 
 
 def _num(v: str) -> float | None:
@@ -36,13 +54,29 @@ def _num(v: str) -> float | None:
     return float(v) if v else None
 
 
+def items_of(value: str | None) -> list[str]:
+    return [w for w in (p.strip() for p in str(value or "").split(",")) if w]
+
+
+def _word(w: str) -> str:
+    """One word or phrase for the feed's search box, without its own operators."""
+    return re.sub(r"\s+", " ", re.sub(r'["\-()|&!:*<>]', " ", w)).strip()
+
+
+def search_text(f: dict[str, str]) -> str:
+    """`road -supply or culvert -supply`: any of the words, none of the others (the feed reads web search syntax)."""
+    wanted = [w for w in map(_word, items_of(f.get("words"))) if w]
+    if f.get("q"):
+        wanted = [f["q"], *wanted] if not wanted or f["q"] not in wanted else wanted
+    without = "".join(f' -"{w}"' if " " in w else f" -{w}" for w in map(_word, items_of(f.get("not_words"))) if w)
+    return " or ".join(w + without for w in wanted) if wanted else without.strip()
+
+
 def feed_params(filters: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """(ITR search params, qualified_only). Mirrors src/services/api.js getDiscoveryFeed."""
     f = {k: str(v).strip() for k, v in (filters or {}).items() if k in FILTER_KEYS and v not in (None, "")}
-    params: dict[str, Any] = {}
-    if f.get("q"):
-        params["q"] = f["q"]
-    for k in ("state", "category"):
+    params: dict[str, Any] = {"q": search_text(f) or None}
+    for k in ("state", "category", "dept"):
         if f.get(k) and f[k] != "all":
             params[k] = f[k]
     if f.get("closing"):
@@ -50,14 +84,18 @@ def feed_params(filters: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     if f.get("value"):
         lo, _, hi = f["value"].partition("-")
         params["min_value"], params["max_value"] = _num(lo), _num(hi)
+    if f.get("emd_max"):
+        params["max_emd"] = _num(f["emd_max"])
+    if f.get("emd_free") == "1":
+        params["emd_exempt"] = True
     if f.get("sort"):
         params["sort"] = f["sort"]
     return {k: v for k, v in params.items() if v is not None}, f.get("fit") == "1"
 
 
 def validate_filters(filters: dict[str, Any]) -> dict[str, str]:
-    """Keep known keys as strings; raise ValueError on a malformed closing/value/sort."""
-    clean = {k: str(v).strip()[:200] for k, v in (filters or {}).items()
+    """Keep known keys as strings; raise ValueError on a malformed value."""
+    clean = {k: str(v).strip()[:600 if k in LIST_KEYS else 200] for k, v in (filters or {}).items()
              if k in FILTER_KEYS and v is not None and str(v).strip() != ""}
     if "closing" in clean and not (clean["closing"].isdigit() and 1 <= int(clean["closing"]) <= 365):
         raise ValueError("closing must be a number of days between 1 and 365")
@@ -69,18 +107,45 @@ def validate_filters(filters: dict[str, Any]) -> dict[str, str]:
             raise ValueError("value must look like 'min-max' in rupees") from None
         if not sep or any(v is not None and v < 0 for v in vals):
             raise ValueError("value must look like 'min-max' in rupees")
+        if None not in vals and vals[0] > vals[1]:
+            raise ValueError("The lowest value is above the highest")
+    if "emd_max" in clean and not clean["emd_max"].isdigit():
+        raise ValueError("The highest EMD must be a number of rupees")
+    for k, most in LIST_KEYS.items():
+        if k in clean:
+            parts = list(dict.fromkeys(w[:60] for w in items_of(clean[k])))
+            if len(parts) > most:
+                raise ValueError(f"At most {most} {'states' if 'states' in k else 'words'} here")
+            clean[k] = ", ".join(parts)
+    if clean.get("more_states") and not clean.get("state"):
+        raise ValueError("Choose the first state")
     if "sort" in clean and clean["sort"] not in ("relevance", "closing", "newest", "value", "value_asc"):
         raise ValueError("unknown sort")
     return clean
 
 
-async def _search_newest(feed: ITRClient, filters: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    params, qualified_only = feed_params(filters)
-    params.update(sort="newest", status="active")
-    return await feed.search(**params), qualified_only
+def _published_within(search: SavedSearch) -> int:
+    """How far back to look: a new alert starts with the last week, after that only what came since the last run."""
+    if search.last_run_at is None:
+        return 7
+    return min(14, max(2, (datetime.utcnow() - search.last_run_at).days + 2))
 
 
-# ── Daily digest job ────────────────────────────────────────────────
+async def _search_newest(feed: ITRClient, search: SavedSearch, **billing) -> tuple[list[dict[str, Any]], bool]:
+    params, qualified_only = feed_params(search.filters)
+    params.update(sort="newest", status="active", per_page=50, published_within_days=_published_within(search))
+    if not params.get("category"):
+        params.pop("category", None)
+    found: dict[str, dict[str, Any]] = {}
+    for state in [params.get("state"), *items_of((search.filters or {}).get("more_states"))]:
+        data = await feed.search(**{**params, **({"state": state} if state else {})}, **billing)
+        for t in data.get("tenders", []):
+            if t.get("irn") and _MEANING not in str(t.get("snippet") or "").lower():
+                found.setdefault(t["irn"], t)
+    return list(found.values()), qualified_only
+
+
+# ── Digest job ──────────────────────────────────────────────────────
 
 def _fmt_inr(v: float | None) -> str:
     if not v:
@@ -96,68 +161,131 @@ def _fmt_closing(value: str | None) -> str:
     return closing_text(parse_closing(value)) or "not published"
 
 
-async def select_new_matches(feed: ITRClient, search: SavedSearch, profile) -> list[dict[str, Any]]:
-    """Newest first, closing in the future, not in seen_irns, at most 10. Raises TenderFeedError."""
+def _left_out(t: dict[str, Any], filters: dict[str, Any]) -> bool:
+    """The feed looks in the documents too; the words to leave out are checked here in the title and buyer."""
+    text = f"{t.get('title') or ''} {t.get('buyer') if isinstance(t.get('buyer'), str) else ''}".lower()
+    if any(re.search(rf"(?<!\w){re.escape(w.lower())}", text) for w in map(_word, items_of(filters.get("not_words"))) if w):
+        return True
+    return (t.get("state") or "") in items_of(filters.get("not_states"))
+
+
+def why_matched(t: dict[str, Any], filters: dict[str, Any]) -> str:
+    """In plain words, what in the alert this tender met."""
+    title = (t.get("title") or "").lower()
+    wanted = [w for w in [*items_of(filters.get("words")), filters.get("q") or ""] if w]
+    said = [w for w in wanted if _word(w) and _word(w).lower() in title]
+    parts = [f"“{w}” is in the title" for w in said[:2]] or ([f"“{wanted[0]}” is in its text"] if len(wanted) == 1 else [])
+    if filters.get("state") and t.get("state"):
+        parts.append(t["state"].replace("-", " ").title())
+    if filters.get("value") and t.get("value_inr"):
+        parts.append("in your value range")
+    if (filters.get("emd_free") == "1") or (filters.get("emd_max") and t.get("emd_inr")):
+        parts.append("EMD within your limit")
+    return ", ".join(parts)
+
+
+def _feedback_link(search: SavedSearch, t: dict[str, Any]) -> str:
+    about = json.dumps([str(search.id), t["irn"], t.get("value_inr"), t.get("state"), (t.get("title") or "")[:120]],
+                       ensure_ascii=False, separators=(",", ":"))
+    return links.url("/api/alerts/feedback?token=" + make_token(about, links.FEEDBACK, ttl_days=60))
+
+
+async def select_new_matches(feed: ITRClient, search: SavedSearch, profile, **billing) -> tuple[list[dict[str, Any]], int]:
+    """
+    (what to send, how many more matched). Still open, not sent before; the ones they may qualify for come first, newest
+    first among equals, at most 10. Raises TenderFeedError.
+    """
     from app.api.discovery import _prequalify
-    data, qualified_only = await _search_newest(feed, search.filters)
+    tenders, qualified_only = await _search_newest(feed, search, **billing)
+    filters = search.filters or {}
     seen = set(search.seen_irns or [])
     now = now_india()
-    base = get_settings().public_app_url.rstrip("/")
     picked: list[dict[str, Any]] = []
-    for t in data.get("tenders", []):
-        irn = t.get("irn")
+    for t in tenders:
         closing = parse_closing(t.get("closing_at"))
-        if not irn or irn in seen or (closing is not None and closes(closing) <= now):
+        if t["irn"] in seen or (closing is not None and closes(closing) <= now) or _left_out(t, filters):
             continue
         qual = _prequalify(profile, t.get("value_inr"), t.get("emd_inr"), t.get("category"))
-        if qualified_only and qual.verdict != "QUALIFIED":
+        # Without turnover and works nobody can be judged: send the tender and say so, rather than stay silent for ever.
+        if qualified_only and qual.verdict not in ("QUALIFIED", "NEEDS_PROFILE"):
             continue
-        portal_id = (t.get("source") or {}).get("tender_id") or irn
         picked.append({
-            "irn": irn,
+            "irn": t["irn"],
             "title": t.get("title") or "Untitled tender",
             "authority": t.get("buyer") if isinstance(t.get("buyer"), str) else None,
-            "state": t.get("state"),
+            "state": (t.get("state") or "").replace("-", " ").title() or None,
             "value": _fmt_inr(t.get("value_inr")),
+            "emd": _fmt_inr(t.get("emd_inr")) if t.get("emd_inr") else None,
             "closing": _fmt_closing(t.get("closing_at")),
             "verdict": qual.verdict,
             "basis": qual.basis,
-            "link": f"{base}/find?q={quote(str(portal_id))}",
+            "why": why_matched(t, filters),
+            "link": links.url(f"/find/{t['irn']}"),
+            "not_for_me": _feedback_link(search, t),
         })
-        if len(picked) >= DIGEST_MAX_PER_SEARCH:
-            break
-    return picked
+    picked.sort(key=lambda i: _RANK.get(i["verdict"], 1))
+    return picked[:DIGEST_MAX_PER_SEARCH], max(0, len(picked) - DIGEST_MAX_PER_SEARCH)
+
+
+def _due(search: SavedSearch, user: User, slot: str, monday: bool) -> bool:
+    if slot == "afternoon":
+        return search.frequency == "twice"
+    away = user.last_seen_at is not None and datetime.utcnow() - user.last_seen_at > timedelta(days=AWAY_DAYS)
+    return monday if search.frequency == "weekly" or away else True
 
 
 async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> dict[str, int]:
-    """For every user of a paying tenant with digest searches: one email listing all new matches, then mark
-    them seen. Each search is a billed ITR call, so tenants that never bought credits are skipped."""
+    """
+    One email (and WhatsApp message) per person with the new matches of all their alerts, then mark them seen.
+    Each alert is a billed feed call. Companies that bought credits have all their alerts run. The others get their
+    first alert, from a small number of paid calls a day that the admin sets (messages.control: free_alert_calls);
+    alerts with the same filters share one call, and who waited longest goes first.
+    """
     from app.api.discovery import _load_vault_profile
     from app.services.email_service import get_email_service
     from app.services.jobs import _session
 
     feed = get_tender_feed()
-    if feed is None:
-        logger.info("digest_skipped_feed_not_configured")
+    if feed is None or not (await is_on("tender_digest", "email") or await is_on("tender_digest", "whatsapp")):
+        logger.info("digest_skipped", feed=feed is not None)
         return {"users": 0, "emails": 0}
+    slot = (payload or {}).get("slot") or "morning"
+    day = date.fromisoformat(payload["date"]) if payload and payload.get("date") else today_ist()
 
     async with _session() as db:
         rows = (await db.execute(
-            select(SavedSearch.id, SavedSearch.user_id, SavedSearch.tenant_id)
+            select(SavedSearch, User)
             .join(User, User.id == SavedSearch.user_id)
-            .where(SavedSearch.email_digest.is_(True), User.email.is_not(None), User.is_anonymous.is_(False),
-                   User.tender_alerts_opt_in.is_(True),
-                   SavedSearch.tenant_id.in_(credits_svc.customer_tenant_ids()))
+            .where(User.email.is_not(None), User.is_anonymous.is_(False))
             .order_by(SavedSearch.created_at)
         )).all()
-    by_user: dict[tuple[uuid.UUID, uuid.UUID], list[uuid.UUID]] = defaultdict(list)
-    for sid, uid, tid in rows:
-        by_user[(uid, tid)].append(sid)
+        paying = set((await db.execute(credits_svc.customer_tenant_ids())).scalars())
+    by_user: dict[tuple[uuid.UUID, uuid.UUID], list[SavedSearch]] = defaultdict(list)
+    free: dict[uuid.UUID, tuple[tuple[uuid.UUID, uuid.UUID], SavedSearch]] = {}
+    for s, u in rows:
+        if not ((s.email_digest and wants_email(u, "tender_alerts")) or (s.whatsapp and wants_whatsapp(u, "tender_alerts"))):
+            continue
+        if s.tenant_id in paying:
+            if _due(s, u, slot, day.weekday() == 0):
+                by_user[(s.user_id, s.tenant_id)].append(s)
+        elif s.tenant_id not in free:
+            free[s.tenant_id] = ((s.user_id, s.tenant_id), s)
+            if not _due(s, u, slot, day.weekday() == 0) or slot != "morning":
+                free[s.tenant_id] = None  # its first alert is not due now; the next one does not take its place
+    left = (await get_control()).free_alert_calls
+    shared: set[str] = set()
+    for key, s in sorted((x for x in free.values() if x), key=lambda x: x[1].last_run_at or datetime.min):
+        same = json.dumps([s.filters, _published_within(s)], sort_keys=True)
+        cost = 0 if same in shared else 1 + len(items_of((s.filters or {}).get("more_states")))
+        if cost <= left:
+            left -= cost
+            shared.add(same)
+            by_user[key].append(s)
 
     emails = 0
-    for (user_id, tenant_id), search_ids in by_user.items():
+    for (user_id, tenant_id), searches in by_user.items():
         try:
-            emails += await _digest_for_user(feed, user_id, tenant_id, search_ids, _load_vault_profile, get_email_service())
+            emails += await _digest_for_user(feed, user_id, tenant_id, [s.id for s in searches], _load_vault_profile, get_email_service())
         except Exception as exc:  # one user's failure must not stop the others
             logger.error("digest_user_failed", user_id=str(user_id), error=str(exc)[:300])
     logger.info("digest_done", users=len(by_user), emails=emails)
@@ -173,41 +301,91 @@ async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, e
         searches = (await db.execute(select(SavedSearch).where(SavedSearch.id.in_(search_ids))
                                      .order_by(SavedSearch.created_at))).scalars().all()
         profile = await load_profile(db, tenant_id)
-        ran: list[tuple[SavedSearch, list[dict[str, Any]]]] = []
+        ran: list[tuple[SavedSearch, list[dict[str, Any]], int]] = []
+        told: set[str] = set()  # a tender two alerts match is listed once
         for s in searches:
             try:
-                ran.append((s, await select_new_matches(feed, s, profile)))
+                items, more = await select_new_matches(feed, s, profile)
+                ran.append((s, items, more))
             except (TenderFeedError, ValueError) as exc:
                 logger.warning("digest_search_failed", search_id=str(s.id), error=str(exc)[:200])
-        sections = [{"name": s.name, "items": items} for s, items in ran if items]
+
+        def sections(channel: str) -> list[dict[str, Any]]:
+            told.clear()
+            out = []
+            for s, items, more in ran:
+                fresh = [i for i in items if i["irn"] not in told]
+                told.update(i["irn"] for i in fresh)
+                if fresh and (s.email_digest if channel == "email" else s.whatsapp):
+                    out.append({"name": s.name, "items": fresh, "more": more if more >= MORE_IS_TOO_MANY else 0,
+                                "edit_link": links.url(f"/find?alert={s.id}")})
+            return out
+
         sent = 0
-        if sections:
+        mail = sections("email") if wants_email(user, "tender_alerts") else []
+        if mail:
             try:
-                res = await email_svc.send_tender_digest(user.email, sections, tenant_id=tenant_id)
+                res = await email_svc.send_tender_digest(user.email, mail, tenant_id=tenant_id)
             except Exception as exc:
                 res = {"success": False, "error": str(exc)}
             if not res.get("success"):
                 # Leave seen_irns/last_run_at alone so tomorrow's digest retries these matches.
                 logger.error("digest_email_failed", user_id=str(user_id), error=str(res.get("error"))[:300])
                 return 0
+            sent = 1
+        chat = sections("whatsapp") if wants_whatsapp(user, "tender_alerts") else []
+        if chat:
             try:
                 from app.services.whatsapp_service import notify_user_whatsapp
-                total_matches = sum(len(sec["items"]) for sec in sections)
-                first_item = sections[0]["items"][0]
+                first = chat[0]["items"][0]
                 await notify_user_whatsapp(
-                    user,
-                    "tender_digest_alert",
-                    [str(total_matches), first_item["title"][:80], first_item["link"]],
-                    related_id=f"digest:{user_id}:{datetime.utcnow().date().isoformat()}",
-                )
+                    user, "tender_digest_alert",
+                    [str(sum(len(x["items"]) for x in chat)), first["title"][:80], first["link"]],
+                    related_id=f"digest:{user_id}:{today_ist().isoformat()}")
             except Exception as exc:
                 logger.warning("digest_whatsapp_failed", user_id=str(user_id), error=str(exc)[:200])
-            sent = 1
         now = datetime.utcnow()
-        for s, items in ran:
-            s.new_count = len(items)
+        for s, items, more in ran:
+            s.new_count = len(items) + more
             if items:
                 s.seen_irns = ((s.seen_irns or []) + [i["irn"] for i in items])[-SEEN_CAP:]
+                s.last_match_at = now
             s.last_run_at = now
         await db.commit()
         return sent
+
+
+# ── "Not for me": the alert learns from one tap ─────────────────────
+
+_COMMON = {"work", "works", "tender", "supply", "providing", "various", "under", "from", "with", "including", "district", "block",
+           "village", "gram", "panchayat", "division", "office", "near", "year", "part", "construction", "other", "their", "this"}
+
+
+def words_to_leave_out(title: str) -> list[str]:
+    """Up to six telling words of a title, for the person to tick."""
+    words = re.findall(r"[^\W\d_]{4,}", title or "")
+    out = list(dict.fromkeys(w.lower() for w in words if w.lower() not in _COMMON))
+    if re.search(r"\bsupply\b", title or "", re.I):
+        out.insert(0, "supply")
+    return out[:6]
+
+
+def learn(filters: dict[str, Any], reason: str, *, value: float | None, state: str | None, words: list[str]) -> tuple[dict[str, str], str]:
+    """(the alert's new filters, what changed in words). Raises ValueError when the answer cannot change it."""
+    f = dict(filters or {})
+    lo, _, hi = (f.get("value") or "-").partition("-")
+    if reason in ("too_big", "too_small") and value:
+        edge = str(int(value))
+        f["value"] = f"{lo}-{int(value) - 1}" if reason == "too_big" else f"{int(value) + 1}-{hi}"
+        said = f"nothing {'of' if reason == 'too_big' else 'up to'} {_fmt_inr(float(edge))}{' or more' if reason == 'too_big' else ''}"
+    elif reason == "place" and state:
+        if f.get("state") == state or state in items_of(f.get("more_states")):
+            raise ValueError("You chose this state in the alert. Open the alert to change it.")
+        f["not_states"] = ", ".join([*items_of(f.get("not_states")), state])
+        said = f"nothing from {state.replace('-', ' ').title()}"
+    elif reason == "work" and words:
+        f["not_words"] = ", ".join([*items_of(f.get("not_words")), *words])
+        said = "nothing with " + ", ".join(f"“{w}”" for w in words)
+    else:
+        raise ValueError("Choose what does not fit.")
+    return validate_filters(f), said

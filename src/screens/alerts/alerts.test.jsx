@@ -1,0 +1,123 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../services/api';
+import { describe as inWords, toFilters, toFind, toForm } from '../../lib/alerts';
+import { calendarFile } from '../find/KeepTrack';
+import { renderWithProviders } from '../../test/render';
+import Alerts from '../Alerts';
+import Find from '../Find';
+import { MessageSettings, WhatsAppSettings } from '../settings/MessageSettings';
+
+const PREFS = {
+  email: 'me@example.in', email_problem: null, closing_days: [7, 3, 1, 0],
+  streams: { tender_alerts: { email: true, whatsapp: true }, deadlines: { email: true, whatsapp: true }, updates: { email: true, whatsapp: true }, weekly_summary: { email: true }, tips: { email: false, whatsapp: false }, newsletter: { email: false } },
+  whatsapp: { phone: '', on: false, verified: false, available: false, can_link: false },
+};
+const ROADS = { id: 'a1', name: 'Roads', filters: { words: 'road, culvert', state: 'maharashtra' }, email_digest: true, whatsapp: false, frequency: 'daily', new_count: 2, last_run_at: '2026-12-26T02:00:00Z', last_match_at: null };
+
+let ideas;
+beforeEach(() => {
+  ideas = { ideas: [{ name: 'Solar in Goa', filters: { words: 'solar', state: 'goa' }, because: ['your completed works'] }], running: 1 };
+  vi.spyOn(api, 'getAlertIdeas').mockImplementation(async () => ideas);
+  vi.spyOn(api, 'listSavedSearches').mockResolvedValue([ROADS]);
+  vi.spyOn(api, 'listWatches').mockResolvedValue([]);
+  vi.spyOn(api, 'getMessagePrefs').mockResolvedValue(PREFS);
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('alert filters', () => {
+  it('keep their meaning from the form to the server and back', () => {
+    const form = { ...toForm(null), words: 'road,  culvert ,', not_words: 'supply', state: 'goa', also: 'goa', min: '50 L', max: '2 Cr', emd_free: true };
+    const { filters } = toFilters(form);
+    expect(filters).toEqual({ words: 'road, culvert', not_words: 'supply', state: 'goa', value: '5000000-20000000', emd_free: '1' });
+    expect(toFilters(toForm({ filters })).filters).toEqual(filters);
+    expect(inWords(filters)).toEqual(['road, culvert', 'Goa', '₹50 L to ₹2 Cr', 'no EMD', 'without supply']);
+  });
+
+  it('name the amount that cannot be read', () => {
+    expect(toFilters({ ...toForm(null), max: 'two crore' }).error).toBe('max');
+    expect(toFilters({ ...toForm(null), min: '2 Cr', max: '50 L' }).error).toBe('max');
+  });
+
+  it('open the same search on Find', () => {
+    expect(toFind({ words: 'road, cement concrete', not_words: 'supply', state: 'goa' }).q).toBe('road -supply or "cement concrete" -supply');
+    expect(toFind({ q: 'road' })).toMatchObject({ q: 'road', state: '' });
+  });
+});
+
+describe('Tender alerts', () => {
+  it('turns a suggestion into an alert', async () => {
+    const create = vi.spyOn(api, 'createSavedSearch').mockResolvedValue({ id: 'n' });
+    renderWithProviders(<Alerts />, { route: '/alerts' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Set this alert' }));
+    const box = screen.getByRole('dialog', { name: 'New tender alert' });
+    expect(within(box).getByLabelText('Your kind of work')).toHaveValue('solar');
+    await userEvent.click(within(box).getByRole('button', { name: 'Set alert' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith({ name: 'Solar in Goa', filters: { words: 'solar', state: 'goa' }, email_digest: true, whatsapp: false, frequency: 'daily' }));
+  });
+
+  it('opens the alert named in an email link, and shows what it would send', async () => {
+    vi.spyOn(api, 'previewAlert').mockResolvedValue({ count: 60, too_many: true, items: [{ irn: 'T9', title: 'Road at Pen', value: '₹9 L', closing: '4 Jan', state: 'Maharashtra', verdict: 'NEEDS_PROFILE' }] });
+    const change = vi.spyOn(api, 'updateSavedSearch').mockResolvedValue({});
+    renderWithProviders(<Alerts />, { route: '/alerts?edit=a1' });
+    const box = await screen.findByRole('dialog', { name: 'Change this alert' });
+    await userEvent.click(within(box).getByRole('button', { name: 'Try it' }));
+    expect(await within(box).findByText('50 or more tenders in the last 7 days')).toBeInTheDocument();
+    expect(within(box).getByText(/too many to read/)).toBeInTheDocument();
+    await userEvent.type(within(box).getByLabelText('Leave out tenders with these words'), 'supply');
+    expect(within(box).queryByText(/too many to read/)).toBeNull();
+    await userEvent.click(within(box).getByLabelText('Mondays'));
+    await userEvent.click(within(box).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(change).toHaveBeenCalledWith('a1', expect.objectContaining({ frequency: 'weekly', filters: { ...ROADS.filters, not_words: 'supply' } })));
+  });
+
+  it('says so when alerts do not run or mail does not arrive', async () => {
+    ideas = { ideas: [], running: 0 };
+    api.getMessagePrefs.mockResolvedValue({ ...PREFS, email_problem: 'bounced' });
+    renderWithProviders(<Alerts />, { route: '/alerts' });
+    expect(await screen.findByText('Waiting for a credit pack')).toBeInTheDocument();
+    expect(await screen.findByText(/emails to me@example.in come back/)).toBeInTheDocument();
+  });
+});
+
+describe('a link in an email', () => {
+  it('goes through Find to a new alert', async () => {
+    renderWithProviders(<Routes><Route path="/find" element={<Find />} /><Route path="/alerts" element={<Alerts />} /></Routes>, { route: '/find?alert=new' });
+    expect(await screen.findByRole('dialog', { name: 'New tender alert' })).toBeInTheDocument();
+  });
+});
+
+describe('message settings', () => {
+  it('saves one tick at a time and hides WhatsApp while it is not available', async () => {
+    const save = vi.spyOn(api, 'updateMessagePrefs').mockResolvedValue(PREFS);
+    renderWithProviders(<MessageSettings />);
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Tips and offers: Email' }));
+    expect(save).toHaveBeenLastCalledWith({ streams: { tips: { email: true } } });
+    await userEvent.click(screen.getByLabelText('3 days'));
+    expect(save).toHaveBeenLastCalledWith({ closing_days: [7, 1, 0] });
+    expect(screen.queryByRole('columnheader', { name: 'WhatsApp' })).toBeNull();
+  });
+
+  it('connects WhatsApp by a message from the person’s own phone', async () => {
+    api.getMessagePrefs.mockResolvedValue({ ...PREFS, whatsapp: { ...PREFS.whatsapp, available: true, can_link: true } });
+    vi.spyOn(api, 'getChannelPrefs').mockResolvedValue({ whatsapp_phone: '', whatsapp_opt_in: false, preferred_language: 'en' });
+    vi.spyOn(api, 'getWhatsAppLink').mockResolvedValue({ url: 'https://wa.me/91?text=START%20ABC' });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    renderWithProviders(<WhatsAppSettings />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect WhatsApp' }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('https://wa.me/91?text=START%20ABC', '_blank', 'noopener'));
+    expect(screen.getByRole('button', { name: 'I sent it' })).toBeInTheDocument();
+  });
+});
+
+describe('calendar file', () => {
+  it('ends at the closing time, or takes the whole day when no time is known', () => {
+    const timed = calendarFile({ irn: 'T1', title: 'Road, Pen; phase 2', dates: { bid_submission_end: '2027-01-18T15:00:00+05:30' } }, 'https://x/explore/T1');
+    expect(timed).toContain('DTEND:20270118T093000Z');
+    expect(timed).toContain('SUMMARY:Bid closes: Road\\, Pen\\; phase 2');
+    const day = calendarFile({ irn: 'T1', title: 'Road', dates: { bid_submission_end: '2027-01-18' } }, 'https://x/explore/T1');
+    expect(day).toContain('DTSTART;VALUE=DATE:20270118\r\nDTEND;VALUE=DATE:20270119');
+  });
+});

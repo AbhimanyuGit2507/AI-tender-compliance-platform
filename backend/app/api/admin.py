@@ -40,6 +40,8 @@ from app.models import (
 )
 from app.services import credits as credits_svc
 from app.services.audit_service import log_audit_event
+from app.services.email_service import HELD
+from app.services.messages.control import get_control, is_on
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -1109,63 +1111,11 @@ class AdminBroadcastRequest(BaseModel):
 
 
 async def _segment_recipients(db: AsyncSession, segment: str) -> list[str]:
-    from app.models import PaymentOrder
-
-    if segment == "newsletter":
-        sub_emails = (
-            await db.execute(select(NewsletterSubscriber.email).where(NewsletterSubscriber.is_active.is_(True)))
-        ).scalars().all()
-        user_emails = (
-            await db.execute(
-                select(User.email).where(
-                    User.email.is_not(None),
-                    User.is_anonymous.is_(False),
-                    User.newsletter_opt_in.is_(True),
-                )
-            )
-        ).scalars().all()
-        return sorted({e.strip().lower() for e in (*sub_emails, *user_emails) if e})
-    if segment == "all_users":
-        rows = (
-            await db.execute(
-                select(User.email).where(
-                    User.email.is_not(None),
-                    User.is_anonymous.is_(False),
-                    User.marketing_opt_in.is_(True),
-                )
-            )
-        ).scalars().all()
-        return sorted({e.strip().lower() for e in rows if e})
-    if segment == "free_unused":
-        paid_ids = select(PaymentOrder.tenant_id).where(PaymentOrder.status == "paid").distinct()
-        rows = (
-            await db.execute(
-                select(User.email)
-                .join(Tenant, Tenant.id == User.tenant_id)
-                .where(
-                    User.email.is_not(None),
-                    User.is_anonymous.is_(False),
-                    User.marketing_opt_in.is_(True),
-                    ~User.tenant_id.in_(paid_ids),
-                    Tenant.credit_balance >= 25,
-                )
-            )
-        ).scalars().all()
-        return sorted({e.strip().lower() for e in rows if e})
-    if segment == "paying":
-        paid_ids = select(PaymentOrder.tenant_id).where(PaymentOrder.status == "paid").distinct()
-        rows = (
-            await db.execute(
-                select(User.email).where(
-                    User.email.is_not(None),
-                    User.is_anonymous.is_(False),
-                    User.marketing_opt_in.is_(True),
-                    User.tenant_id.in_(paid_ids),
-                )
-            )
-        ).scalars().all()
-        return sorted({e.strip().lower() for e in rows if e})
-    raise HTTPException(status_code=422, detail=f"Unknown segment: {segment}")
+    from app.services.messages.segments import people
+    try:
+        return [p.address for p in await people(db, segment)]
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 @router.get("/comms/overview")
@@ -1234,11 +1184,13 @@ async def send_admin_broadcast(
         target = admin_user.email if admin_user else None
         if not target:
             raise HTTPException(status_code=400, detail="Admin account has no email address")
-        res = await email_svc.send_broadcast_email(target, f"[TEST] {body.subject}", body.body, badge=body.badge)
+        res = await email_svc.send_broadcast_email(target, f"[TEST] {body.subject}", body.body, badge=body.badge, test=True)
         return {"test_only": True, "recipient": target, "success": bool(res.get("success")), "status": res.get("status")}
 
     if not body.idempotency_key:
         raise HTTPException(status_code=422, detail={"code": "idempotency_key_required", "message": "Reload the page and send again."})
+    if (await get_control(db)).marketing_paused or not await is_on("broadcast", "email", db):
+        raise HTTPException(status_code=409, detail={"code": "switched_off", "message": "Tips and campaigns are switched off in Messages."})
     await db.execute(pg_insert(EmailCampaign).values(
         id=uuid.uuid4(), subject=body.subject.strip()[:255], body_markdown=body.body, segment=body.segment,
         total_recipients=0, sent_count=0, failed_count=0, status="sending",
@@ -1266,6 +1218,8 @@ async def send_admin_broadcast(
         if log_id(addr) in delivered:
             continue
         res = await email_svc.send_broadcast_email(addr, body.subject, body.body, badge=body.badge, related_id=log_id(addr))
+        if res.get("status") in HELD:
+            continue
         if res.get("success"):
             delivered.add(log_id(addr))
         else:

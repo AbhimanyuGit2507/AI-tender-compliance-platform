@@ -146,7 +146,7 @@ a.t-row:hover .t-title { color: var(--navy); }
 .listing-details { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s-3) var(--s-5); margin: 0; }
 .listing-details dt { font-size: var(--t-xs); color: var(--ink-3); }
 .listing-details dd { margin: 2px 0 0; overflow-wrap: anywhere; }
-.inline-icon { width: 16px; height: 16px; flex: none; vertical-align: -3px; }
+.inline-icon { display: inline-block; width: 16px; height: 16px; flex: none; vertical-align: -3px; }
 .downloaded summary { cursor: pointer; font-weight: 500; }
 
 /* On a phone each tender in the list is a block, not a row wider than the screen. */

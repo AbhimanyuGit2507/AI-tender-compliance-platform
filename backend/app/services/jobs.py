@@ -493,5 +493,11 @@ async def _run_verdict_refresh(payload: dict[str, Any], ctx: JobContext) -> None
     await refresh_open_verdicts()
 
 
+async def _run_campaign(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.messages.campaigns import run_campaign
+    await run_campaign(payload, ctx)
+
+
+register("campaign_run", _run_campaign)
 register("verdict_refresh", _run_verdict_refresh)
 register("weekly_summary", _run_weekly_summary)

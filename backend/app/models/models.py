@@ -103,13 +103,19 @@ class User(Base):
     # Display name / full name
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Brevo Opt-In & Email Subscriptions
-    marketing_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    # Marketing needs a clear yes (services/messages/consent.py); alerts the person set up are on.
+    marketing_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)
     tender_alerts_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
-    newsletter_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    newsletter_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)
     opt_in_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     whatsapp_phone: Mapped[str | None] = mapped_column(String(24), nullable=True)
     whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)
     preferred_language: Mapped[str] = mapped_column(String(16), nullable=False, server_default="en", default="en")
+    # Set when the number sent us START from its own phone; a live provider writes only to verified numbers.
+    whatsapp_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Choices beyond the columns above (services/messages/prefs.py): {"deadlines": {"email": true}, "closing_days": [7,3,1,0]}
+    message_prefs: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}", default=dict)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # JWT claim `tv` must equal this. Logout and password reset increment it (revokes every token).
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
     weekly_summary_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true", default=True)
@@ -678,14 +684,19 @@ class EmailLog(Base):
     )  # "otp" | "welcome" | "low_credits" | "credit_expiry" | "tender_ready"
     status: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default="sent"
-    )  # "sent" | "delivered" | "failed" | "dev_fallback"
+    )  # "sent" | "delivered" | "failed" | "dev_fallback" | "bounced" | "complained" | "held_out" (kept back to compare)
     brevo_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What the email is about (e.g. a Razorpay order id for a receipt); unique per template when set (0005).
     related_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    # From Brevo's webhook (api/messages.py). An open made by a mail program on its own is not counted.
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    clicked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
+        Index("ix_email_logs_message_id", "brevo_message_id"),
         Index("ix_email_recipient", "recipient_email"),
         Index("ix_email_template", "template_type"),
         Index("ix_email_created", "created_at"),
@@ -869,6 +880,9 @@ class SavedSearch(Base):
     # Find-page keys: q, state, category, closing, value, fit, sort (all strings)
     filters: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
     email_digest: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true", default=True)
+    whatsapp: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)
+    frequency: Mapped[str] = mapped_column(String(8), nullable=False, server_default="daily", default="daily")  # twice | daily | weekly
+    last_match_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Matches the last digest found; served as the "N new" badge so listing searches costs no feed call.
     new_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -1045,8 +1059,11 @@ class WhatsAppLog(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     related_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, index=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
+        Index("ix_whatsapp_logs_message_id", "provider_message_id"),
         Index("ix_whatsapp_logs_template_created", "template_name", "created_at"),
     )
 
@@ -1070,6 +1087,80 @@ class EmailCampaign(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now, index=True)
+    channel: Mapped[str] = mapped_column(String(12), nullable=False, server_default="email", default="email")  # email | whatsapp
+    badge: Mapped[str] = mapped_column(String(40), nullable=False, server_default="Announcement", default="Announcement")
+    cta_label: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    cta_path: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # Narrows the segment: {"state": "maharashtra", "category": "works"}
+    audience: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}", default=dict)
+    holdout_pct: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # UTC
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class CampaignMember(Base):
+    """Who a campaign is for, fixed when it starts: a repeat continues it, and the people kept back can be compared."""
+
+    __tablename__ = "campaign_members"
+
+    campaign_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("email_campaigns.id", ondelete="CASCADE"), primary_key=True)
+    address: Mapped[str] = mapped_column(String(320), primary_key=True)  # email or phone
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="waiting", default="waiting")
+    # waiting | sent | failed | skipped | held_out
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class EmailSuppression(Base):
+    """Addresses that bounced for good or marked us as spam: no alert, reminder or marketing goes there again."""
+
+    __tablename__ = "email_suppressions"
+
+    email: Mapped[str] = mapped_column(String(320), primary_key=True)
+    reason: Mapped[str] = mapped_column(String(24), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+
+class ConsentEvent(Base):
+    """Every yes and no to messages: who, for what, when, from where and the words they saw. Never updated."""
+
+    __tablename__ = "consent_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    address: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(24), nullable=False)
+    channel: Mapped[str] = mapped_column(String(12), nullable=False)
+    granted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    source: Mapped[str] = mapped_column(String(40), nullable=False)
+    wording: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+
+class TenderWatch(Base):
+    """"Remind me": a listed tender someone follows without buying anything."""
+
+    __tablename__ = "tender_watches"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    irn: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    buyer: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    value_inr: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
+    emd_inr: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
+    closing_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # Indian time, like tenders.closing_at
+    prebid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "tenant_id", "irn", name="uq_tender_watch"),
+        Index("ix_tender_watches_closing", "closing_at"),
+        Index("ix_tender_watches_tenant", "tenant_id"),
+    )
 
 
 # ════════════════════════════════════════════════════════════════════

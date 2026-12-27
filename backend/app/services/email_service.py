@@ -25,11 +25,18 @@ from typing import Any, Literal
 import httpx
 import redis.asyncio as aioredis
 import structlog
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 
 from app.core.config import get_settings
 from app.core.database import db_session
-from app.models import EmailLog
+from app.models import EmailLog, EmailSuppression, User
+from app.services.messages import links
+from app.services.messages.catalog import BY_KEY, is_essential
+from app.services.messages.control import is_on
+from app.services.messages.prefs import wants_email
+
+HELD = ("switched_off", "suppressed", "opted_out")  # nothing went out, on purpose
+CHOICES_MARK = "<!--choices-->"  # where the "choose what you get" links go in a message that can be stopped
 
 logger = structlog.get_logger(__name__)
 
@@ -210,17 +217,31 @@ class EmailService:
     def _url(self, path: str = "") -> str:
         return self.settings.public_app_url.rstrip("/") + path
 
-    def _unsubscribe_url(self, to_email: str) -> str:
-        from app.services.email.tokens import make_token
-        token = make_token(to_email.strip().lower(), "newsletter_unsubscribe", ttl_days=180)
-        return self._url(f"/api/newsletter/unsubscribe?token={token}")
+    async def _held_back(self, template_type: str, email: str) -> str | None:
+        """Why this message must not go out: switched off by the admin, a bounced address, or a person who said no."""
+        if is_essential(template_type):
+            return None
+        if not await is_on(template_type, "email"):
+            return "switched_off"
+        async with db_session() as db:
+            if await db.get(EmailSuppression, email) is not None:
+                return "suppressed"
+            user = (await db.execute(select(User).where(func.lower(User.email) == email).limit(1))).scalar_one_or_none()
+        stream = BY_KEY[template_type].stream
+        return "opted_out" if user is not None and stream and not wants_email(user, stream) else None
 
-    def _list_unsub_headers(self, to_email: str) -> dict[str, str]:
-        unsub = self._unsubscribe_url(to_email)
-        return {
-            "List-Unsubscribe": f"<{unsub}>",
-            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-        }
+    @staticmethod
+    def _with_choices(template_type: str, email: str, html: str, headers: dict[str, str] | None) -> tuple[str, dict[str, str] | None]:
+        """Under every message a person can stop: a link to choose what they get, one to stop this kind, and the button mail programs show."""
+        message = BY_KEY.get(template_type)
+        if message is None or message.stream is None:
+            return html.replace(CHOICES_MARK, ""), headers
+        off = links.off_url(email, message.stream)
+        footer = f'<br><a href="{_e(links.manage_url(email))}" style="color:#013D8D;text-decoration:underline;">Choose what you get</a>'
+        if not headers or "List-Unsubscribe" not in headers:
+            footer += f' · <a href="{_e(off)}" style="color:#013D8D;text-decoration:underline;">Unsubscribe</a>'
+            headers = {**(headers or {}), "List-Unsubscribe": f"<{off}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+        return html.replace(CHOICES_MARK, footer), headers
 
     async def _send_brevo_email(
         self,
@@ -237,6 +258,10 @@ class EmailService:
         (template_type, related_id) is updated instead of adding a row (see services/email/receipts.py).
         """
         clean_email = to_email.strip().lower()
+        if held := await self._held_back(template_type, clean_email):
+            logger.info("email_held_back", template=template_type, reason=held)
+            return {"success": True, "status": held}
+        html_content, extra_headers = self._with_choices(template_type, clean_email, html_content, extra_headers)
         api_key = (self.settings.brevo_api_key or "").strip()
 
         async def record(status: str, message_id: str | None = None, error: str | None = None) -> None:
@@ -261,6 +286,7 @@ class EmailService:
             "subject": subject,
             "htmlContent": html_content,
             "textContent": html_to_text(html_content),
+            "tags": [template_type],
         }
         if extra_headers:
             payload["headers"] = extra_headers
@@ -358,7 +384,7 @@ class EmailService:
 </td></tr>
 <tr><td style="padding:16px 28px 22px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;line-height:1.5;">
 BidBharo · AI Tender Documentation &amp; Intelligence<br>
-Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com" style="color:#013D8D;text-decoration:none;">support@bidbharo.com</a>{unsub_html}
+Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com" style="color:#013D8D;text-decoration:none;">support@bidbharo.com</a>{unsub_html}{CHOICES_MARK}
 </td></tr>
 </table>
 </td></tr>
@@ -442,25 +468,6 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             subject=f"{current_credits} credits left on BidBharo",
             html_content=self._base_email_shell("Low credits", "Credits", inner),
             template_type="low_credits",
-            tenant_id=tenant_id,
-        )
-
-    # ── 4. Credit expiry ──
-
-    async def send_credit_expiry_email(
-        self, to_email: str, company_name: str, expiring_credits: int, expiry_date_str: str,
-        tenant_id: uuid.UUID | None = None,
-    ) -> dict[str, Any]:
-        inner = f"""
-        <h1 style="font-size:20px;margin:0 0 12px;">Credits expiring soon</h1>
-        <p>{_e(expiring_credits)} credits on the {_e(company_name)} account expire on <strong>{_e(expiry_date_str)}</strong>.</p>
-        {self._button(self._url("/today"), "Use them on a tender")}
-        """
-        return await self._send_brevo_email(
-            to_email=to_email,
-            subject=f"{expiring_credits} BidBharo credits expire on {expiry_date_str}",
-            html_content=self._base_email_shell("Credits expiring", "Credits", inner),
-            template_type="credit_expiry",
             tenant_id=tenant_id,
         )
 
@@ -631,6 +638,8 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             "OPT_IN_DATE": datetime.now().strftime("%Y-%m-%d"),
         }
         payload: dict[str, Any] = {"email": clean_email, "attributes": attributes, "updateEnabled": True}
+        if marketing_opt_in or newsletter_opt_in:  # said yes again after unsubscribing: Brevo keeps its own block until told
+            payload["emailBlacklisted"] = False
         target_lists = list_ids or ([self.settings.brevo_list_id] if self.settings.brevo_list_id else None)
         if target_lists:
             payload["listIds"] = target_lists
@@ -711,60 +720,77 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
     async def send_tender_digest(
         self, to_email: str, sections: list[dict[str, Any]], tenant_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
-        """sections: [{name, items: [{title, authority, state, value, closing, verdict, basis, link}]}]."""
+        """
+        sections: [{name, edit_link, more, items: [{title, authority, state, value, emd, closing, verdict, basis, why, link, not_for_me}]}].
+        Only name, items and the listing keys are required.
+        """
         total = sum(len(s["items"]) for s in sections)
         blocks = []
         for s in sections:
-            rows = "".join(
-                f"""<li style="margin:0 0 14px;">
-                  <a href="{_e(i['link'])}" style="color:#1d4ed8;font-weight:700;">{_e(i['title'])}</a><br>
-                  <span style="font-size:12px;color:#6b7280;">{_e(i['authority'] or 'Authority not listed')}
-                  · {_e(i['state'] or 'State not listed')} · Value: {_e(i['value'])} · Closes: {_e(i['closing'])}</span><br>
-                  <span style="font-size:12px;">Estimate: {_e(i['verdict'])}. {_e(i['basis'])}</span>
-                </li>"""
-                for i in s["items"]
-            )
-            blocks.append(f'<h2 style="font-size:15px;">{_e(s["name"])} ({len(s["items"])} new)</h2>'
-                          f'<ul style="padding-left:18px;">{rows}</ul>')
+            rows = "".join(self._digest_row(i) for i in s["items"])
+            foot = ""
+            if s.get("more"):
+                foot = (f'<p style="font-size:12px;color:#6b7280;">{int(s["more"])} more matched this alert today. '
+                        "If that is too many, add words to leave out or a value range.</p>")
+            if s.get("edit_link"):
+                foot += f'<p style="font-size:12px;"><a href="{_e(s["edit_link"])}" style="color:#013D8D;">Change this alert</a></p>'
+            blocks.append(f'<h2 style="font-size:15px;margin:18px 0 8px;">{_e(s["name"])} ({len(s["items"])} new)</h2>{rows}{foot}')
+        first = sections[0]["items"][0]
+        subject = f"{first['title'][:70].strip()}, closes {first['closing']}"
+        if total > 1:
+            subject += f" and {total - 1} more"
         inner = (
-            f'<h1 style="font-size:20px;margin:0 0 12px;">{total} new tenders match your searches</h1>'
-            "<p>These tenders were published since your last digest and are still open.</p>"
+            f'<h1 style="font-size:20px;margin:0 0 12px;">{total} new {"tender matches" if total == 1 else "tenders match"} your alerts</h1>'
             + "".join(blocks)
-            + '<p style="font-size:12px;color:#6b7280;">Eligibility is an estimate from listing data and standard '
-              "CPWD norms. Check each tender's own eligibility clauses. Turn this email off per search on the "
-              "Find page.</p>"
+            + '<p style="font-size:12px;color:#6b7280;">Whether you qualify is an estimate from the listing and standard CPWD norms. '
+              "Check each tender's own conditions, dates and EMD on the portal before you bid.</p>"
         )
         return await self._send_brevo_email(
             to_email=to_email,
-            subject=f"{total} new tenders match your searches",
-            html_content=self._base_email_shell(
-                "New tender matches",
-                "Saved searches",
-                inner,
-                unsubscribe_url=self._unsubscribe_url(to_email),
-            ),
+            subject=subject,
+            html_content=self._base_email_shell("New tender matches", "Tender alerts", inner),
             template_type="tender_digest",
             tenant_id=tenant_id,
-            extra_headers=self._list_unsub_headers(to_email),
         )
+
+    @staticmethod
+    def _digest_row(i: dict[str, Any]) -> str:
+        label, colour = {"QUALIFIED": ("You are likely to qualify", "#15803D"),
+                         "DISQUALIFIED": ("Likely above your turnover or past work", "#B91C1C"),
+                         "NEEDS_REVIEW": ("Open it to check your eligibility", "#B45309")}.get(
+                             i.get("verdict") or "", ("Add your turnover and works to see if you qualify", "#6b7280"))
+        facts = " · ".join(_e(x) for x in (
+            f"Value {i['value']}", f"EMD {i['emd']}" if i.get("emd") else None, f"Closes {i['closing']}", i.get("state")) if x)
+        why = f'<br><span style="font-size:12px;color:#6b7280;">Why you got this: {_e(i["why"])}</span>' if i.get("why") else ""
+        no = (f' &nbsp; <a href="{_e(i["not_for_me"])}" style="color:#6b7280;">Not for me</a>') if i.get("not_for_me") else ""
+        return f"""<div style="border:1px solid #E2E8F0;border-radius:10px;padding:12px 14px;margin:0 0 10px;">
+          <a href="{_e(i['link'])}" style="color:#013D8D;font-weight:700;text-decoration:none;">{_e(i['title'])}</a><br>
+          <span style="font-size:12px;color:#6b7280;">{_e(i.get('authority') or 'Authority not listed')}</span><br>
+          <span style="font-size:13px;">{facts}</span><br>
+          <span style="font-size:12px;font-weight:700;color:{colour};">{label}</span>{why}
+          <div style="font-size:13px;margin-top:6px;"><a href="{_e(i['link'])}" style="color:#013D8D;font-weight:700;">See the tender</a>{no}</div>
+        </div>"""
 
     # ── Daily reminders ──
 
     async def send_reminders_digest(
         self, to_email: str, items: list[dict[str, Any]], tenant_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
-        """items: [{title, body, link}] (link is absolute)."""
+        """items: [{title, body, link}] (link is absolute), the most urgent first."""
         rows = "".join(
             f'<li style="margin:0 0 12px;"><a href="{_e(i["link"])}" style="color:#1d4ed8;font-weight:700;">'
             f'{_e(i["title"])}</a><br><span style="font-size:12px;">{_e(i["body"])}</span></li>'
             for i in items
         )
-        inner = (f'<h1 style="font-size:20px;margin:0 0 12px;">{len(items)} reminders</h1>'
-                 "<p>Documents, guarantees and bid deadlines that need attention.</p>"
-                 f'<ul style="padding-left:18px;">{rows}</ul>')
+        more = len(items) - 1
+        inner = (f'<h1 style="font-size:20px;margin:0 0 12px;">{_e(items[0]["title"]) if not more else f"{len(items)} things need you"}</h1>'
+                 f'<ul style="padding-left:18px;">{rows}</ul>'
+                 f"{self._button(items[0]['link'], 'Open the first one', accent=True)}"
+                 '<p style="font-size:12px;color:#6b7280;">We remind you 7, 3 and 1 days before a tender closes and on the morning it closes. '
+                 "You can choose the days in Settings.</p>")
         return await self._send_brevo_email(
             to_email=to_email,
-            subject=f"{len(items)} reminders: documents, guarantees and deadlines",
+            subject=items[0]["title"][:140] + (f" and {more} more" if more else ""),
             html_content=self._base_email_shell("Reminders", "Reminders", inner),
             template_type="reminders",
             tenant_id=tenant_id,
@@ -803,18 +829,19 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         tenant_id: uuid.UUID | None = None,
         related_id: str | None = None,
     ) -> dict[str, Any]:
-        body = "".join(f"<p>{_e(p)}</p>" for p in paragraphs)
-        inner = f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">{_e(heading)}</h1>{body}{self._button(cta_url, cta_label, accent=True)}'
-        unsub = self._unsubscribe_url(to_email)
         return await self._send_brevo_email(
             to_email=to_email,
             subject=subject,
-            html_content=self._base_email_shell(heading, "Updates", inner, unsubscribe_url=unsub),
+            html_content=self.lifecycle_html(heading, paragraphs, cta_label, cta_url),
             template_type=template_type,
             tenant_id=tenant_id,
             related_id=related_id,
-            extra_headers=self._list_unsub_headers(to_email),
         )
+
+    def lifecycle_html(self, heading: str, paragraphs: list[str], cta_label: str, cta_url: str) -> str:
+        body = "".join(f"<p>{_e(p)}</p>" for p in paragraphs)
+        inner = f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">{_e(heading)}</h1>{body}{self._button(cta_url, cta_label, accent=True)}'
+        return self._base_email_shell(heading, "Updates", inner)
 
     # ── Admin broadcast / newsletter campaign ──
 
@@ -825,19 +852,22 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         body_text: str,
         badge: str = "Announcement",
         related_id: str | None = None,
+        cta_label: str | None = None,
+        cta_path: str | None = None,
+        tenant_id: uuid.UUID | None = None,
+        test: bool = False,
     ) -> dict[str, Any]:
         paras = [line.strip() for line in (body_text or "").splitlines() if line.strip()]
         inner = f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">{_e(subject)}</h1>' + "".join(
             f"<p>{_e(p)}</p>" for p in paras
-        ) + self._button(self._url("/explore"), "Explore BidBharo", accent=True)
-        unsub = self._unsubscribe_url(to_email)
+        ) + self._button(self._url(cta_path or "/explore"), cta_label or "Explore BidBharo", accent=True)
         return await self._send_brevo_email(
             to_email=to_email,
             subject=subject,
-            html_content=self._base_email_shell(subject, badge, inner, unsubscribe_url=unsub),
-            template_type="broadcast",
+            html_content=self._base_email_shell(subject, badge, inner),
+            template_type="admin_test" if test else "broadcast",
+            tenant_id=tenant_id,
             related_id=related_id,
-            extra_headers=self._list_unsub_headers(to_email),
         )
 
 

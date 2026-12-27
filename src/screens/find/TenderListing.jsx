@@ -5,6 +5,7 @@ import { Button, Countdown, Dialog, ErrorState, Money, Notice, SkeletonList, Ver
 import { useDownloadTenderFile, useImportTender, useListing } from '../../data/hooks';
 import { formatCredits, formatDateTime, formatINRShort, titleCaseSlug } from '../../lib/format';
 import { useTitle } from '../../lib/useTitle';
+import { KeepTrack } from './KeepTrack';
 import '../screens.css';
 import '../tender/tender.css';
 
@@ -58,6 +59,7 @@ function Listing({ irn, t }) {
         <div className="fact"><dt>Tender fee</dt><dd>{t.fee_inr ? formatINRShort(t.fee_inr) : <span className="faint">Not published</span>}</dd></div>
         {where && <div className="fact"><dt>Place</dt><dd>{where}</dd></div>}
       </dl>
+      <KeepTrack irn={irn} t={t} />
 
       {t.corrigenda?.length > 0 && (
         <Notice tone="info">This tender has been changed {t.corrigenda.length === 1 ? 'once' : `${t.corrigenda.length} times`}. Check the latest dates on the portal.</Notice>

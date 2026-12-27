@@ -33,12 +33,10 @@ def test_normalize_indian_phone():
 
 def test_email_shell_branding_and_rfc8058_headers():
     svc = get_email_service()
-    unsub = svc._unsubscribe_url("user@example.com")
-    html = svc._base_email_shell("Test", "Badge", "<p>Hello</p>", unsubscribe_url=unsub)
+    html, headers = svc._with_choices("tender_digest", "user@example.com", svc._base_email_shell("Test", "Badge", "<p>Hello</p>"), None)
     assert "#013D8D" in html
     assert "#EC4F01" in html
     assert "Unsubscribe" in html
-    headers = svc._list_unsub_headers("user@example.com")
     assert headers["List-Unsubscribe"].startswith("<")
     assert headers["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
 

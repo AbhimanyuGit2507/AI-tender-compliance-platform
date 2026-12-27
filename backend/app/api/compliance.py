@@ -90,8 +90,7 @@ async def _email_pre_bid_queries(db: AsyncSession, tender: Tender, tenant_id: uu
                                                           EmailLog.related_id == f"prebid:{tender.id}").limit(1))).first()
     if already is not None:
         return
-    users = (await db.execute(select(User).where(works_in(tenant_id), User.email.is_not(None), User.is_anonymous.is_(False),
-                                                 User.tender_alerts_opt_in.is_(True)))).scalars().all()
+    users = (await db.execute(select(User).where(works_in(tenant_id), User.email.is_not(None), User.is_anonymous.is_(False)))).scalars().all()
     svc = get_email_service()
     for u in users:
         await svc.send_prebid_queries_alert(u.email, "your company", tender.title, count, tender.id, tenant_id=tenant_id)

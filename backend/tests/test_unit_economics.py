@@ -144,7 +144,13 @@ async def test_failed_imports_return_a_slot_only_three_times(monkeypatch, _no_le
 # ── Morning digest ──────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_digest_runs_only_for_tenants_that_bought_credits(monkeypatch):
+async def test_digest_runs_only_for_tenants_that_bought_credits_when_free_alerts_are_off(monkeypatch):
+    """Free companies share a small daily number of paid searches (tests/test_messages.py); the admin can set it to 0."""
+    from app.services.messages import control
+
+    async def no_free_alerts(db=None):
+        return control.Control(free_alert_calls=0)
+    monkeypatch.setattr(alerts_svc, "get_control", no_free_alerts)
     now = datetime.utcnow()
     calls: list[dict] = []
     feed = _mock_feed([_listing("TPAID1", now, now + timedelta(days=9))], calls)

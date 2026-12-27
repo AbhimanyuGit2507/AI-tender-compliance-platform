@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
+import secrets
 from datetime import datetime
 from typing import Any, Literal
 
@@ -18,21 +20,27 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user
-from app.models import User, WebhookReceipt
+from app.core.security import CurrentUser, get_current_user, get_registered_user
+from app.models import User, WebhookReceipt, WhatsAppLog
+from app.services.messages import consent, prefs
+from app.services.messages.control import get_control
 from app.services.whatsapp_service import get_whatsapp_service, normalize_indian_phone
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
 
-STOP_KEYWORDS = {"stop", "unsubscribe", "cancel", "optout", "opt out", "ruk", "band"}
-START_KEYWORDS = {"start", "subscribe", "optin", "opt in", "yes"}
+STOP_KEYWORDS = {"stop", "unsubscribe", "cancel", "optout", "opt out", "ruk", "roko", "band", "band karo", "रोको", "बंद", "बंद करो", "थांबवा", "બંધ"}
+START_KEYWORDS = {"start", "subscribe", "optin", "opt in"}
+ASK_KEYWORDS = {"due", "help", "tenders", "मदद"}
+_START_CODE = re.compile(r"^start\s+([a-z0-9]{8})$")
+HELP_TEXT = ("Write DUE to see which of your tenders close next, or STOP to stop these messages. "
+             "Choose what you get in Settings on BidBharo.")
 
 
 class ChannelPreferencesUpdate(BaseModel):
@@ -56,7 +64,25 @@ async def get_channel_preferences(
         "whatsapp_provider": get_settings().whatsapp_provider,
         # False: the choice is saved, but no message is sent until a provider is connected.
         "whatsapp_available": get_whatsapp_service().readiness()["mode"] == "live",
+        "whatsapp_verified": u.whatsapp_verified_at is not None,
+        "whatsapp_number": (await get_control(db)).whatsapp_number,
     }
+
+
+@router.post("/link")
+async def make_start_link(user: CurrentUser = Depends(get_registered_user), db: AsyncSession = Depends(get_db)):
+    """
+    A link that opens WhatsApp with "START <code>" written to our number. Sending it proves the number is theirs and is
+    their yes, so nobody can sign up somebody else's phone.
+    """
+    number = (await get_control(db)).whatsapp_number
+    if not number or get_whatsapp_service().readiness()["mode"] != "live":
+        raise HTTPException(status_code=409, detail={"code": "whatsapp_off", "message": "WhatsApp messages are not switched on yet."})
+    u = await db.get(User, user.user_id)
+    code = (u.message_prefs or {}).get("wa_code") or "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(8))
+    u.message_prefs = {**(u.message_prefs or {}), "wa_code": code}
+    await db.commit()
+    return {"url": f"https://wa.me/{number.lstrip('+')}?text=START%20{code.upper()}"}
 
 
 @router.patch("/preferences")
@@ -78,8 +104,14 @@ async def update_channel_preferences(
     if body.whatsapp_opt_in and not norm_phone:
         raise HTTPException(status_code=422, detail="Provide a valid WhatsApp phone number to enable alerts.")
 
+    wants = bool(body.whatsapp_opt_in and norm_phone)
+    if wants != bool(u.whatsapp_opt_in) or (wants and u.whatsapp_phone != norm_phone):
+        consent.record(db, user_id=u.id, address=norm_phone or u.whatsapp_phone, source="settings",
+                       changes=[("whatsapp", "whatsapp", wants)])
+    if u.whatsapp_phone != norm_phone:
+        u.whatsapp_verified_at = None  # a new number has to be confirmed from its own phone
     u.whatsapp_phone = norm_phone
-    u.whatsapp_opt_in = bool(body.whatsapp_opt_in and norm_phone)
+    u.whatsapp_opt_in = wants
     u.preferred_language = body.preferred_language
     u.opt_in_updated_at = datetime.utcnow()
     await db.commit()
@@ -147,6 +179,50 @@ async def _first_time(db: AsyncSession, message_id: str | None) -> bool:
     return (await db.execute(stmt.on_conflict_do_nothing().returning(WebhookReceipt.event_id))).first() is not None
 
 
+async def _delivery_updates(db: AsyncSession, payload: dict[str, Any]) -> None:
+    """Meta Cloud: sent, delivered, read and failed marks, and a person's own "stop offers" choice inside WhatsApp."""
+    for entry in _dicts(payload.get("entry")):
+        for change in _dicts(entry.get("changes")):
+            value = change.get("value") if isinstance(change.get("value"), dict) else {}
+            for st in _dicts(value.get("statuses")):
+                status, now = st.get("status"), datetime.utcnow()
+                if not st.get("id") or status not in ("delivered", "read", "failed"):
+                    continue
+                values: dict[str, Any] = {"status": status}
+                if status == "failed":
+                    values["error_message"] = json.dumps(_dicts(st.get("errors")))[:1000]
+                else:
+                    values["delivered_at"] = func.coalesce(WhatsAppLog.delivered_at, now)
+                if status == "read":
+                    values["read_at"] = now
+                done = ("read",) if status == "read" else ("read", "delivered") if status == "delivered" else ()
+                await db.execute(update(WhatsAppLog).where(WhatsAppLog.provider_message_id == str(st["id"])[:128],
+                                                           WhatsAppLog.status.notin_(done or ("-",))).values(**values))
+            for p in _dicts(value.get("user_preferences")):
+                phone = normalize_indian_phone(f"+{p.get('wa_id') or ''}")
+                if p.get("category") != "marketing_messages" or p.get("value") not in ("stop", "resume") or not phone:
+                    continue
+                for u in (await db.execute(select(User).where(User.whatsapp_phone == phone))).scalars():
+                    # "resume" lifts Meta's block; our own yes to tips has to be given to us.
+                    if p["value"] == "stop":
+                        consent.record(db, user_id=u.id, address=phone, source="whatsapp_app",
+                                       changes=prefs.apply(u, {"streams": {"tips": {"whatsapp": False}, "tender_alerts": {"whatsapp": False}}}))
+
+
+async def _answer(db: AsyncSession, phone: str, command: str) -> None:
+    """DUE: the tenders this person's companies have closing next. Only to a confirmed number."""
+    u = (await db.execute(select(User).where(User.whatsapp_phone == phone, User.whatsapp_verified_at.is_not(None))
+                          .order_by(User.created_at).limit(1))).scalar_one_or_none()
+    text = HELP_TEXT
+    if u and command in ("due", "tenders"):
+        from app.services.desk import deadlines
+        from app.services.memberships import companies_of
+        due = await deadlines(db, [t.id for t, _ in await companies_of(db, u.id)], 30)
+        rows = sorted((t for ts in due.values() for t in ts), key=lambda t: t["closing_at"])[:8]
+        text = "\n".join(f"{t['closing_at'][:10]}: {t['title'][:90]}" for t in rows) or "None of your tenders closes in the next 30 days."
+    await get_whatsapp_service().reply(phone, text)
+
+
 @router.post("/webhook")
 async def receive_whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     raw = await request.body()
@@ -157,19 +233,33 @@ async def receive_whatsapp_webhook(request: Request, db: AsyncSession = Depends(
     except ValueError:
         return {"ok": True, "processed": 0}
 
-    messages = _extract_inbound_messages(payload if isinstance(payload, dict) else {})
+    payload = payload if isinstance(payload, dict) else {}
+    await _delivery_updates(db, payload)
+    messages = _extract_inbound_messages(payload)
     updated = 0
     for raw_from, raw_text, message_id in messages:
         phone = normalize_indian_phone(raw_from if raw_from.startswith("+") else f"+{raw_from}")
         command = raw_text.strip().lower()
-        if not phone or command not in STOP_KEYWORDS | START_KEYWORDS or not await _first_time(db, message_id):
+        code = _START_CODE.match(command)
+        if not phone or not (code or command in STOP_KEYWORDS | START_KEYWORDS | ASK_KEYWORDS) or not await _first_time(db, message_id):
             continue
-        wants = command in START_KEYWORDS
-        users = (await db.execute(select(User).where(User.whatsapp_phone == phone))).scalars().all()
+        if command in ASK_KEYWORDS:
+            await _answer(db, phone, command)
+            continue
+        wants = bool(code) or command in START_KEYWORDS
+        whose = User.message_prefs["wa_code"].astext == code.group(1) if code else User.whatsapp_phone == phone
+        users = (await db.execute(select(User).where(whose))).scalars().all()
         for u in users:
-            u.whatsapp_opt_in = wants
+            u.whatsapp_phone, u.whatsapp_opt_in = phone, wants
+            if wants:
+                u.whatsapp_verified_at = datetime.utcnow()
             u.opt_in_updated_at = datetime.utcnow()
+            consent.record(db, user_id=u.id, address=phone, source="whatsapp_reply", wording=raw_text.strip()[:300],
+                           changes=[("whatsapp", "whatsapp", wants)])
         updated += len(users)
+        await get_whatsapp_service().reply(phone, (
+            f"You will get your tender deadlines here. {HELP_TEXT}" if wants else "Stopped. You will get no more messages from BidBharo here.")
+            if users else "This number is not linked to a BidBharo account. Open Settings on BidBharo to link it.")
         logger.info("whatsapp_opt_change", opt_in=wants, phone_suffix=phone[-4:], count=len(users))
     await db.commit()
     return {"ok": True, "processed": len(messages), "updated": updated}

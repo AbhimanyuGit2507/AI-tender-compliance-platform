@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { appLanguage, loadTexts, onAppLanguage, speak } from '../lib/i18n';
 
 // The signed-in screens. Public pages stay in English.
-const SCREENS = new Set(['today', 'find', 'tenders', 'company', 'instruments', 'intel', 'desk', 'invite', 'billing', 'settings', 'admin']);
+const SCREENS = new Set(['today', 'find', 'tenders', 'company', 'instruments', 'alerts', 'intel', 'desk', 'invite', 'billing', 'settings', 'admin']);
 
 /** Sets the language before anything inside is drawn, and draws it anew when the language changes. */
 export function AppLanguage({ children }) {

@@ -356,7 +356,7 @@ export function Admin() {
     { id: 'blogs', label: 'Blog Posts', icon: BookOpen, badge: metrics?.blog_published ? `${metrics.blog_published}` : null },
     { id: 'ops', label: 'Ops & Health', icon: Activity, badge: metrics?.failed_jobs > 0 ? `${metrics.failed_jobs}!` : null, alert: metrics?.failed_jobs > 0 },
     { id: 'accuracy', label: 'Verdict accuracy', icon: CheckCircle2 },
-    { id: 'comms', label: 'Comms & WhatsApp', icon: MessageSquare },
+    { id: 'comms', label: 'Messages', icon: MessageSquare },
     { id: 'logs', label: 'Logs & Email', icon: Terminal },
   ];
 

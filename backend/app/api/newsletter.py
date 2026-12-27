@@ -24,6 +24,7 @@ from app.core.security import CurrentUser, get_current_user
 from app.models import NewsletterSubscriber, User
 from app.services.email.tokens import InvalidToken, make_token, read_token
 from app.services.email_service import get_email_service
+from app.services.messages import consent, prefs
 
 logger = structlog.get_logger(__name__)
 
@@ -121,6 +122,8 @@ async def confirm_newsletter(token: str, db: AsyncSession = Depends(get_db)):
     if subscriber is None:
         subscriber = NewsletterSubscriber(id=uuid.uuid4(), email=clean_email, opt_in_source="confirm_link")
         db.add(subscriber)
+    if not subscriber.is_active:
+        consent.record(db, address=clean_email, changes=[("newsletter", "email", True)], source="newsletter_confirm")
     subscriber.is_active = True
     subscriber.updated_at = _utc_now()
     user = (await db.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
@@ -167,6 +170,8 @@ async def _perform_unsubscribe(token: str | None, db: AsyncSession) -> None:
         user.marketing_opt_in = False
         user.newsletter_opt_in = False
         user.opt_in_updated_at = _utc_now()
+    consent.record(db, user_id=user.id if user else None, address=clean_email, source="email_link",
+                   changes=[("tips", "email", False), ("newsletter", "email", False)])
     await db.flush()
 
     try:
@@ -255,11 +260,14 @@ async def update_email_preferences(
     if not u:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    u.marketing_opt_in = body.marketing_opt_in
-    u.tender_alerts_opt_in = body.tender_alerts_opt_in
-    u.newsletter_opt_in = body.newsletter_opt_in
+    chosen = {"tips": body.marketing_opt_in, "tender_alerts": body.tender_alerts_opt_in, "newsletter": body.newsletter_opt_in}
     if body.weekly_summary_opt_in is not None:
-        u.weekly_summary_opt_in = body.weekly_summary_opt_in
+        chosen["weekly_summary"] = body.weekly_summary_opt_in
+    if body.tender_alerts_opt_in != u.tender_alerts_opt_in:
+        # The older Settings page has one switch for alerts and reminders: it still moves both.
+        chosen |= {"deadlines": body.tender_alerts_opt_in, "updates": body.tender_alerts_opt_in}
+    consent.record(db, user_id=u.id, address=u.email, source="settings",
+                   changes=prefs.apply(u, {"streams": {k: {"email": v} for k, v in chosen.items()}}))
     u.opt_in_updated_at = _utc_now()
 
     await db.flush()

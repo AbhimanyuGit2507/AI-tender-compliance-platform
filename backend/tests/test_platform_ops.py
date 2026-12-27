@@ -397,7 +397,10 @@ async def test_every_email_links_to_a_real_page(monkeypatch):
     monkeypatch.setattr(EmailService, "_send_brevo_email", capture)
     special = {"accept_url": f"{base}/invite?token=x", "confirm_url": f"{base}/api/newsletter/confirm?token=x",
                "cta_url": f"{base}/today", "role": "member", "tender_id": uuid.uuid4(),
-               "sections": [{"name": "s", "items": []}], "items": [], "paragraphs": ["p"],
+               "sections": [{"name": "s", "edit_link": f"{base}/find?alert=x", "items": [{
+                   "title": "t", "value": "v", "closing": "c", "verdict": "QUALIFIED", "link": f"{base}/find/IRN1",
+                   "not_for_me": f"{base}/api/alerts/feedback?token=x"}]}],
+               "items": [{"title": "t", "body": "b", "link": f"{base}/instruments"}], "paragraphs": ["p"],
                "companies": [{"company": "c", "lines": ["l"]}]}
     svc, senders = get_email_service(), [n for n in dir(EmailService) if n.startswith("send_")]
     for name in senders:
@@ -551,7 +554,7 @@ async def test_weekly_summary_goes_once_to_people_who_run_the_company(monkeypatc
         assert (await c.post(off)).status_code == 200
     async with db_session() as db:
         u = (await db.execute(select(User).where(User.email == owner))).scalar_one()
-        assert u.weekly_summary_opt_in is False and u.marketing_opt_in is not False
+        assert u.weekly_summary_opt_in is False and u.tender_alerts_opt_in is True
 
 
 async def test_emd_reminders_when_the_due_date_passes_and_every_30_days():

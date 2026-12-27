@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
+from datetime import datetime, timedelta
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -46,6 +47,7 @@ from app.services import credits as credits_svc
 from app.services import memberships
 from app.services.audit_service import get_tenant_audit_logs, log_audit_event
 from app.services.email_service import generate_otp_code, get_email_service
+from app.services.messages import consent
 from app.core.rate_limiter import get_client_ip, rate_limiter
 
 logger = structlog.get_logger(__name__)
@@ -169,6 +171,13 @@ async def _otp_cooldown_or_429(email_service, email: str, purpose: str) -> None:
         )
 
 
+def _note_signup_choice(db: AsyncSession, user: User, source: str) -> None:
+    """A tick for tips and offers at signup is a yes to marketing: keep when and where it was given."""
+    if user.marketing_opt_in:
+        user.opt_in_updated_at = datetime.utcnow()
+        consent.record(db, user_id=user.id, address=user.email, changes=[("tips", "email", True)], source=source)
+
+
 @router.post(
     "/register",
     response_model=TokenResponse,
@@ -218,6 +227,7 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
         newsletter_opt_in=False,  # newsletter needs its own double opt-in
     )
     db.add(user)
+    _note_signup_choice(db, user, "signup")
 
     # No signup bonus yet: it is granted once the email is verified (OTP sign-in, Google, password reset).
 
@@ -447,6 +457,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
             newsletter_opt_in=False,  # newsletter needs its own double opt-in
         )
         db.add(user)
+        _note_signup_choice(db, user, "google_signup")
 
         await db.flush()
         db.add(TenantMembership(user_id=user.id, tenant_id=tenant.id, role="owner"))
@@ -582,6 +593,7 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
             newsletter_opt_in=False,  # newsletter needs its own double opt-in
         )
         db.add(user)
+        _note_signup_choice(db, user, "code_signup")
 
         await db.flush()
         db.add(TenantMembership(user_id=user.id, tenant_id=tenant.id, role="owner"))
@@ -942,6 +954,9 @@ async def get_me(
 
     u_res = await db.execute(select(User).where(User.id == user.user_id))
     u = u_res.scalar_one_or_none()
+    now = datetime.utcnow()
+    if u and (u.last_seen_at is None or now - u.last_seen_at > timedelta(hours=6)):
+        u.last_seen_at = now  # "not seen for a month" messages, and alerts that slow down for people who left
 
     gstin_res = await db.execute(
         select(CompanyFact.raw_value).where(
@@ -963,9 +978,9 @@ async def get_me(
         "workspace_role": user.role,
         "is_anonymous": user.is_anonymous,
         "onboarding_complete": u.onboarding_complete if u else False,
-        "marketing_opt_in": u.marketing_opt_in if u else True,
+        "marketing_opt_in": u.marketing_opt_in if u else False,
         "tender_alerts_opt_in": u.tender_alerts_opt_in if u else True,
-        "newsletter_opt_in": u.newsletter_opt_in if u else True,
+        "newsletter_opt_in": u.newsletter_opt_in if u else False,
         "weekly_summary_opt_in": u.weekly_summary_opt_in if u else True,
         "credit_balance": tenant.credit_balance if tenant else 0,
         "plan_tier": tenant.plan_tier if tenant else "free",

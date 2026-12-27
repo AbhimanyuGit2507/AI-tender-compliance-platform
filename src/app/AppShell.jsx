@@ -20,6 +20,7 @@ import {
   Landmark,
   Languages,
   Award,
+  BellRing,
 } from 'lucide-react';
 import { Button, CostNote, Dialog, Field, Menu, MenuItem, Notice, Working, cx, useToast } from '../ui';
 import { useAuth } from '../context/AuthContext';
@@ -40,6 +41,7 @@ const PAGE_TITLES = {
   tenders: msg('My tenders'),
   company: msg('Company'),
   instruments: msg('EMD and guarantees'),
+  alerts: msg('Tender alerts'),
   intel: msg('Award data'),
   desk: msg('All companies'),
   invite: msg('Join a company'),
@@ -75,6 +77,7 @@ export function Logo({ to = '/' }) {
 const NAV = [
   { to: '/today', label: msg('Today'), icon: Home },
   { to: '/find', label: msg('Find tenders'), icon: Search },
+  { to: '/alerts', label: msg('Tender alerts'), icon: BellRing },
   { to: '/intel', label: msg('Award data'), icon: Award },
   { to: '/tenders', label: msg('My tenders'), icon: FolderKanban, count: true },
   { to: '/company', label: msg('Company'), icon: Building2 },
@@ -180,6 +183,7 @@ export function AppShell() {
               <div className="menu-label">{user?.email}</div>
               <MenuItem as={Link} to="/settings" icon={SettingsIcon}>{tx('Settings')}</MenuItem>
               <MenuItem as={Link} to="/billing" icon={Wallet}>{tx('Billing')}</MenuItem>
+              <MenuItem as={Link} to="/alerts" icon={BellRing}>{tx('Tender alerts')}</MenuItem>
               <MenuItem as={Link} to="/instruments" icon={Landmark}>{tx('EMD and guarantees')}</MenuItem>
               <CompanyMenuItems onAdd={() => setCompanyOpen(true)} />
               <div className="menu-sep" />

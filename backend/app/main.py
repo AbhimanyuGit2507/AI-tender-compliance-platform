@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from app.core.config import get_settings
 from app.api import (
     admin,
+    admin_messages,
     advanced_ai,
     alerts,
     auth,
@@ -28,6 +29,7 @@ from app.api import (
     instruments,
     market_intel,
     members,
+    messages,
     newsletter,
     notifications,
     plans,
@@ -304,6 +306,8 @@ def create_app() -> FastAPI:
     app.include_router(instruments.router)
     app.include_router(notifications.router)
     app.include_router(whatsapp.router)
+    app.include_router(messages.router)
+    app.include_router(admin_messages.router)
     app.include_router(market_intel.router)
     app.include_router(team.router)
     app.include_router(members.router)

@@ -183,7 +183,7 @@ async def test_daily_digest_selects_new_future_unseen_and_marks_seen(monkeypatch
     items = mine[0][0]["items"]
     assert [i["irn"] for i in items] == [f"TN{n:02d}" for n in range(10)]  # newest first, max 10
     assert items[0]["verdict"] == "NEEDS_PROFILE" and items[0]["basis"]
-    assert items[0]["link"] == "https://bidbharo.com/find?q=2026_PWD_TN00"
+    assert items[0]["link"] == "https://bidbharo.com/find/TN00"  # the free page of that tender, not a paid search
 
     async with db_session() as db:
         roads = (await db.execute(select(SavedSearch).where(SavedSearch.tenant_id == tenant_id,
@@ -355,7 +355,9 @@ async def test_scheduler_enqueues_each_day_once():
         assert await scheduler.tick(day.replace(hour=7)) == ["ledger-reconcile:2099-01-01", "guest-cleanup:2099-01-01", "verdict-refresh:2099-01-01"]
         assert await scheduler.tick(day.replace(hour=7, minute=45)) == ["digest:2099-01-01"]
         assert await scheduler.tick(day.replace(hour=8, minute=30)) == ["reminders:2099-01-01"]
-        assert await scheduler.tick(day.replace(hour=9)) == ["lifecycle:2099-01-01"]
+        assert await scheduler.tick(day.replace(hour=9)) == []
+        assert await scheduler.tick(day.replace(hour=10, minute=30)) == ["lifecycle:2099-01-01"]  # inside the hours for tips
+        assert await scheduler.tick(day.replace(hour=16)) == ["digest-2:2099-01-01"]  # alerts set to twice a day
         assert await scheduler.tick(day.replace(hour=23)) == []  # second instance / later tick: no duplicate
         monday = day.replace(day=5, hour=9)
         assert "weekly:2099-01-05" in await scheduler.tick(monday) and await scheduler.tick(monday) == []

@@ -4,29 +4,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../test/render';
 import { NotEnoughCreditsDialog } from '../../app/AppShell';
 import { api } from '../../services/api';
-import { SaveSearchDialog, SavedSearches } from './SavedSearches';
+import { SavedSearches } from './SavedSearches';
 
-vi.mock('../../data/phase2', () => ({
-  useSavedSearches: () => ({ data: [{ id: '1', name: 'Roads', filters: {}, email_digest: true }] }),
-  useSaveSearch: () => ({ mutate: vi.fn(), isPending: false }),
-  useUpdateSearch: () => ({ mutate: vi.fn() }),
-  useDeleteSearch: () => ({ mutate: vi.fn() }),
-}));
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-const DIGEST = /Morning email digest \(included with any credit pack\)/;
-
-afterEach(() => vi.unstubAllGlobals());
-
-describe('saved search digest', () => {
-  it('says the digest needs a credit pack when saving', () => {
-    renderWithProviders(<SaveSearchDialog filters={{}} onClose={() => {}} />);
-    expect(screen.getByRole('checkbox', { name: DIGEST })).toBeChecked();
-  });
-
-  it('says the same where the toggle is managed', async () => {
-    renderWithProviders(<SavedSearches current={{}} onApply={() => {}} />);
-    await userEvent.click(screen.getByRole('button', { name: /manage/i }));
-    expect(screen.getByText(DIGEST)).toBeInTheDocument();
+describe('alerts above the list', () => {
+  it('put an alert’s words into the search box', async () => {
+    vi.spyOn(api, 'listSavedSearches').mockResolvedValue([{ id: '1', name: 'Roads', filters: { words: 'road, culvert', state: 'goa' }, new_count: 3 }]);
+    const onApply = vi.fn();
+    renderWithProviders(<SavedSearches current={{}} onApply={onApply} />);
+    await userEvent.click(await screen.findByRole('button', { name: /Roads 3 new/ }));
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ q: 'road or culvert', state: 'goa' }));
+    expect(screen.getByRole('link', { name: 'Manage alerts' })).toHaveAttribute('href', '/alerts');
   });
 });
 

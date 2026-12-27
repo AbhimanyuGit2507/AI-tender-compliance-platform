@@ -2050,6 +2050,7 @@ async def _notify_tender_ready_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID) 
         from app.models import Tenant, User
         from app.services.memberships import works_in
         from app.services.email_service import get_email_service
+        from app.services.messages.prefs import wants_email, wants_whatsapp
         from app.services.whatsapp_service import notify_user_whatsapp
         from app.core.config import get_settings
 
@@ -2062,10 +2063,10 @@ async def _notify_tender_ready_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID) 
                         works_in(tenant_id),
                         User.email.is_not(None),
                         User.is_anonymous.is_(False),
-                        User.tender_alerts_opt_in.is_(True),
                     )
                 )
             ).scalars().all()
+        users = [u for u in users if wants_email(u, "updates") or wants_whatsapp(u, "updates")]
         if not tender or not users:
             return
         email_svc = get_email_service()
@@ -2096,6 +2097,7 @@ async def _notify_corrigendum_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID, c
         from app.models import Tenant, User
         from app.services.memberships import works_in
         from app.services.email_service import get_email_service
+        from app.services.messages.prefs import wants_email, wants_whatsapp
         from app.services.whatsapp_service import notify_user_whatsapp
         from app.core.config import get_settings
 
@@ -2108,10 +2110,10 @@ async def _notify_corrigendum_safe(tenant_id: uuid.UUID, tender_id: uuid.UUID, c
                         works_in(tenant_id),
                         User.email.is_not(None),
                         User.is_anonymous.is_(False),
-                        User.tender_alerts_opt_in.is_(True),
                     )
                 )
             ).scalars().all()
+        users = [u for u in users if wants_email(u, "updates") or wants_whatsapp(u, "updates")]
         if not tender or not users:
             return
         email_svc = get_email_service()

@@ -32,7 +32,7 @@ SEARCH_PARAMS = {
     "dept", "org", "source", "status", "min_value", "max_value", "min_emd", "max_emd",
     "emd_exempt", "max_fee", "fee_free", "mse", "mii", "type", "closing_within_days",
     "closing_after", "closing_before", "published_after", "published_before",
-    "published_within_days", "match", "listing", "sort", "page",
+    "published_within_days", "match", "listing", "sort", "page", "per_page",
 }
 
 
