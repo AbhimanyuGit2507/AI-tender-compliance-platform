@@ -9,6 +9,7 @@ GET  /api/tenders/{id}/status — Poll ingestion status via SSE
 """
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from datetime import datetime, timedelta
@@ -28,6 +29,7 @@ from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tend
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
 from app.services import progress, tender_language
+from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
 from app.services import eligibility
 from app.services.emd_recovery import OVER_FOR_US, tender_over
 from app.services import jobs as jobs_svc
@@ -722,6 +724,25 @@ async def process_tender(
         "credits_charged": charge.cost + (extra.cost if extra else 0),
         "message": f"Triggered analysis for {len(triggered)} document(s).",
     }
+
+
+@router.post("/{tender_id}/look-again")
+async def look_again_for_facts(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_registered_user)):
+    """Search every page for the facts this tender still lacks. Part of the paid read: free, and done once per version of the search."""
+    from app.services import second_look
+    from app.services.ingestion import look_again
+    await credits_svc.require_stage(db, user.tenant_id, tender_id, "read")
+    tender = await _owned_tender(db, tender_id, user)
+    if tender.status != "ready":
+        raise HTTPException(status_code=409, detail={"code": "not_ready", "message": "This tender has not been read yet."})
+    if ((tender.summary_jsonb or {}).get("looked") or 0) >= second_look.VERSION:
+        return {"filled": []}
+    try:
+        filled = await asyncio.wait_for(look_again(db, tender), 100)
+    except (LLMUnavailableError, TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
+    await db.commit()
+    return {"filled": filled}
 
 
 class LanguageAnswer(BaseModel):

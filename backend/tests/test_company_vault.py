@@ -216,6 +216,7 @@ async def test_pdf_page_image_renderer_and_interactive_compilation():
             json={
                 "doc_type": "cover_letter",
                 "custom_fields": custom_fields,
+                "without_papers": True,
             },
         )
         assert compile_res.status_code == 200

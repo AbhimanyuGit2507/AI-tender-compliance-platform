@@ -5,6 +5,7 @@ POST   /api/rag/{tender_id}/query        — the same answer in one JSON reply
 GET    /api/rag/{tender_id}/messages     — the saved conversation
 DELETE /api/rag/{tender_id}/messages     — clear it
 GET    /api/rag/{tender_id}/suggestions  — starter questions from what the tender contains (free)
+GET    /api/rag/{tender_id}/find         — the pages where words stand (free; no AI)
 
 One credit is taken before the AI is called and given back when it fails or finds no answer in the documents.
 """
@@ -18,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
@@ -273,6 +274,16 @@ async def rag_clear_messages(
         ConversationMessage.tenant_id == user.tenant_id, ConversationMessage.tender_id == tender_id))
     await db.commit()
     return {"deleted": res.rowcount}
+
+
+@router.get("/{tender_id}/find")
+async def find_in_tender(
+    tender_id: uuid.UUID, q: str = Query(..., min_length=2, max_length=120),
+    db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user),
+):
+    """Where these words stand in the tender's files, in page order. Free; no AI."""
+    await _owned(db, tender_id, user)
+    return await ask.find_words(db, user.tenant_id, tender_id, q.replace("\x00", ""))
 
 
 @router.get("/{tender_id}/suggestions")

@@ -36,6 +36,9 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-23.
 | The price goes in its own cover unless the tender plainly says one cover (`services/bidpack/covers.py`) | A needless second cover costs nothing; a price among the technical papers gets the bid rejected. |
 | The bid file lists tender lines that ask for something and have no paper. "Ready to submit" waits until the user has settled each one, and every warning a bid can be rejected for | The app does not find every paper, and it must say so. |
 | A new version of the eligibility or bid file rules marks older results by itself: open tenders are re-checked for free, bid files ask for a free update | An old wrong answer must not stay on the screen after the rule is fixed. |
+| The server refuses the first charge for an eligibility check when the company has no turnover, completed work, net worth or solvency (bid file: no GSTIN and no PAN), until the user says they want it anyway (`no_company_papers`, `credits.require_papers`). No button spends eligibility or bid file credits on one click: a dialog states the price and the balance first | A new user paid for a check that had nothing to compare with. |
+| Every fact the first read leaves blank is looked for once more on all pages (`services/second_look.py`), as part of the read. For older reads the user starts it, free (`POST /api/tenders/{id}/look-again`). What stays blank is shown as "not found", never as "not in the document" | On the free AI plan the first read sends only the most promising pages to the AI, so facts further back were reported missing. |
+| Finding words in a tender's pages is free (`GET /api/rag/{id}/find`); an answer from Ask costs 1 credit | Looking something up in one's own file must not cost anything. |
 | Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |
 
 ## Week 0: emergency (ops, owner: you)

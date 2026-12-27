@@ -89,6 +89,7 @@ async def compile_bid_documents(
     """
     tender = await _tender(db, tender_id, user)
     # Server-side metering: the "bid_file" stage is charged once per tender (402 when short).
+    await credits_svc.require_papers(db, user.tenant_id, tender_id, "bid_file", accepted=body.without_papers)
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "bid_file", tender_id)
     await db.commit()
     live = progress.begin("bid_file", tender_id)

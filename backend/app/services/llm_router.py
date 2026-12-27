@@ -17,6 +17,8 @@ import json
 import re
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from collections.abc import AsyncIterator, Awaitable, Callable
 from enum import Enum
@@ -104,6 +106,19 @@ class LLMResponse:
 # call does not pay its timeout again before falling back. 429 (rate limit) and 400/404 (model rejected) are not "down".
 COOLDOWN_SECONDS = 60.0
 _cooldowns: dict[str, float] = {}
+
+
+_avoided: ContextVar[str | None] = ContextVar("avoided_model", default=None)
+
+
+@contextmanager
+def without_model(model: str):
+    """Inside this block another model answers, where there is one, the best first: a second opinion on a doubtful answer."""
+    token = _avoided.set(model)
+    try:
+        yield
+    finally:
+        _avoided.reset(token)
 
 
 def _is_down(exc: Exception) -> bool:
@@ -618,6 +633,8 @@ class LLMRouter:
         """The primary model, then the others this key can use. On a small account the one that is free soonest comes first."""
         s = self._settings
         models = list(dict.fromkeys(m for m in (primary, s.model_fallback_groq, getattr(s, "model_overflow_groq", "")) if m))
+        if (avoided := _avoided.get()) and len(models) > 1:
+            return [m for m in models if m != avoided]
         if pace.is_small(models[0]):
             waits = {m: pace.wait_for(m, SMALL_CALL_TOKENS) for m in models}
             models.sort(key=lambda m: 0.0 if waits[m] <= 4 else waits[m])

@@ -791,6 +791,12 @@ async def get_company_credits(
 
 # ── 5. Legacy Raw Facts Endpoints ───────────────────────────────────
 
+@router.get("/papers-for-stages")
+async def papers_for_stages(db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Whether the company details hold what a paid stage works from, so that the app can say so before anything is charged."""
+    return await credits_svc.papers_for(db, user.tenant_id)
+
+
 @router.get("/facts", response_model=list[CompanyFactRead])
 async def list_company_facts(
     category: str | None = None,

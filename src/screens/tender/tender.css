@@ -249,3 +249,14 @@
 .results-lang > svg { width: 16px; height: 16px; color: var(--ink-3); }
 .stack > .results-lang { margin-bottom: 0; }
 @media print { .results-lang { display: none; } }
+
+/* Ask or search, on the Overview */
+.findbox form { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+.findbox form .input { flex: 1 1 260px; min-width: 0; }
+.findbox-chips { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+.findbox-results { margin-top: var(--s-4); }
+.findbox-results ul { list-style: none; margin: var(--s-2) 0 0; padding: 0; max-height: 380px; overflow-y: auto; }
+.findbox-results li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--s-3); align-items: start; padding: var(--s-3) 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.findbox mark { background: var(--navy-wash); color: inherit; font-weight: 600; }
+.gaps p { margin-top: var(--s-2); }
+.gaps .row { margin-top: var(--s-3); flex-wrap: wrap; }

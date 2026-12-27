@@ -708,8 +708,9 @@ class ApiService {
     return await this.request(`/api/compliance/${tenderId}`);
   }
 
-  async runComplianceCheck(tenderId) {
-    return await this.request(`/api/compliance/${tenderId}/check`, {
+  /** withoutPapers: the user was told that the company details are empty and wants the check anyway. */
+  async runComplianceCheck(tenderId, withoutPapers = false) {
+    return await this.request(`/api/compliance/${tenderId}/check${withoutPapers ? '?without_papers=true' : ''}`, {
       method: 'POST',
     });
   }
@@ -792,10 +793,10 @@ class ApiService {
   }
 
   // ── Document Generation & Final Audit ─────────────────────────────
-  async compileBid(tenderId, docType = 'all', customFields = {}) {
+  async compileBid(tenderId, docType = 'all', customFields = {}, withoutPapers = false) {
     return await this.request(`/api/generation/${tenderId}/compile`, {
       method: 'POST',
-      body: JSON.stringify({ doc_type: docType, custom_fields: customFields }),
+      body: JSON.stringify({ doc_type: docType, custom_fields: customFields, without_papers: withoutPapers }),
     });
   }
 

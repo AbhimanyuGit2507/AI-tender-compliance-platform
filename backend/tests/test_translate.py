@@ -97,7 +97,7 @@ async def test_eligibility_is_translated_only_after_it_is_paid(shop, monkeypatch
     ai = Words(monkeypatch)
     locked = await shop.post(f"/api/tenders/{tid}/localized", json={"language": "gu", "part": "eligibility"})
     assert locked.status_code == 402 and ai.calls == []
-    assert (await shop.post(f"/api/compliance/{tid}/check")).status_code == 200
+    assert (await shop.post(f"/api/compliance/{tid}/check?without_papers=true")).status_code == 200
     ai.prefix = "અનુવાદ: "
     r = await shop.post(f"/api/tenders/{tid}/localized", json={"language": "gu", "part": "eligibility"})
     m = (await shop.get(f"/api/compliance/{tid}")).json()

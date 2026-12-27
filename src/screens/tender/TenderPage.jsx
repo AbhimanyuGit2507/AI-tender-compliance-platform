@@ -30,12 +30,12 @@ import './tender.css';
 
 const TABS = [
   { id: 'overview', label: msg('Overview'), C: OverviewTab },
+  { id: 'ask', label: msg('Ask'), C: AskTab },
   { id: 'eligibility', label: msg('Eligibility'), C: EligibilityTab },
   { id: 'documents', label: msg('Documents to submit'), C: DocumentsTab },
   { id: 'boq', label: msg('BOQ'), C: BoqTab },
   { id: 'changes', label: msg('Changes'), C: ChangesTab },
   { id: 'bid-file', label: msg('Bid file'), C: BidFileTab },
-  { id: 'ask', label: msg('Ask'), C: AskTab },
 ];
 
 
@@ -152,7 +152,7 @@ function Header({ t, tab, showTabs, onLanguage }) {
           </div>
           <div className="fact">
             <dt>{tx('Tender fee')}</dt>
-            <dd>{s.tender_fee_display || (s.tender_fee_inr ? formatINRShort(s.tender_fee_inr) : <span className="faint">{missing}</span>)}</dd>
+            <dd>{s.tender_fee_display || (s.tender_fee_inr ? formatINRShort(s.tender_fee_inr) : s.stated?.tender_fee_inr || <span className="faint">{missing}</span>)}</dd>
           </div>
         </dl>}
 

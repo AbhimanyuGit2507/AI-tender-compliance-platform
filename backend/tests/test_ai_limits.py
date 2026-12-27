@@ -220,3 +220,38 @@ async def test_a_job_waits_as_long_as_the_provider_asks(monkeypatch):
         status, wait = (await db.execute(text("SELECT status, extract(epoch FROM run_after - now()) FROM jobs WHERE id = :i"), {"i": job})).one()
         await db.execute(text("DELETE FROM jobs WHERE id = :i"), {"i": job})
     assert status == "queued" and 590 < float(wait) <= 606
+
+
+@pytest.mark.asyncio
+async def test_nothing_found_by_the_smallest_model_is_asked_of_a_better_one(monkeypatch):
+    """It answered {} and an empty list for pages full of facts, and the tender showed them as missing."""
+    from app.services.ingestion import IngestionEngine
+
+    engine, asked = IngestionEngine(None), []
+
+    async def complete(**kw):
+        avoided = lr._avoided.get()
+        asked.append(avoided)
+        full = '{"raw_requirements": [{"title": "Turnover"}]}'
+        content, model, provider = (full, "big", "groq") if avoided else (answers.pop(0), "small", "groq_overflow")
+        return lr.LLMResponse(content=content, model_id=model, tier=LLMTier.FAST_TEXT, input_tokens=1, output_tokens=1, latency_ms=1,
+                              cost_inr=0.0, provider=provider, finish_reason="stop")
+
+    monkeypatch.setattr(engine, "llm", type("L", (), {"complete": staticmethod(complete), "tokens_per_request": staticmethod(lambda: 8000)})())
+    answers = ['{"raw_requirements":[]}', '{"title": null, "emd_inr": null}', '{"title": "Road"}']
+    assert "Turnover" in (await engine._llm_json("a", None, None)).content
+    assert "Turnover" in (await engine._llm_json("b", None, None)).content
+    assert "Road" in (await engine._llm_json("c", None, None)).content  # a real answer is not asked again
+    assert asked == [None, "small", None, "small", None] and lr._avoided.get() is None
+
+
+def test_a_model_set_aside_is_used_only_when_it_is_the_only_one(groq):
+    router = groq(SmallGroq())
+    models = router._groq_models(router._settings.model_fast_text)
+    pace.learn(models[0], 200, {"x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "10"})
+    assert router._groq_models(router._settings.model_fast_text)[0] != models[0]  # busy: another one is free sooner
+    with lr.without_model(models[-1]):
+        assert router._groq_models(router._settings.model_fast_text) == models[:-1]  # the best one is worth the wait
+    router._settings = router._settings.model_copy(update={"model_fallback_groq": "", "model_overflow_groq": ""})
+    with lr.without_model(models[0]):
+        assert router._groq_models(models[0]) == [models[0]]

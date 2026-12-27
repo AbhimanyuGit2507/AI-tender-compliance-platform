@@ -7,6 +7,7 @@ import { costState, costText } from '../../lib/costState';
 import { BID_STAGES, nextAction, useCompileBid, useCredits, useRunEligibility, useUpdateTender } from '../../data/hooks';
 import { useShell } from '../../app/shellContext';
 import { tx } from '../../lib/i18n';
+import { SpendDialog } from './SpendDialog';
 
 /** Verdict or processing state for a tender. */
 export function TenderStatus({ tender, size = 'sm' }) {
@@ -129,6 +130,7 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
   const eligibility = useRunEligibility(tender.id);
   const compile = useCompileBid(tender.id);
   const { toast } = useToast();
+  const [asking, setAsking] = useState(false);
   const action = nextAction(tender);
   if (!action || action.key === 'wait') return null;
   const costs = { ...credits.data?.costs, ...tender.costs };
@@ -144,52 +146,40 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
   if (action.key === 'reupload') {
     return <Button size={size} variant={variant} icon={RotateCcw} onClick={openAddTender}>{tx('Upload again')}</Button>;
   }
-  if (action.key === 'eligibility') {
+  // These two spend credits, and after a check the second takes the place of the first: never on one click.
+  const PAID = {
+    eligibility: { run: eligibility, icon: ShieldCheck, label: tx('Check eligibility'), busy: tx('Checking eligibility…'), done: tx('Eligibility checked'), tab: 'eligibility' },
+    bid_file: { run: compile, icon: FileStack, label: tx('Make bid file'), busy: tx('Making bid file…'), done: tx('Bid file made'), tab: 'bid-file' },
+  };
+  const paid = PAID[action.key];
+  if (paid) {
     return (
-      <Button
-        size={size}
-        variant={variant}
-        icon={ShieldCheck}
-        {...costFor('eligibility')}
-        loading={eligibility.isPending}
-        busyLabel={tx('Checking eligibility…')}
-        onClick={(e) => {
-          e.stopPropagation();
-          eligibility.mutate(undefined, {
-            onSuccess: () => {
-              toast(tx('Eligibility checked'));
-              navigate(`/tenders/${tender.id}/eligibility`);
-            },
-            onError: (err) => err.status !== 402 && toast(err.message, 'error'),
-          });
-        }}
-      >
-        {tx('Check eligibility')}
-      </Button>
-    );
-  }
-  if (action.key === 'bid_file') {
-    return (
-      <Button
-        size={size}
-        variant={variant}
-        icon={FileStack}
-        {...costFor('bid_file')}
-        loading={compile.isPending}
-        busyLabel={tx('Making bid file…')}
-        onClick={(e) => {
-          e.stopPropagation();
-          compile.mutate(undefined, {
-            onSuccess: () => {
-              toast(tx('Bid file made'));
-              navigate(`/tenders/${tender.id}/bid-file`);
-            },
-            onError: (err) => err.status !== 402 && toast(err.message, 'error'),
-          });
-        }}
-      >
-        {tx('Make bid file')}
-      </Button>
+      <>
+        <Button
+          size={size}
+          variant={variant}
+          icon={paid.icon}
+          {...costFor(action.key)}
+          loading={paid.run.isPending}
+          busyLabel={paid.busy}
+          onClick={(e) => { e.stopPropagation(); setAsking(action.key); }}
+        >
+          {paid.label}
+        </Button>
+        {asking === action.key && (
+          <SpendDialog
+            stage={action.key}
+            tender={tender}
+            pending={paid.run.isPending}
+            onClose={() => setAsking(false)}
+            onGo={async (withoutPapers) => {
+              await paid.run.mutateAsync(withoutPapers);
+              toast(paid.done);
+              navigate(`/tenders/${tender.id}/${paid.tab}`);
+            }}
+          />
+        )}
+      </>
     );
   }
   return (

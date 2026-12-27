@@ -295,6 +295,53 @@ async def charge(
     return ChargeResult(stage, cost, balance, daily_pass_used=bool(daily_key), ledger_id=entry.id)
 
 
+# What a paid stage works from. With none of it there is nothing to compare or fill in, so the user is asked first.
+STAGE_NEEDS = {"stage2_eligibility": ("turnover", "works", "net_worth"), "stage3_compile": ("registration",)}
+
+
+async def papers_for(db: AsyncSession, tenant_id) -> dict[str, dict]:
+    """
+    Per paid stage: whether the company profile holds anything that stage uses, what is missing, and whether papers were
+    uploaded whose details still wait for the user's yes. Free, and says nothing about any tender.
+    """
+    from app.models import CompanyDocument, CompanyFact
+    from app.services.company_profile import build_profile
+    facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant_id).order_by(CompanyFact.created_at))).scalars().all()
+    docs = (await db.execute(select(CompanyDocument).where(CompanyDocument.tenant_id == tenant_id))).scalars().all()
+
+    def held(c) -> set[str]:
+        return {name for name, there in (
+            ("turnover", c.turnover or c.max_turnover or c.undated_turnover), ("works", c.works),
+            ("net_worth", c.net_worth or c.solvency), ("registration", c.gstin or c.pan)) if there}
+
+    have, with_unconfirmed = held(build_profile(facts, docs)), held(build_profile(facts, docs, include_unconfirmed=True))
+    out = {}
+    for stage, needs in STAGE_NEEDS.items():
+        missing = [n for n in needs if n not in have]
+        out[STAGE_TO_PRODUCT[stage]] = {"ready": len(missing) < len(needs), "missing": missing,
+                                        "waiting": [n for n in missing if n in with_unconfirmed]}
+    return out
+
+
+async def require_papers(db: AsyncSession, tenant_id, tender_id, stage_key: str, *, accepted: bool) -> None:
+    """409 before a first charge for a stage the company profile has nothing for, unless the user said to go on without."""
+    stage = _resolve_stage(stage_key)
+    if accepted or await _already_paid(db, tenant_id, tender_id, stage):
+        return
+    if await db.scalar(select(Tender.id).where(Tender.id == tender_id, Tender.status == "needs_language")):
+        return  # charge() names that first
+    product = STAGE_TO_PRODUCT[stage]
+    papers = (await papers_for(db, tenant_id))[product]
+    if papers["ready"]:
+        return
+    cost = with_language(STAGE_CREDIT_COSTS[stage]) if await has_language(db, tenant_id, tender_id) else STAGE_CREDIT_COSTS[stage]
+    raise HTTPException(status_code=409, detail={
+        "code": "no_company_papers", "stage": product, "required": cost, "missing": papers["missing"], "waiting": papers["waiting"],
+        "message": "Your company details are still empty, so there is nothing to check this tender against. Nothing was charged."
+        if product == "eligibility" else
+        "Your company details are still empty, so the forms would stay blank. Nothing was charged."})
+
+
 async def charge_read(db: AsyncSession, tenant_id, user_id, tender_id, *, in_language: bool) -> tuple[ChargeResult, ChargeResult | None]:
     """The read of a tender and, with it, its language extra. When credits are short the 402 names the price of both. Does NOT commit."""
     read = None

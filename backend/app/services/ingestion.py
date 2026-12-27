@@ -51,11 +51,12 @@ from app.services.money_parse import format_inr
 from app.services.nit_facts import Fact, NitFacts, amount_on_pages, date_on_pages, date_uses, find_facts, labels_of_amount, pages_worth_tables, same_amount
 from app.services.search_text import tsvector
 from app.services.extraction.schemas import ExtractionSchemaError, parse_header, parse_requirements
-from app.services import language_pages, language_read, pace, progress, tender_language
+from app.services import language_pages, language_read, pace, progress, second_look, tender_language
 from app.services.jobs import JobYield, let_others_first
 from app.services.progress import Progress
 from app.services.llm_router import (
     LLMRequestTooLargeError, LLMResponse, LLMTier, LLMTruncatedError, LLMUnavailableError, get_llm_router,
+    without_model,
 )
 
 logger = structlog.get_logger(__name__)
@@ -110,6 +111,8 @@ class TenderFacts:
     fact_notes: dict[str, str] = field(default_factory=dict)  # "emd" | "closing_at" ... -> what the reader must check
     # True when AI extraction failed; requirements were NOT extracted (never invented)
     extraction_failed: bool = False
+    stated: dict[str, str] = field(default_factory=dict)  # the notice's own words where a fact does not fit its column (second_look)
+    looked: int = 0  # the version of second_look that went through every page for what was blank
 
 
 NO_READABLE_TEXT_MSG = "It looks like a scanned copy, so there is no text to read. Upload the PDF or Word file downloaded from the tender portal."
@@ -435,6 +438,77 @@ def drop_borrowed_security(facts: "TenderFacts") -> None:
         cites.pop("pbg")
 
 
+def _says_nothing(raw: str) -> bool:
+    """An answer without a single fact or clause: {} or {"raw_requirements": []}."""
+    data = IngestionEngine._repair_and_parse_json(raw or "")
+    return isinstance(data, dict) and not any(v not in (None, "", [], {}) for v in data.values())
+
+
+async def look_again(db: AsyncSession, tender: Tender) -> list[str]:
+    """
+    Look for the facts a tender still lacks on every page of its notice (services/second_look.py), for a tender read before
+    that existed or while the AI was busy. Fills only what is blank, asks the AI at most once, and costs the user nothing.
+    """
+    doc = (await db.execute(
+        select(TenderDocument).where(TenderDocument.tender_id == tender.id, TenderDocument.processing_status == "done",
+                                     TenderDocument.doc_category.in_(PRIMARY_DOC_CATEGORIES))
+        .order_by((TenderDocument.doc_category == "nit").desc(), TenderDocument.created_at).limit(1))).scalar_one_or_none()
+    if doc is None:
+        return []
+    artifact = await db.get(ParsedArtifact, doc.file_sha256) if doc.file_sha256 else None
+    if artifact is not None and artifact.document_ir_jsonb:
+        pages = [p.get("text") or "" for p in artifact.document_ir_jsonb]
+    else:  # a read that was not complete is kept as its passages only
+        rows = (await db.execute(select(KnowledgeChunk.page_number, KnowledgeChunk.content).where(
+            KnowledgeChunk.tender_id == tender.id, KnowledgeChunk.doc_id == doc.id).order_by(KnowledgeChunk.chunk_index))).all()
+        by_page: dict[int, list[str]] = {}
+        for n, content in rows:
+            by_page.setdefault(n or 1, []).append(content)
+        pages = ["\n".join(by_page.get(n, [])) for n in range(1, max(by_page, default=0) + 1)]
+    if not pages:
+        return []
+
+    summary = dict(tender.summary_jsonb or {})
+    columns = {c.name for c in Tender.__table__.columns}
+    known = {w.key: getattr(tender, w.key) if w.key in columns else summary.get(w.key) for w in second_look.WANTED}
+    facts = TenderFacts(title=tender.title or "", fact_notes=dict(summary.get("fact_notes") or {}), stated=dict(summary.get("stated") or {}))
+    for k, v in known.items():
+        if v not in (None, ""):
+            setattr(facts, k, v.isoformat() if isinstance(v, datetime) else v)
+    engine = IngestionEngine(db)
+    lang = tender_language.state_of(tender)
+    engine.language = lang.get("read_as") if lang.get("support") else None
+    await engine._look_again(facts, pages, tender.tenant_id, tender.id)
+    if not facts.looked:
+        raise LLMUnavailableError("second look")
+    if not engine.language:
+        engine.reconcile_facts(facts, pages)
+
+    amended = set(summary.get("corrigendum_values") or {})
+    new_cites = verify_fact_citations(facts.citations, PageIndex(pages))
+    cites, filled = dict(summary.get("citations") or {}), []
+    for w in second_look.WANTED:
+        value, said = getattr(facts, w.key), facts.stated.get(w.key)
+        if known[w.key] not in (None, "") or w.key in amended or (value in (None, "") and not said):
+            continue
+        if value not in (None, ""):
+            if w.key == "closing_at":
+                value = datetime.fromisoformat(value).replace(tzinfo=None)
+            if w.key in columns:
+                setattr(tender, w.key, value)
+            else:
+                summary[w.key] = value
+        if w.cite in new_cites:
+            cites[w.cite] = new_cites[w.cite]
+        filled.append(w.key)
+    summary |= {"stated": facts.stated or None, "looked": facts.looked, "citations": cites or None,
+                "fact_notes": {**facts.fact_notes, **(summary.get("fact_notes") or {})}}
+    tender.summary_jsonb = summary
+    await db.flush()
+    logger.info("tender_looked_again", tender_id=str(tender.id), filled=filled)
+    return filled
+
+
 class IngestionEngine:
     """
     Called by Celery worker-fast after upload. Fully async except PyMuPDF
@@ -623,6 +697,7 @@ class IngestionEngine:
             if left_out:
                 coverage["pages_not_analysed"] = left_out
                 coverage["pages_read"] -= len(left_out)
+            await self._look_again(tender_facts, page_texts, tenant_id, tender_id)
             if self.language:
                 await asyncio.to_thread(language_read.settle, tender_facts, page_texts, self.language, language_pages.doubtful_figures(page_irs))
             else:
@@ -1179,6 +1254,17 @@ class IngestionEngine:
         facts.raw_requirements = requirements
         return facts
 
+    async def _look_again(self, facts: TenderFacts, page_texts: list[str], tenant_id=None, tender_id=None) -> list[str]:
+        """What the header read left blank, looked for on every page (services/second_look.py). Never fails the read."""
+        drop_borrowed_security(facts)
+
+        async def ask(prompt: str) -> str:
+            resp = await self._llm_json(prompt, tenant_id, tender_id)
+            if resp.finish_reason == "length":
+                raise LLMTruncatedError("second look answer truncated")
+            return resp.content
+        return await second_look.fill(facts, page_texts, ask, self.language)
+
     async def _extract_header(self, pages, tenant_id=None, tender_id=None):
         build, parse = build_header_prompt, parse_header
         if language := self.language:
@@ -1423,15 +1509,27 @@ class IngestionEngine:
                                latency_ms=0, cost_inr=0.0, provider="saved", finish_reason=finish)
         if self._small_limit():
             prompt += _COMPACT
-        resp = await self.llm.complete(
-            tier=LLMTier.FAST_TEXT,
-            messages=[{"role": "user", "content": prompt}],
-            tenant_id=tenant_id,
-            tender_id=tender_id,
-            operation_type="extraction",
-            max_tokens=8192,
-            temperature=0.0,
-        )
+
+        async def ask():
+            return await self.llm.complete(
+                tier=LLMTier.FAST_TEXT,
+                messages=[{"role": "user", "content": prompt}],
+                tenant_id=tenant_id,
+                tender_id=tender_id,
+                operation_type="extraction",
+                max_tokens=8192,
+                temperature=0.0,
+            )
+
+        resp = await ask()
+        if resp.provider in ("groq_overflow", "groq_qwen_fallback") and resp.finish_reason != "length" and _says_nothing(resp.content):
+            # The models that help out when the main one is busy often answer "nothing" for pages full of facts and clauses.
+            logger.info("extraction_empty_asking_another_model", model=resp.model_id)
+            try:
+                with without_model(resp.model_id):
+                    resp = await ask()
+            except LLMUnavailableError:
+                logger.warning("extraction_empty_not_confirmed", model=resp.model_id)
         if resp.finish_reason != "length":
             await self._keep_answer(key, resp)
         return resp
@@ -1727,6 +1825,8 @@ class IngestionEngine:
             "extraction_failed": facts.extraction_failed,
             "unverified_facts": facts.unverified_facts or None,
             "fact_notes": facts.fact_notes or {},
+            "stated": facts.stated or None,
+            "looked": facts.looked,
             "citations": facts.citations if isinstance(facts.citations, dict) and facts.citations else None,
         }
         columns = {

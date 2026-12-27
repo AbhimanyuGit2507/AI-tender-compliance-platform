@@ -23,6 +23,16 @@ export function useAskSuggestions(id) {
   });
 }
 
+/** Pages where all these words stand. Free, no AI. */
+export function useFindInTender(id, words) {
+  return useQuery({
+    queryKey: ['find', id, words],
+    queryFn: () => api.request(`/api/rag/${id}/find?q=${encodeURIComponent(words)}`),
+    enabled: words.length >= 2,
+    staleTime: 5 * 60_000,
+  });
+}
+
 export function useClearAsk(id) {
   const qc = useQueryClient();
   return useMutation({

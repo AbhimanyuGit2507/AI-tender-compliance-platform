@@ -302,7 +302,7 @@ async def test_a_complete_read_is_reused_and_an_annexure_read_never_stands_in_fo
     tenant2, tid2 = await tender()
     await read(tenant2, tid2, content)                              # a notice needs facts: the AI is asked
     asked = len(ai.prompts)
-    assert asked == 2 and float((await load(tid2)).emd_inr) == 1_66_400
+    assert asked == 3 and float((await load(tid2)).emd_inr) == 1_66_400
     tenant3, tid3 = await tender()
     result = await read(tenant3, tid3, content)
     assert result["cache_used"] and len(ai.prompts) == asked and float((await load(tid3)).emd_inr) == 1_66_400
@@ -324,7 +324,7 @@ async def test_partial_or_outdated_reads_are_never_reused(monkeypatch, poison):
     asked = len(ai.prompts)
     tenant2, tid2 = await tender()
     assert not (await read(tenant2, tid2, content))["cache_used"]
-    assert len(ai.prompts) == asked + 2
+    assert len(ai.prompts) == asked + 3  # facts, clauses, second look
     async with db_session() as db:  # and the good read replaces the bad row
         row = await db.get(ParsedArtifact, sha256_file(content))
         assert row.is_complete and row.reader_version == ingestion.reader_version()

@@ -356,6 +356,7 @@ class DocumentGenerateRequest(BaseModel):
     selected_requirements: list[uuid.UUID] = []
     custom_instructions: str | None = None
     custom_fields: dict[str, str] = Field(default_factory=dict)
+    without_papers: bool = False  # the user was told that the company details are empty and wants the file anyway
 
 
 class AuditFinding(BaseModel):

@@ -26,7 +26,7 @@ export function BidFileTab({ t }) {
   const live = useWork(t.id, compile.isPending).data?.bid_file;
   const working = { kind: 'bid_file', label: bidFileLabel(live), progress: live };
   const { toast } = useToast();
-  const make = () => compile.mutateAsync().then((r) => toast(
+  const make = (withoutPapers) => compile.mutateAsync(withoutPapers).then((r) => toast(
     r?.drafts_failed ? tx('Bid file made. One written section could not be drafted. Update it again in a few minutes, free.') : tx('Bid file made'), r?.drafts_failed ? 'info' : 'success',
   ));
 
@@ -47,6 +47,7 @@ export function BidFileTab({ t }) {
           ]}
           costKey="bid_file"
           label={tx('Make bid file')}
+          anyway={tx('Make it anyway')}
           pending={compile.isPending}
           working={working}
           action={make}

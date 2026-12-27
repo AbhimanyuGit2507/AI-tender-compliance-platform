@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.deadlines import closing_text
 from app.models import BOQItem, CompanyFact, ComplianceResult, Tender, TenderDocument, TenderRequirement
+from app.services import search_text
 from app.services import claim_check, claim_replaced, claim_reversal, second_reader
 from app.services import credits as credits_svc
 from app.services.citations import MIN_SNIPPET_CHARS, PageIndex, normalize
@@ -767,6 +768,42 @@ async def suggestions(db: AsyncSession, tender: Tender, limit: int = 6) -> list[
         if present and question not in out:
             out.append(question)
     return out[:limit]
+
+
+FIND_LIMIT = 25
+
+
+def _around(content: str, words: list[str], reach: int = 110) -> str:
+    """The part of a passage with the first of the words in it."""
+    flat = " ".join(content.split())
+    low = flat.lower()
+    at = min((i for w in words if (i := low.find(w)) >= 0), default=0)
+    lo, hi = max(0, at - reach), min(len(flat), at + reach * 2)
+    if lo:
+        lo = flat.find(" ", lo, at) + 1 or lo
+    if hi < len(flat):
+        hi = flat.rfind(" ", at, hi) if flat.rfind(" ", at, hi) > at else hi
+    return ("… " if lo else "") + flat[lo:hi] + (" …" if hi < len(flat) else "")
+
+
+async def find_words(db: AsyncSession, tenant_id, tender_id, q: str) -> dict[str, Any]:
+    """Passages that hold every word (as a beginning: "guarant" finds guarantee), in page order."""
+    words = search_text.tokens(q)[:8]
+    if not words:
+        return {"items": [], "more": False}
+    query = " & ".join(f"{search_text._quote(w)}:*" for w in words)
+    rows = (await db.execute(text(
+        "SELECT page_number, clause_ref, content, doc_id FROM knowledge_chunks WHERE tenant_id = :tenant AND tender_id = :tid "
+        "AND is_superseded = FALSE AND search_vector @@ CAST(CAST(:q AS text) AS tsquery) ORDER BY page_number NULLS LAST, chunk_index LIMIT :n"),
+        {"tenant": str(tenant_id), "tid": str(tender_id), "q": query, "n": FIND_LIMIT * 3})).all()
+    items, seen = [], set()
+    for page, clause, content, doc in rows:
+        snippet = _around(content, [w.lower() for w in q.split() if len(w) > 1] + words)
+        if (key := (page, snippet[:80])) in seen:
+            continue  # neighbouring passages overlap
+        seen.add(key)
+        items.append({"page_number": page, "clause_ref": clause, "snippet": snippet, "doc_id": str(doc) if doc else None})
+    return {"items": items[:FIND_LIMIT], "more": len(items) > FIND_LIMIT}
 
 
 async def is_still_reading(db: AsyncSession, tender: Tender) -> bool:

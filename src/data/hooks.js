@@ -11,6 +11,7 @@ export const qk = {
   generated: (id) => ['generated', id],
   vault: ['vault'],
   companyDocs: ['company-docs'],
+  papersFor: ['company-papers-for'],
   credits: ['credits'],
   wallet: ['wallet'],
   ledger: (page) => (page ? ['ledger', page] : ['ledger']),
@@ -146,13 +147,31 @@ export function useCompliance(id, enabled = true) {
 export function useRunEligibility(id) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.runComplianceCheck(id),
+    mutationFn: (withoutPapers) => api.runComplianceCheck(id, withoutPapers === true),
+    onError: (e) => e.code === 'no_company_papers' && qc.invalidateQueries({ queryKey: qk.papersFor }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.compliance(id) });
       qc.invalidateQueries({ queryKey: qk.tender(id) });
       qc.invalidateQueries({ queryKey: qk.tenders });
     },
     onSettled: () => invalidateBilling(qc),
+  });
+}
+
+/** Whether the company details hold what a paid stage works from: { eligibility: { ready, missing, waiting }, bid_file: … }. */
+export function usePapersFor() {
+  return useQuery({ queryKey: qk.papersFor, queryFn: () => api.request('/api/company/papers-for-stages') });
+}
+
+/** Free: search every page for the facts a tender read earlier still lacks. */
+export function useLookAgain(id) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.request(`/api/tenders/${id}/look-again`, { method: 'POST' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.tender(id) });
+      qc.invalidateQueries({ queryKey: qk.tenders });
+    },
   });
 }
 
@@ -175,7 +194,8 @@ export function useGeneratedDocs(id, enabled = true) {
 export function useCompileBid(id) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (customFields = {}) => api.compileBid(id, 'all', customFields),
+    mutationFn: (withoutPapers) => api.compileBid(id, 'all', {}, withoutPapers === true),
+    onError: (e) => e.code === 'no_company_papers' && qc.invalidateQueries({ queryKey: qk.papersFor }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.generated(id) });
       qc.invalidateQueries({ queryKey: qk.tender(id) });

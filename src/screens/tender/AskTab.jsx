@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, FileText, MessageSquareText, Mic, Square, Trash2, Volume2, X } from 'lucide-react';
 import { Button, Dialog, ErrorState, IconButton, Skeleton, SkeletonList, useToast, Thinking } from '../../ui';
 import { useCredits } from '../../data/hooks';
@@ -66,6 +66,17 @@ export function AskTab({ t }) {
     setDraft('');
     ask(question, lang);
   };
+
+  // A question typed on the Overview is asked here, once: the state is cleared so that a reload does not ask it again.
+  const { state, pathname } = useLocation();
+  const handed = saved.isSuccess ? state?.ask : null;
+  const sent = useRef(null);
+  useEffect(() => {
+    if (!handed || sent.current === handed) return;
+    sent.current = handed;
+    navigate(pathname, { replace: true, state: null });
+    send(handed);
+  });
 
   const problem = useCallback((message) => toast(message, 'error'), [toast]);
   const pickLang = (code) => {

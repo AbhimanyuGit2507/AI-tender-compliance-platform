@@ -296,7 +296,7 @@ async def test_complete_e2e_bidding_pipeline(fake_llm):
         gen_res = await client.post(
             f"/api/generation/{tender_id}/compile",
             headers=auth_headers,
-            json={"doc_type": "cover_letter"},
+            json={"doc_type": "cover_letter", "without_papers": True},
         )
         assert gen_res.status_code == 200
         gen_data = gen_res.json()

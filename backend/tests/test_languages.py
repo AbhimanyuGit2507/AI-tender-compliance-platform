@@ -52,8 +52,8 @@ def test_a_view_gives_the_pages_own_words_back():
 
 
 def test_the_standard_reader_version_did_not_change():
-    """Every saved read of an English tender stays valid. Change this only when the prompts for ordinary tenders change."""
-    assert reader_version() == "r2-cd543d03beff9b7e"
+    """Every saved read of an English tender stays valid. Change this only when the prompts or the facts for ordinary tenders change."""
+    assert reader_version() == "r2-4b1a65ecd5fa23cc"
     assert language_read.reader_version(reader_version(), "gu") != language_read.reader_version(reader_version(), "hi")
     assert len(language_read.reader_version(reader_version(), "gu")) <= 32
 

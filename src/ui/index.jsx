@@ -52,9 +52,9 @@ export function Button({
       {!(loading && busyLabel) && typeof cost === 'number' && (
         <span className="btn-cost">· {cost === 0 ? tx('free') : creditsText(cost)}</span>
       )}
-      {!(loading && busyLabel) && cost && typeof cost === 'object' && (
+      {!(loading && busyLabel) && cost !== null && typeof cost === 'object' && (
         <span className="btn-cost">
-          {cost.credits != null && <>· {creditsText(cost.credits)}</>}
+          {cost.credits != null && <>· {cost.credits === 0 && !costNote ? tx('free') : creditsText(cost.credits)}</>}
           {costNote && cost.note && <> · {cost.note}</>}
         </span>
       )}

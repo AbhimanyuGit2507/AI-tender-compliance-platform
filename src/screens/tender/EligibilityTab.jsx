@@ -87,9 +87,10 @@ export function EligibilityTab({ t }) {
         ]}
         costKey="eligibility"
         label={tx('Check eligibility')}
+        anyway={tx('Check anyway')}
         pending={run.isPending}
         working={{ kind: 'eligibility', label: tx('Checking every clause against your company papers') }}
-        action={() => run.mutateAsync()}
+        action={(withoutPapers) => run.mutateAsync(withoutPapers)}
       />
     );
   }

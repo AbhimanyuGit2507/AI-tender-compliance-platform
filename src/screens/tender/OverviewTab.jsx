@@ -2,16 +2,19 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useInstruments } from '../../data/phase2';
 import { InstrumentDialog } from '../instruments/InstrumentDialog';
-import { AlertTriangle, FileText } from 'lucide-react';
-import { Notice, Term } from '../../ui';
+import { AlertTriangle, FileText, Search } from 'lucide-react';
+import { Button, Notice, Term, useToast } from '../../ui';
+import { useLookAgain } from '../../data/hooks';
 import { formatDateTime, formatINRShort } from '../../lib/format';
 import { useOpenPage } from './pdfContext';
 import { CitationChip } from './CitationChip';
 import { Localized } from './Localized';
+import { FindBox } from './FindBox';
+import { AddFilesButton } from './AddFilesButton';
 import { useTr } from '../../data/localized';
-import { tx } from '../../lib/i18n';
+import { msg, tx } from '../../lib/i18n';
 
-const NotFound = () => <span className="not-found">{tx('Not found in document')}</span>;
+const NotFound = () => <span className="not-found">{tx('Not found')}</span>;
 const NF = <NotFound />;
 
 export function PageChip({ page, text }) {
@@ -27,6 +30,50 @@ export function PageChip({ page, text }) {
 const val = (v) => (v === null || v === undefined || v === '' ? NF : v);
 const money = (v) => (v ? formatINRShort(v) : NF);
 const when = (v) => (v ? (/\d{4}-\d{2}-\d{2}/.test(v) ? formatDateTime(v) : v) : NF);
+
+/** The facts that can be blank, with the summary key of the notice's own words (services/second_look.py). */
+const FACTS = [
+  { key: 'closing_at', label: msg('Bid closes'), has: (t, s) => t.closingAt || s.closing_date_text },
+  { key: 'estimated_value_inr', label: msg('Estimated value'), has: (t) => t.value },
+  { key: 'emd_inr', label: msg('EMD'), has: (t) => t.emd },
+  { key: 'tender_fee_inr', label: msg('Tender fee'), has: (t, s) => s.tender_fee_display || s.tender_fee_inr },
+  { key: 'pbg_percent', label: msg('Performance security'), has: (t) => t.pbgPercent },
+  { key: 'publish_date', label: msg('Published'), has: (t, s) => s.publish_date },
+  { key: 'pre_bid_meeting_date', label: msg('Pre-bid meeting'), has: (t, s) => s.pre_bid_meeting_date },
+  { key: 'bid_opening_date', label: msg('Bid opens'), has: (t, s) => s.bid_opening_date || s.opening_date },
+  { key: 'contract_period_years', label: msg('Period'), has: (t) => t.contractYears },
+  { key: 'evaluation_type', label: msg('Bid type'), has: (t) => t.evaluationType },
+  { key: 'bid_validity_days', label: msg('Bid valid for'), has: (t, s) => s.bid_validity_days },
+  { key: 'defect_liability_months', label: msg('Defect liability'), has: (t, s) => s.defect_liability_months },
+];
+
+/** What we did not find, why that can be, and the two things that help. A plain "not in the document" would be a guess. */
+function Gaps({ t }) {
+  const s = t.summary;
+  const look = useLookAgain(t.id);
+  const { toast } = useToast();
+  const gaps = FACTS.filter((f) => !f.has(t, s) && !s.stated?.[f.key] && !s.fact_notes?.[f.key.replace(/_inr$/, '')]);
+  if (!gaps.length || !t.documents?.some((d) => d.status === 'done')) return null;
+  const again = () => look.mutate(undefined, {
+    onSuccess: (r) => toast(r.filled.length ? tx('Found {n} more. They are filled in now.', { n: r.filled.length }) : tx('Every page searched. Nothing more was found.'), r.filled.length ? 'success' : 'info'),
+    onError: (e) => toast(e.message, 'error'),
+  });
+  return (
+    <section className="panel panel-pad gaps" aria-labelledby="gaps-h">
+      <h2 id="gaps-h">{tx('What we didn’t find')}</h2>
+      <p className="small">{gaps.map((g) => tx(g.label)).join(', ')}</p>
+      <p className="small muted">
+        {s.looked
+          ? tx('We searched every page we could read. These are often in another file of the tender, such as the general conditions.')
+          : tx('This tender was read before we searched every page for these. Search again: it’s free.')}
+      </p>
+      <div className="row">
+        {!s.looked && <Button size="sm" icon={Search} cost={0} loading={look.isPending} busyLabel={tx('Searching every page…')} onClick={again}>{tx('Search every page')}</Button>}
+        <AddFilesButton tenderId={t.id} unlocked={t.unlocked} accept=".pdf,.docx" label={tx('Add another file')} variant={s.looked ? 'secondary' : 'ghost'} />
+      </div>
+    </section>
+  );
+}
 
 /** Verified source for a key fact (summary.citations from ingestion); renders nothing for legacy tenders. */
 function FactCite({ c }) {
@@ -65,6 +112,8 @@ function Overview({ t }) {
   const cites = s.citations && typeof s.citations === 'object' ? s.citations : {};
   const amended = s.corrigendum_values || {};
   const note = (key, column = key) => (amended[column] ? undefined : s.fact_notes?.[key]);
+  // The notice's own words, where they do not fit a number: "Rs. 3,00,000/-" is no percentage, "45 days" no year.
+  const said = (key) => s.stated?.[key] || null;
   const orUnclear = (value, text, show) => (!value && text ? tx('Check the notice') : show(value));
   const scope = s.detailed_scope || s.summary;
   const flags = Array.isArray(s.red_flags) ? s.red_flags : [];
@@ -76,6 +125,7 @@ function Overview({ t }) {
   return (
     <div className="ov-grid">
       <div className="stack">
+        <FindBox t={t} />
         <Coverage c={s.read_coverage} />
         <section className="panel">
           <div className="panel-head">
@@ -126,10 +176,10 @@ function Overview({ t }) {
         <section className="panel">
           <div className="panel-head"><h2>{tx('Key dates')}</h2></div>
           <dl className="kv">
-            <dt>{tx('Published')}</dt><dd>{when(s.publish_date)}</dd>
-            <dt>{tx('Pre-bid meeting')}</dt><dd>{when(s.pre_bid_meeting_date)}<FactCite c={cites.pre_bid_meeting} /></dd>
+            <dt>{tx('Published')}</dt><dd>{when(s.publish_date || said('publish_date'))}<FactCite c={cites.publish_date} /></dd>
+            <dt>{tx('Pre-bid meeting')}</dt><dd>{when(s.pre_bid_meeting_date || said('pre_bid_meeting_date'))}<FactCite c={cites.pre_bid_meeting} /></dd>
             <dt>{tx('Bid closes')}</dt><dd>{orUnclear(t.closingAt || s.closing_date_text, note('closing_at'), when)}<FactCite c={cites.closing_at} /><FactNote text={note('closing_at')} /></dd>
-            <dt>{tx('Bid opens')}</dt><dd>{when(s.bid_opening_date || s.opening_date)}<FactCite c={cites.bid_opening} /></dd>
+            <dt>{tx('Bid opens')}</dt><dd>{when(s.bid_opening_date || s.opening_date || said('bid_opening_date'))}<FactCite c={cites.bid_opening} /></dd>
           </dl>
         </section>
 
@@ -138,21 +188,22 @@ function Overview({ t }) {
           <dl className="kv">
             <dt>{tx('Estimated value')}</dt><dd>{orUnclear(t.value, note('estimated_value', 'estimated_value_inr'), money)}<FactCite c={cites.estimated_value} /><FactNote text={note('estimated_value', 'estimated_value_inr')} /></dd>
             <dt><Term k="emd">{tx('EMD')}</Term></dt><dd>{orUnclear(t.emd, note('emd', 'emd_inr'), money)}<FactCite c={cites.emd} /> <EmdLink t={t} /><FactNote text={note('emd', 'emd_inr')} /></dd>
-            <dt>{tx('Tender fee')}</dt><dd>{s.tender_fee_display || money(s.tender_fee_inr)}<FactCite c={cites.tender_fee} /><FactNote text={note('tender_fee', 'tender_fee_inr')} /></dd>
-            <dt><Term k="pbg">{tx('Performance security')}</Term></dt><dd>{t.pbgPercent ? tx('{pbgPercent}% of contract value', { pbgPercent: t.pbgPercent }) : NF}<FactCite c={cites.pbg} /></dd>
+            <dt>{tx('Tender fee')}</dt><dd>{s.tender_fee_display || (s.tender_fee_inr ? money(s.tender_fee_inr) : val(said('tender_fee_inr')))}<FactCite c={cites.tender_fee} /><FactNote text={note('tender_fee', 'tender_fee_inr')} /></dd>
+            <dt><Term k="pbg">{tx('Performance security')}</Term></dt><dd>{t.pbgPercent ? tx('{pbgPercent}% of contract value', { pbgPercent: t.pbgPercent }) : val(said('pbg_percent'))}<FactCite c={cites.pbg} /></dd>
           </dl>
         </section>
 
         <section className="panel">
           <div className="panel-head"><h2>{tx('Contract')}</h2></div>
           <dl className="kv">
-            <dt>{tx('Period')}</dt><dd>{t.contractYears ? tx(t.contractYears === 1 ? '{n} year' : '{n} years', { n: t.contractYears }) : NF}</dd>
-            <dt><Term k="cover">{tx('Bid type')}</Term></dt><dd>{val(cover)}</dd>
-            <dt>{tx('Bid valid for')}</dt><dd>{s.bid_validity_days ? tx('{bid_validity_days} days', { bid_validity_days: s.bid_validity_days }) : NF}</dd>
-            <dt>{tx('Defect liability')}</dt><dd>{s.defect_liability_months ? tx('{defect_liability_months} months', { defect_liability_months: s.defect_liability_months }) : NF}</dd>
-            <dt>{tx('Category')}</dt><dd>{val(s.tender_category)}</dd>
+            <dt>{tx('Period')}</dt><dd>{t.contractYears ? tx(t.contractYears === 1 ? '{n} year' : '{n} years', { n: Math.round(t.contractYears * 100) / 100 }) : val(said('contract_period_years'))}<FactCite c={cites.contract_period} /></dd>
+            <dt><Term k="cover">{tx('Bid type')}</Term></dt><dd>{val(cover)}<FactCite c={cites.evaluation_type} /></dd>
+            <dt>{tx('Bid valid for')}</dt><dd>{s.bid_validity_days ? tx('{bid_validity_days} days', { bid_validity_days: s.bid_validity_days }) : val(said('bid_validity_days'))}<FactCite c={cites.bid_validity} /></dd>
+            <dt>{tx('Defect liability')}</dt><dd>{s.defect_liability_months ? tx('{defect_liability_months} months', { defect_liability_months: s.defect_liability_months }) : val(said('defect_liability_months'))}<FactCite c={cites.defect_liability} /></dd>
+            {s.tender_category && <><dt>{tx('Category')}</dt><dd>{s.tender_category}</dd></>}
           </dl>
         </section>
+        <Gaps t={t} />
       </div>
     </div>
   );

@@ -122,12 +122,17 @@ async def evaluate_compliance_for_tenant(db: AsyncSession, tender_id: uuid.UUID,
 
 
 @router.post("/{tender_id}/check")
-async def run_compliance_check(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    """Charges the "eligibility" stage once per tender (402 when short; refunded if evaluation fails). Re-checking is free."""
+async def run_compliance_check(tender_id: uuid.UUID, without_papers: bool = False, db: AsyncSession = Depends(get_db),
+                               user: CurrentUser = Depends(get_current_user)):
+    """
+    Charges the "eligibility" stage once per tender (402 when short; refunded if evaluation fails). Re-checking is free.
+    With an empty company profile it charges nothing and answers 409 `no_company_papers`, unless `without_papers` is set.
+    """
     owned = await db.execute(select(Tender.id).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id))
     if owned.scalar_one_or_none() is None:
         raise HTTPException(status_code=404, detail="Tender not found")
 
+    await credits_svc.require_papers(db, user.tenant_id, tender_id, "eligibility", accepted=without_papers)
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "eligibility", tender_id)
     await db.commit()
     try:

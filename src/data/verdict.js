@@ -12,6 +12,7 @@ export function useCompanyChanged() {
     qc.invalidateQueries({ queryKey: qk.vault }),
     qc.invalidateQueries({ queryKey: qk.companyDocs }),
     qc.invalidateQueries({ queryKey: pendingKey }),
+    qc.invalidateQueries({ queryKey: qk.papersFor }),
     qc.invalidateQueries({ queryKey: ['compliance'] }),
   ]);
 }
