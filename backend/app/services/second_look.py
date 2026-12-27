@@ -82,10 +82,15 @@ WANTED: tuple[Wanted, ...] = (
 BY_KEY = {w.key: w for w in WANTED}
 
 
+def _missing(facts, w: Wanted) -> bool:
+    value = getattr(facts, w.key)
+    return value in (None, "") or (value == 0 and w.cite not in (facts.citations or {}))  # a bare 0: the AI found nothing
+
+
 def blanks(facts: Any, language: str | None = None) -> list[Wanted]:
     """What the read left open. A fact with a note is not blank: the notice was found to say several things about it."""
     stated, notes = getattr(facts, "stated", None) or {}, getattr(facts, "fact_notes", None) or {}
-    return [w for w in WANTED if getattr(facts, w.key, None) in (None, "") and w.key not in stated and w.cite not in notes and (w.language or not language)]
+    return [w for w in WANTED if _missing(facts, w) and w.key not in stated and w.cite not in notes and (w.language or not language)]
 
 
 # ── The lines worth reading ──────────────────────────────────────────

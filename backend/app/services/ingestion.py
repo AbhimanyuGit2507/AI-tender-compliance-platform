@@ -1412,6 +1412,9 @@ class IngestionEngine:
     def _settle_amount(facts: TenderFacts, name: str, key: str, label: str, title: str, rule: Fact | None, found: NitFacts,
                        value: Any, quote: str | None, pages: list[str]) -> Any:
         cites = facts.citations
+        if value == 0 and not quote:  # "no EMD" must be the notice's own words: a bare 0 is how the AI says it found nothing
+            cites.pop(key, None)
+            value = None
 
         def blank(note: str) -> None:
             cites.pop(key, None)

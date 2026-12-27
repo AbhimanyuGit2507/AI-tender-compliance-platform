@@ -82,6 +82,21 @@ async def test_nothing_is_asked_when_nothing_is_blank_or_nothing_is_said():
     assert full.looked == f.looked == s.VERSION
 
 
+def test_a_bare_zero_is_no_amount():
+    """The AI wrote emd_inr: 0 for a notice that never mentions an EMD, and the bid file took it for "no EMD"."""
+    from app.services.ingestion import IngestionEngine
+    pages = ["Supply of LED lights. Total bags 10. Warranty two years."]
+    f = TenderFacts(emd_inr=0)
+    assert "emd_inr" in [w.key for w in s.blanks(f)]
+    IngestionEngine(None).reconcile_facts(f, pages)
+    assert f.emd_inr is None
+    nil = ["Supply of LED lights. EMD: Nil. Warranty two years."]
+    f = TenderFacts(emd_inr=0, citations={"emd": {"page_number": 1, "source_snippet": "Supply of LED lights. EMD: Nil."}})
+    assert "emd_inr" not in [w.key for w in s.blanks(f)]
+    IngestionEngine(None).reconcile_facts(f, nil)
+    assert f.emd_inr == 0
+
+
 def test_a_period_that_ends_on_a_date_is_looked_at():
     pages = ["Supply of bags", "2. Tenure of the Supply\nThe contractual period will be from the date of award of the order up to 31.12.2025"]
     period = [w for w in s.WANTED if w.key == "contract_period_years"]
