@@ -3,7 +3,9 @@ import asyncio
 import uuid
 
 import pytest
+from sqlalchemy import text
 
+from app.core.database import get_session_factory
 from app.services import jobs as jobs_svc
 from tests.test_jobs import _enqueue
 
@@ -24,6 +26,9 @@ async def test_ingest_jobs_never_overlap_but_other_jobs_do(monkeypatch):
 
     monkeypatch.setitem(jobs_svc._handlers, jobs_svc.KIND_INGEST_DOCUMENT, jobs_svc._Handler(ingest))
     monkeypatch.setitem(jobs_svc._handlers, "test_other", jobs_svc._Handler(other))
+    async with get_session_factory()() as db:  # the workers take the oldest job first: none may wait here from another test
+        await db.execute(text("DELETE FROM jobs WHERE status = 'queued'"))
+        await db.commit()
     for _ in range(3):
         await _enqueue(jobs_svc.KIND_INGEST_DOCUMENT, {"tender_id": str(uuid.uuid4())}, str(uuid.uuid4()))
     await _enqueue("test_other", {"tender_id": str(uuid.uuid4())})
