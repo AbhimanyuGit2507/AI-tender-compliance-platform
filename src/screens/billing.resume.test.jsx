@@ -1,7 +1,8 @@
-import { screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../test/render';
+import api from '../services/api';
 import Billing from './Billing';
 
 const checkout = vi.fn();
@@ -54,6 +55,25 @@ describe('Billing resume after 402', () => {
     await userEvent.click(screen.getByRole('button', { name: /pay/i }));
     expect(await screen.findByText(/if money left your account/i)).toBeInTheDocument();
     expect(screen.queryByText(/nothing was charged/i)).toBeNull();
+  });
+
+  it('notices money that arrived by itself after the bank failed or the window was closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const look = vi.spyOn(api, 'checkOpenOrders').mockResolvedValue({ credited: 0, credit_balance: 110 });
+      for (const end of [(o) => o.onDismiss(), (o) => o.onError('Verification failed.')]) {
+        look.mockClear();
+        checkout.mockImplementation(end);
+        const { unmount } = renderWithProviders(<Billing />, { route });
+        fireEvent.click(screen.getByRole('button', { name: /pay/i }));
+        await act(() => vi.advanceTimersByTimeAsync(4000));
+        expect(look).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('link', { name: /back to road work: check eligibility/i })).toBeInTheDocument();
+        await act(() => vi.advanceTimersByTimeAsync(100000));
+        expect(look).toHaveBeenCalledTimes(1);
+        unmount();
+      }
+    } finally { vi.useRealTimers(); }
   });
 
   it('ignores an unsafe next', () => {

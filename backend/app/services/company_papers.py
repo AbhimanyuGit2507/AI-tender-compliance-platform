@@ -208,6 +208,16 @@ async def take_in(db: AsyncSession, doc: CompanyDocument, text: str) -> int:
     return sum(f.fact_category == PENDING for f in queued)
 
 
+async def ask_again(db: AsyncSession, tenant_id: uuid.UUID, targets: list[dict[str, Any]]) -> None:
+    """Details whose paper was removed, looked for in what the company's other papers said. Not committed."""
+    docs = (await db.execute(select(CompanyDocument).where(CompanyDocument.tenant_id == tenant_id, CompanyDocument.analysis_status == "analyzed")
+                             .order_by(CompanyDocument.created_at.desc()))).scalars().all()
+    for doc in docs:
+        found = company_facts.proposals(doc.extracted_facts_jsonb or {}, doc.extracted_text or "", category=doc.category, doc_type=doc.doc_type)
+        await company_facts.save_proposals(db, tenant_id, company_facts.among(found, targets), doc=doc, filename=doc.filename,
+                                           source_type="document_ai_extracted", ask_all=True)
+
+
 def _set_kind(doc: CompanyDocument, kind: str | None) -> None:
     doc.doc_type = kind or "custom"
     doc.category = CATEGORY[doc.doc_type]

@@ -69,9 +69,20 @@ def clean_pricing(raw: dict | None) -> dict:
     return out
 
 
-def line_amount(rate: Any, quantity: Any) -> Decimal | None:
+def line_amount(rate: Any, quantity: Any, per: int = 1) -> Decimal | None:
     r, q = dec(rate), dec(quantity)
-    return paise(r * q) if r is not None and q is not None else None
+    return paise(r * q / per) if r is not None and q is not None else None
+
+
+def rate_per(item: Any) -> int:
+    """
+    1, or 10 / 100 / 1000 when the department's own line shows that its rate is for so many units: 1,200 sqm at
+    Rs. 25,000 "per 100 sqm" makes Rs. 3,00,000. The bidder's rate is written in the same column, so it counts the same way.
+    """
+    q, r, a = (dec(getattr(item, k, None)) for k in ("quantity", "estimated_rate", "amount"))
+    if not q or not r or not a or min(q, r, a) <= 0:
+        return 1
+    return next((p for p in (1, 10, 100, 1000) if abs(q * r / p - a) <= (a / 100 if p > 1 else max(Decimal(1), a / 100))), 1)
 
 
 def is_heading(item: Any) -> bool:
@@ -112,7 +123,7 @@ def compute(items: list[Any], pricing: dict, rules: dict, tender_estimate: Any =
         total = Decimal(0)
         for i in priced:
             rate = dec(i.quoted_rate)
-            amount = line_amount(rate, i.quantity) if dec(i.quantity) is not None else rate
+            amount = line_amount(rate, i.quantity, rate_per(i)) if dec(i.quantity) is not None else rate
             if rate is None or amount is None:
                 missing.append(str(i.id))
                 continue

@@ -25,6 +25,7 @@ function typedValue(kind, text) {
   const t = String(text || '').trim();
   if (!t) return null;
   if (kind === 'money') return amountError(t) ? null : parseINR(t);
+  if (kind === 'percent') return Number(t) > 0 && Number(t) <= 100 ? Number(t) : null;
   if (kind === 'days') return Number(t) > 0 ? Number(t) : null;
   if (kind === 'years') return Number(t) > 0 ? Number(t) / 12 : null;
   return t;
@@ -35,7 +36,7 @@ function ValueField({ change, value, onChange }) {
   if (change.field_kind === 'money') return <MoneyField label={label} value={value} onChange={onChange} error={amountError(value) || undefined} />;
   const date = change.field_kind === 'date';
   return (
-    <Field label={change.field_kind === 'years' ? tx('{label} (months)', { label }) : change.field_kind === 'days' ? tx('{label} (days)', { label }) : label} hint={tx('Copy it from the corrigendum.')}>
+    <Field label={change.field_kind === 'years' ? tx('{label} (months)', { label }) : change.field_kind === 'days' ? tx('{label} (days)', { label }) : change.field_kind === 'percent' ? `${label} (%)` : label} hint={tx('Copy it from the corrigendum.')}>
       {(p) => (
         <input
           className="input"
@@ -83,7 +84,7 @@ function Change({ c, tenderId, onDone }) {
             <p><span className="muted">{tx('{field_label} was:', { field_label: c.field_label })} </span><del>{c.old_display}</del></p>
             {c.new_display && <p><span className="muted">{tx('Now:')} </span><ins>{c.new_display}</ins></p>}
           </>
-        ) : (
+        ) : !c.cancels_tender && (
           <p><span className="muted">{tx('Was:')} </span><del>{c.original_text || tx('Not stated')}</del></p>
         )}
         <p><span className="muted">{c.removes_condition ? tx('Condition removed: ') : tx('Corrigendum says: ')}</span><ins>{c.updated_text || tx('Not stated')}</ins></p>
@@ -101,7 +102,7 @@ function Change({ c, tenderId, onDone }) {
               disabled={c.needs_value && value == null}
               onClick={() => send({ change_ids: [c.id], values: value == null ? {} : { [c.id]: value } })}
             >
-              {tx('Accept')}
+              {c.cancels_tender ? tx('Mark as cancelled') : tx('Accept')}
             </Button>
             <Button size="sm" variant="ghost" disabled={apply.isPending} onClick={() => send({ dismiss: [c.id] })}>{tx('Dismiss')}</Button>
           </div>

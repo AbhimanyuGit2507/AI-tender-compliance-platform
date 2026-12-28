@@ -33,6 +33,12 @@ describe('corrigendum changes', () => {
     expect(apply).toHaveBeenCalledWith('t1', { change_ids: ['c1'], values: { c1: 200000 } });
     expect(await screen.findByText(/the result changed.*Make your bid file again/)).toBeInTheDocument();
   });
+  it('says that accepting a cancellation closes the tender', async () => {
+    vi.spyOn(api, 'getCorrigenda').mockResolvedValue([{ ...change, field_key: null, field_label: null, needs_value: false, cancels_tender: true, original_text: '', updated_text: 'This NIT is hereby cancelled' }]);
+    show(<ChangesTab t={{ id: 't1', unlocked: ['read'] }} />);
+    expect(await screen.findByRole('button', { name: 'Mark as cancelled' })).toBeEnabled();
+    expect(screen.queryByText('Not stated')).toBeNull();
+  });
 });
 
 describe('details to confirm', () => {

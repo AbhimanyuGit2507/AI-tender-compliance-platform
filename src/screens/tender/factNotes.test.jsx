@@ -19,4 +19,9 @@ describe('fact notes', () => {
     show({ fact_notes, corrigendum_values: { emd_inr: {} } });
     expect(screen.queryByText(fact_notes.emd)).toBeNull();
   });
+  it('says "Nil" when the notice asks for no EMD, not "not found"', () => {
+    renderWithProviders(<OverviewTab t={{ id: '1', emd: 0, value: 100, summary: {}, documents: [{ status: 'done' }] }} />);
+    expect(screen.getByText('Nil')).toBeInTheDocument();
+    expect(screen.getByText(/Tender fee, /).textContent).not.toMatch(/EMD/);
+  });
 });

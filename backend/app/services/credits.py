@@ -772,13 +772,54 @@ def _due(order: PaymentOrder, reversals: list[PaymentReversal]) -> int:
     return round(int(order.credits_to_grant) * paise / order.amount_paise)
 
 
+async def _expired_of(db: AsyncSession, lots: list[CreditLedgerEntry]) -> int:
+    """Credits of a payment that ran out unused: they are gone already, so a refund must not take others for them."""
+    return -int((await db.execute(select(func.coalesce(func.sum(CreditLedgerEntry.credits_delta), 0)).where(
+        CreditLedgerEntry.idempotency_key.in_([f"expiry:{x.id}" for x in lots])))).scalar_one())
+
+
+async def _shift_later_passes(db: AsyncSession, own: TenantEntitlement, begins: datetime, by: timedelta) -> None:
+    await db.flush()
+    await db.execute(update(TenantEntitlement).where(
+        TenantEntitlement.tenant_id == own.tenant_id, TenantEntitlement.kind == own.kind, TenantEntitlement.id != own.id,
+        TenantEntitlement.starts_at >= begins)
+        .values(starts_at=TenantEntitlement.starts_at + by, expires_at=TenantEntitlement.expires_at + by)
+        .execution_options(synchronize_session=False))
+
+
+async def _pass_of(db: AsyncSession, order: PaymentOrder) -> TenantEntitlement | None:
+    return (await db.execute(select(TenantEntitlement).where(TenantEntitlement.order_id == order.order_id).with_for_update()
+                             .execution_options(populate_existing=True))).scalar_one_or_none()
+
+
+async def _end_pass(db: AsyncSession, order: PaymentOrder) -> None:
+    """End the pass of a returned payment. A renewal waiting behind it starts now, so the returned year is not given free."""
+    own = await _pass_of(db, order)
+    if own is None or own.revoked_at is not None:
+        return
+    own.revoked_at = datetime.utcnow()
+    rest = own.expires_at - max(own.starts_at, own.revoked_at)
+    if rest > timedelta(0):
+        await _shift_later_passes(db, own, own.expires_at, -rest)
+
+
+async def _restore_pass(db: AsyncSession, order: PaymentOrder) -> None:
+    own = await _pass_of(db, order)
+    if own is None or own.revoked_at is None:
+        return
+    since = max(own.starts_at, own.revoked_at)
+    own.revoked_at = None
+    if own.expires_at > since:
+        await _shift_later_passes(db, own, since, own.expires_at - since)
+
+
 async def _take_back(db: AsyncSession, reversal: PaymentReversal, order: PaymentOrder) -> None:
     lots = await _bought_lots(db, reversal.payment_id)
     for tenant_id in sorted({order.tenant_id, *(x.tenant_id for x in lots)}, key=str):  # the order transfer() uses
         await lock_tenant(db, tenant_id)
     lots = await _bought_lots(db, reversal.payment_id)
     earlier = await _applied(db, reversal.payment_id)
-    due = max(0, _due(order, [*earlier, reversal]) - sum(r.credits_taken + r.credits_owed for r in earlier))
+    due = max(0, _due(order, [*earlier, reversal]) - await _expired_of(db, lots) - sum(r.credits_taken + r.credits_owed for r in earlier))
     why = "Payment refunded" if reversal.kind == "refund" else "Payment disputed"
     key = f"reversal:{reversal.provider_ref}"
     taken = min(due, await _balance(db, order.tenant_id))
@@ -798,9 +839,7 @@ async def _take_back(db: AsyncSession, reversal: PaymentReversal, order: Payment
     reversal.status, reversal.tenant_id = "applied", order.tenant_id
     reversal.credits_taken, reversal.credits_owed = taken, due - taken
     if reversal.kind == "dispute" or _due(order, [*earlier, reversal]) >= int(order.credits_to_grant):
-        await db.execute(update(TenantEntitlement).where(TenantEntitlement.order_id == order.order_id,
-                                                         TenantEntitlement.revoked_at.is_(None))
-                         .values(revoked_at=datetime.utcnow()))
+        await _end_pass(db, order)
     await notify(db, order.tenant_id, "credits", f"{why}: {taken} credits removed",
                  f"{order.plan_name}, invoice {order.invoice_no}.", "/billing", key)
     await db.flush()
@@ -821,7 +860,7 @@ async def return_reversal(db: AsyncSession, ref: str, kind: str, payment_id: str
     if reversal.status == "applied":
         order = (await db.execute(select(PaymentOrder).where(PaymentOrder.payment_id == payment_id))).scalars().first()
         others = [r for r in await _applied(db, payment_id) if r.id != reversal.id]
-        claimed = _due(order, others) if order else 0
+        claimed = max(0, _due(order, others) - await _expired_of(db, await _bought_lots(db, payment_id))) if order else 0
         still = max(0, claimed - sum(r.credits_taken + r.credits_owed for r in others))
         keep = min(still, reversal.credits_taken)
         if others:  # what stays taken (or owed) now belongs to the refund that remains
@@ -829,8 +868,7 @@ async def return_reversal(db: AsyncSession, ref: str, kind: str, payment_id: str
             others[0].credits_owed += min(still - keep, reversal.credits_owed)
         await _give_back(db, reversal, reversal.credits_taken - keep, payment_id)
         if not others and order is not None:
-            await db.execute(update(TenantEntitlement).where(TenantEntitlement.order_id == order.order_id)
-                             .values(revoked_at=None).execution_options(synchronize_session=False))
+            await _restore_pass(db, order)
     reversal.status, reversal.credits_owed = "restored", 0
     await db.flush()
     return reversal

@@ -146,8 +146,11 @@ async def test_value_that_cannot_be_read_is_asked_and_nothing_is_half_applied(mo
 
 @pytest.mark.asyncio
 async def test_a_number_the_corrigendum_does_not_have_is_dropped(monkeypatch):
-    *_, n = await setup(monkeypatch, [change("Bid submission end date", "The last date of bid submission is extended to 25-12-2030 15:00 hrs")])
-    assert n == 0
+    """The file says 15-12, not 25-12. The invented line goes; what the file does say is found by rule."""
+    _, h, tid, *_ = await setup(monkeypatch, [change("Bid submission end date", "The last date of bid submission is extended to 25-12-2030 15:00 hrs")])
+    async with client() as c:
+        rows = (await c.get(f"/api/corrigendum/{tid}", headers=h)).json()
+    assert sorted(r["new_value_jsonb"] for r in rows if r["field_key"] == "closing_at") == ["2030-12-15T15:00"] and not any("25-12" in r["updated_text"] for r in rows)
 
 
 @pytest.mark.asyncio

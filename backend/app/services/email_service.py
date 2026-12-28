@@ -143,14 +143,16 @@ class EmailService:
         hit = _MEMORY_STORE.get(key)
         return max(0, int(hit[1] - time.time())) if hit else 0
 
-    async def _kv_del(self, key: str) -> None:
+    async def _kv_del(self, key: str) -> bool:
+        """True for the one caller that removed it."""
+        gone = False
         r = await self._get_redis()
         if r:
             try:
-                await r.delete(key)
+                gone = bool(await r.delete(key))
             except Exception:
                 pass
-        _MEMORY_STORE.pop(key, None)
+        return _MEMORY_STORE.pop(key, None) is not None or gone
 
     async def _kv_incr(self, key: str, ttl: int) -> int:
         r = await self._get_redis()
@@ -175,27 +177,25 @@ class EmailService:
 
     async def save_otp(self, email: str, code: str, purpose: OtpPurpose = "login") -> None:
         """Store a code for one purpose; a login code can never reset a password and vice versa."""
-        await self._kv_set(self._otp_key(email, purpose), json.dumps({"code": code, "attempts": 0}),
-                           self.settings.otp_expire_seconds)
+        key = self._otp_key(email, purpose)
+        await self._kv_del(f"{key}:tries")
+        await self._kv_set(key, json.dumps({"code": code}), self.settings.otp_expire_seconds)
 
     async def verify_otp(self, email: str, code: str, purpose: OtpPurpose = "login") -> tuple[bool, str]:
-        """Returns (success, message). Constant-time compare; 4 wrong tries invalidate the code."""
+        """Returns (success, message). Constant-time compare; 4 wrong tries invalidate the code, also when sent together."""
         key = self._otp_key(email, purpose)
         raw = await self._kv_get(key)
         if not raw:
             return False, "Verification code has expired or was not requested. Please request a new code."
-        stored = json.loads(raw)
-        if hmac.compare_digest(str(stored.get("code", "")), (code or "").strip()):
-            await self._kv_del(key)
+        tries = await self._kv_incr(f"{key}:tries", self.settings.otp_expire_seconds)  # counted before the answer is known
+        if tries <= OTP_MAX_ATTEMPTS and hmac.compare_digest(str(json.loads(raw).get("code", "")), (code or "").strip()):
+            if not await self._kv_del(key):  # pressed twice: the first press has used the code
+                return False, "This code has just been used. If you are not signed in, request a new code."
             return True, "Verification successful"
-        attempts = int(stored.get("attempts", 0)) + 1
-        if attempts >= OTP_MAX_ATTEMPTS:
+        if tries >= OTP_MAX_ATTEMPTS:
             await self._kv_del(key)
             return False, "Too many invalid attempts. This code is no longer valid. Please request a new one."
-        ttl = await self._kv_ttl(key)
-        if ttl > 0:
-            await self._kv_set(key, json.dumps({**stored, "attempts": attempts}), ttl)
-        return False, f"Incorrect verification code ({OTP_MAX_ATTEMPTS - attempts} attempts remaining)."
+        return False, f"Incorrect verification code ({OTP_MAX_ATTEMPTS - tries} attempts remaining)."
 
     async def otp_cooldown_ok(self, email: str, purpose: OtpPurpose) -> tuple[bool, int]:
         """

@@ -28,11 +28,11 @@ from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
 from app.services import credits as credits_svc
-from app.services import progress, tender_language
+from app.services import progress, read_start, tender_language
 from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
 from app.services import eligibility
 from app.services.ingestion import BOQ_NAME, CORRIGENDUM_PENDING_MSG, PRIMARY_DOC_CATEGORIES
-from app.services.emd_recovery import OVER_FOR_US, tender_over
+from app.services.emd_recovery import OVER_FOR_US, tender_on_again, tender_over
 from app.services import jobs as jobs_svc
 from app.services.languages import HINGLISH, LANGUAGES
 from app.services.storage import get_storage_backend, make_storage_key
@@ -197,6 +197,7 @@ async def _store_documents(
 
 async def _dispatch_ingestion(
     db: AsyncSession, tenant_id: uuid.UUID, tender_id: uuid.UUID, docs: list[dict[str, Any]], language: bool = False,
+    replace_boq: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Queue ingestion for each stored document in the caller's transaction: a durable `ingest_document` job
@@ -218,6 +219,7 @@ async def _dispatch_ingestion(
             "doc_category": item["category"],
             "is_corrigendum": item["is_corrigendum"],
             **({"language": True} if language else {}),  # read after ordinary tenders
+            **({"replace_boq": True} if replace_boq else {}),  # its lines stand in the place of the earlier BOQ
         }
         task_id = None
         if use_celery:
@@ -315,7 +317,8 @@ async def attach_tender_documents(
             TenderDocument.tender_id == tender_id, TenderDocument.doc_category.in_(PRIMARY_DOC_CATEGORIES)).limit(1))).first() is not None
         categories = _categories(payloads, has_notice)
     stored = await _store_documents(db, user.tenant_id, tender_id, payloads, categories)
-    results = await _dispatch_ingestion(db, user.tenant_id, tender_id, stored)
+    # The BOQ tab sends `category`: there the button says "Replace BOQ". Files added elsewhere can be further parts of it.
+    results = await _dispatch_ingestion(db, user.tenant_id, tender_id, stored, replace_boq=category == "boq")
     await db.commit()
     jobs_svc.wake()
     return {
@@ -427,6 +430,7 @@ async def update_tender(
     now = datetime.utcnow()
 
     if "bid_stage" in fields and body.bid_stage is not None and body.bid_stage != tender.bid_stage:
+        was, since = tender.bid_stage, tender.bid_stage_updated_at
         tender.bid_stage = body.bid_stage
         tender.bid_stage_updated_at = now
         if body.bid_stage == "submitted" and tender.submitted_at is None:
@@ -434,6 +438,8 @@ async def update_tender(
         if body.bid_stage in OVER_FOR_US:
             await db.flush()
             await tender_over(db, user.tenant_id, tender.id, user.user_id)
+        elif was in OVER_FOR_US:
+            await tender_on_again(db, user.tenant_id, tender.id, since, user.user_id)
     if "notes" in fields:
         tender.notes = body.notes
     if "title" in fields and body.title:
@@ -723,7 +729,6 @@ async def process_tender(
     if (tender.summary_jsonb or {}).get("itr_irn") and not any(d.doc_category in PRIMARY_DOC_CATEGORIES for d in docs):
         raise HTTPException(status_code=409, detail={
             "code": "no_notice", "message": "The portal did not give us the notice of this tender. Open it in Find tenders and press Analyse again, or upload the notice yourself."})
-    triggered = []
 
     if code := tender_language.check_code(language):
         if tender.status not in ("invalid_document", "error"):  # a tender that was read is changed with POST /language
@@ -732,23 +737,7 @@ async def process_tender(
     lang = tender_language.state_of(tender)
     # Re-analysis is a "read": free if this tender's read is still paid, charged again if it was refunded. So is its language.
     charge, extra = await credits_svc.charge_read(db, user.tenant_id, user.user_id, tender_id, in_language=bool(lang.get("support")))
-    tender.status = "pending"
-    tender.summary_jsonb = {k: v for k, v in (tender.summary_jsonb or {}).items() if k != "credits_refunded"} or None  # of the last read
-    progress.end("read", tender_id)  # a new read has its own clock
-
-    # One job per document; a document whose job is still queued/running is not queued twice.
-    for d in docs:
-        await jobs_svc.enqueue(db, jobs_svc.KIND_INGEST_DOCUMENT, {
-            "tenant_id": str(user.tenant_id),
-            "tender_id": str(tender_id),
-            "doc_id": str(d.id),
-            "storage_key": d.storage_key,
-            "filename": d.filename,
-            "doc_category": d.doc_category,
-            "is_corrigendum": d.is_corrigendum,
-            **({"language": True} if lang.get("support") else {}),
-        }, dedupe_key=str(d.id))
-        triggered.append(str(d.id))
+    triggered = await read_start.queue(db, tender, list(docs), in_language=bool(lang.get("support")))
     await db.commit()
     jobs_svc.wake()
 
@@ -939,8 +928,9 @@ async def translate_tender_summary(
         logger.warning("summary_translate_failed", error=str(exc)[:200])
         raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
 
-    localized[lang] = out
-    summary["localized"] = localized
+    await db.refresh(tender, with_for_update=True)  # the AI took its time: a change made meanwhile stays
+    summary = dict(tender.summary_jsonb or {})
+    summary["localized"] = {**(summary.get("localized") or {}), lang: out}
     tender.summary_jsonb = summary
     await db.commit()
     return {"language": lang, "cached": False, **out}

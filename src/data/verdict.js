@@ -56,6 +56,9 @@ function useTenderChanged(id) {
     qc.invalidateQueries({ queryKey: qk.corrigenda(id) }),
     qc.invalidateQueries({ queryKey: qk.tender(id) }),
     qc.invalidateQueries({ queryKey: qk.tenders }),
+    qc.invalidateQueries({ queryKey: qk.generated(id) }), // the bid file names the dates and amounts that changed
+    qc.invalidateQueries({ queryKey: ['instrument-summary'] }),
+    qc.invalidateQueries({ queryKey: ['instruments'] }), // a cancelled tender makes its EMD due back
   ]);
 }
 

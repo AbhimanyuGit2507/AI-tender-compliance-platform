@@ -35,14 +35,19 @@ class BoqSheet:
 
 _KINDS: list[tuple[str, re.Pattern]] = [(k, re.compile(p, re.I)) for k, p in (
     # Order matters: the first kind that matches a header cell wins.
-    ("skip", r"in\s*words|शब्दों|item\s*code|\bmake\b|remarks?|hsn|\bgst\b|tax|currency|conversion|dsr\s*(?:code|item)|sor\s*(?:code|item)|less\s*/?\s*excess|excess"),
-    ("quantity", r"quantit|\bqty|मात्रा|परिमाण"),
-    ("amount", r"\bamount|\btotal|राशि|\bvalue"),
-    ("rate", r"\brate|\bprice|दर\b"),
-    ("unit", r"\bunits?\b|\buom\b|इकाई|यूनिट|^\s*per\s*$"),
-    ("description", r"descri|particular|item\s*of\s*work|name\s*of\s*(?:the\s*)?(?:item|work)|nomenclature|specification|विवरण|कार्य\s*का|मद\s*का"),
-    ("item_no", r"^\s*(?:s\.?|sl\.?|sr\.?|ser(?:ial)?\.?|item|क्र\.?|क्रम|मद)\s*(?:/|\.)?\s*(?:no|nos|number|#|सं|संख्या|क्रमांक)?\.?\s*$|\bs\.?\s*no\b|\bsl\.?\s*no|\bsr\.?\s*no|item\s*no|क्रमांक"),
+    ("skip", r"in\s*words|शब्दों|item\s*code|\bmake\b|remarks?|hsn|currency|conversion|dsr\s*(?:code|item)|sor\s*(?:code|item)|less\s*/?\s*excess|excess"),
+    ("quantity", r"quantit|\bqty|मात्रा|परिमाण|જથ્થો|પરિમાણ"),
+    ("amount", r"\bamount|\btotal|राशि|रक्कम|રકમ|\bvalue"),
+    ("rate", r"\brate|\bprice|दर(?!\w)|ભાવ|દર(?!\w)"),
+    ("unit", r"\bunits?\b|\buom\b|इकाई|यूनिट|एकक|એકમ|^\s*per\s*$"),
+    ("description", r"descri|particular|item\s*of\s*work|name\s*of\s*(?:the\s*)?(?:item|work)|nomenclature|specification|विवरण|कार्य\s*का|मद\s*का|तपशील|વિગત|વર્ણન"),
+    ("item_no", r"^\s*(?:s\.?|sl\.?|sr\.?|ser(?:ial)?\.?|item|क्र\.?|क्रम|मद)\s*(?:/|\.)?\s*(?:no|nos|number|#|सं|संख्या|क्रमांक)?\.?\s*$|\bs\.?\s*no\b|\bsl\.?\s*no|\bsr\.?\s*no|item\s*no|क्रमांक|^\s*अ\.?\s*क्र|^\s*(?:અ\.?\s*)?(?:નં|ક્રમ|અનુ)"),
 )]
+# "GST %" or "Total with taxes" is no column of ours; "Rate including GST" and "Amount without taxes" are.
+_TAX = re.compile(r"\bgst\b|tax", re.I)
+_TAX_ON_PRICE = re.compile(r"\b(?:rate|price)s?\b(?!\s+of\s+(?:gst|tax)).*(?:incl|excl|with|without|plus|\+).*(?:gst|tax)|\bamount\b.*(?:excl|without).*(?:gst|tax)", re.I | re.S)
+_IN_UNITS = re.compile(r"\bin\s+(?:rs\.?\s*|₹\s*|rupees\s+|inr\s+)?(?:(lakhs?|lacs?)|crores?)\b|(लाख|लाखात|લાખ)|करोड़|कोटी|કરોડ", re.I)
+_CAPTION_UNITS = re.compile(r"(?:\brs\b\.?|₹|\brupees|\binr|\bamounts?|\bfigures?|\brates?|\bvalues?|राशि|रक्कम|રકમ|रु\.?)\W{0,3}(?:are\s+)?(?:in\s+(?:rs\.?\s*|₹\s*)?(?:lakhs?|lacs?|crores?)\b|(?:लाख|करोड़|कोटी|લાખ|કરોડ))", re.I)
 _BIDDER_RATE = re.compile(r"entered|bidder|quoted|to\s*be\s*(?:filled|quoted)|contractor", re.I)
 _TOTAL = re.compile(r"^\s*(?:(?:grand|sub|net|gross|over\s*all)[\s-]*)?total\b|^\s*total\s*in\s*(?:figures|words)|^\s*quoted\s*rate\s*in|^\s*(?:कुल|योग|महायोग)"
                     r"|^\s*(?:amount|rate)\s*in\s*(?:words|figures)|^\s*(?:carried|brought)\s*(?:over|forward)|^\s*(?:add|less)\s*:?\s*(?:gst|cess|labour|contingenc|\d|discount)"
@@ -78,6 +83,8 @@ def _header_kinds(cells: list[str]) -> dict[str, list[int]]:
     kinds: dict[str, list[int]] = {}
     for i, cell in enumerate(cells):
         if not cell or len(cell) > 160:
+            continue
+        if _TAX.search(cell) and not _TAX_ON_PRICE.search(cell):
             continue
         for kind, pattern in _KINDS:
             if pattern.search(cell):
@@ -133,6 +140,19 @@ def _columns(header: list[str]) -> dict[str, int | None]:
     }
 
 
+def _units(text: str) -> int | None:
+    """What one unit of a money column is worth in rupees, when its words say lakh or crore."""
+    m = _IN_UNITS.search(text)
+    return (100_000 if m.group(1) or m.group(2) else 10_000_000) if m else None
+
+
+def _caption_units(line: list[str]) -> int | None:
+    """"(Rs. in lakhs)" standing alone above a table. "Estimated cost (Rs. in lakhs): 45.20" speaks of that one figure."""
+    if any(re.search(r"\d", c) or re.search(r"\bcost\b|लागत", c, re.I) for c in line):
+        return None
+    return next((k for c in line if len(c) <= 40 and (m := _CAPTION_UNITS.search(c)) and (k := _units(m.group()))), None)
+
+
 def _guess_columns(rows: list[list[Any]]) -> dict[str, int | None] | None:
     """A sheet with no header: the description is the wordiest column, then unit and numbers follow it."""
     body = [r for r in rows if sum(1 for c in r if _text(c)) >= 3]
@@ -179,6 +199,7 @@ def parse_sheet(rows: list[list[Any]], name: str = "") -> BoqSheet:
         out.style = out.style or next((s for s, p in _STYLE if p.search(line)), None)
 
     cols, start = None, 0
+    times = {"rate": 1, "amount": 1}  # "Amount (Rs. in lakhs)", or "(Rs. in lakhs)" above the whole table
     for i, cells in enumerate(texts[:60]):
         if _is_header(_header_kinds(cells)):
             header = cells
@@ -187,6 +208,8 @@ def parse_sheet(rows: list[list[Any]], name: str = "") -> BoqSheet:
                 header = _merge_header(cells, texts[start])
                 start += 1
             cols = _columns(header)
+            above = next((k for line in texts[:i] if (k := _caption_units(line))), 1)
+            times = {k: _units(header[cols[k]]) or above for k in times if cols[k] is not None}
             break
     if cols is None:
         cols = _guess_columns(rows)
@@ -207,6 +230,7 @@ def parse_sheet(rows: list[list[Any]], name: str = "") -> BoqSheet:
         if _TOTAL.search(desc) or _TOTAL.search(first) or not re.search(r"[^\W\d_]", desc):
             continue
         qty, rate, amount = number(at(r, "quantity")), number(at(r, "rate")), number(at(r, "amount"))
+        rate, amount = (round(v * times.get(k, 1), 4) if v is not None else None for k, v in (("rate", rate), ("amount", amount)))
         unit = _text(at(r, "unit"))
         if cols["unit"] is None and qty is not None:  # "100 cum" in one cell
             m = re.match(r"\s*[\d,.]+\s*([^\d\s(].*)", _text(at(r, "quantity")))
@@ -260,3 +284,41 @@ def read_workbook(content: bytes, legacy_xls: bool) -> list[tuple[str, list[list
                 for ws in wb.worksheets if ws.sheet_state == "visible"]
     finally:
         wb.close()
+
+
+# ── The same BOQ in two files ────────────────────────────────────────
+
+def boq_key(i: Any) -> tuple:
+    """(item number, words, unit, quantity) of a line, for comparing it with a line of another file."""
+    q = getattr(i, "quantity", None)
+    return ((i.item_no or "").strip().lower(), re.sub(r"\W+", "", (i.description or "").lower()), re.sub(r"\W+", "", (i.unit or "").lower()),
+            None if q is None else round(float(q), 3))
+
+
+def same_boq(new: list[Any], old: list[Any], revised: bool = False) -> bool:
+    """
+    Whether two files hold the same BOQ: most lines have the same words, quantity and figures. Two lots can list the same work
+    in other quantities, so equal words alone count only for a file that calls itself a revision.
+    """
+    a, b = ({boq_key(i)[1:3]: i for i in rows} for rows in (new, old))
+    least = 0.6 * min(len(a), len(b))
+    common = a.keys() & b.keys()
+    if not common or len(common) < least:
+        return False
+
+    def equal(x: Any, y: Any) -> bool:
+        pairs = [(getattr(x, k), getattr(y, k)) for k in ("quantity", "estimated_rate", "amount")]
+        return boq_key(x)[3] == boq_key(y)[3] and all(p is None or q is None or abs(float(p) - float(q)) < 0.01 for p, q in pairs)
+
+    return revised or sum(equal(a[k], b[k]) for k in common) >= least
+
+
+def typed_rates(rows: list[Any]) -> dict[tuple, Any]:
+    """The bidder's rates by line, and by words alone where only one line has them."""
+    out: dict[tuple, Any] = {}
+    words: dict[tuple, list[Any]] = {}
+    for i in rows:
+        words.setdefault(boq_key(i)[1:3], []).append(i)
+        if i.quoted_rate is not None:
+            out[boq_key(i)[:3]] = i.quoted_rate
+    return out | {k: v[0].quoted_rate for k, v in words.items() if len(v) == 1 and v[0].quoted_rate is not None}

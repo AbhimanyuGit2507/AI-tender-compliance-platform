@@ -12,6 +12,9 @@ by implementing the same four coroutines (search / tender / documents / download
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import math
+import socket
 import time
 from datetime import datetime, timedelta, timezone
 from collections import OrderedDict
@@ -25,6 +28,7 @@ from app.core.config import get_settings
 logger = structlog.get_logger(__name__)
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # Search filters the ITR API accepts; anything else returns HTTP 400 upstream.
 SEARCH_PARAMS = {
@@ -39,11 +43,86 @@ SEARCH_PARAMS = {
 class TenderFeedError(Exception):
     """Upstream feed error with an HTTP status suitable to surface to the client."""
 
+    billed = False  # the provider answered HTTP 200, so this failed call cost money all the same
+
     def __init__(self, status_code: int, code: str, message: str):
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+
+
+def _bad_answer(path: str) -> TenderFeedError:
+    logger.error("tender_feed_bad_answer", path=path)
+    exc = TenderFeedError(502, "bad_answer", "Tender feed returned an error. Try again shortly.")
+    exc.billed = True
+    return exc
+
+
+def _amount(v: Any) -> float | None:
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) and not isinstance(v, bool) else None
+
+
+def _text(v: Any) -> str | None:
+    return v if isinstance(v, str) else None
+
+
+def _listing(t: dict[str, Any]) -> dict[str, Any]:
+    """One search result with the field types the rest of the app relies on; what does not fit becomes "not known"."""
+    buyer, src = t.get("buyer"), t.get("source")
+    if isinstance(buyer, dict):
+        chain = buyer.get("chain")
+        buyer = ", ".join(str(x) for x in chain) if isinstance(chain, list) and chain else _text(buyer.get("name"))
+    return {**t, "irn": str(t["irn"]), "buyer": _text(buyer),
+            "source": {**src, "name": _text(src.get("name")), "tender_id": None if src.get("tender_id") is None else str(src["tender_id"])}
+            if isinstance(src, dict) else {},
+            "value_inr": _amount(t.get("value_inr")), "emd_inr": _amount(t.get("emd_inr")),
+            **{k: _text(t.get(k)) for k in ("title", "category", "state", "district", "published_at", "closing_at")},
+            "status": _text(t.get("status")) or "active", "url": t["url"] if str(t.get("url") or "").startswith(("https://", "http://")) else ""}
+
+
+def _detail(t: dict[str, Any]) -> dict[str, Any]:
+    """One tender in full, with the same care."""
+    out = dict(t)
+    if isinstance(out.get("buyer"), str):
+        out["buyer"] = {"chain": [out["buyer"]]}
+    for k in ("buyer", "source", "location", "dates"):
+        if k in out and not isinstance(out[k], dict):
+            out[k] = {}
+    if out.get("buyer") and not isinstance(out["buyer"].get("chain") or [], list):
+        out["buyer"] = {**out["buyer"], "chain": [str(out["buyer"]["chain"])]}
+    if out.get("dates"):
+        out["dates"] = {k: v for k, v in out["dates"].items() if v is None or isinstance(v, str)}
+    for k in ("documents", "corrigenda"):
+        if k in out:
+            out[k] = [x for x in out[k] if isinstance(x, dict)] if isinstance(out[k], list) else []
+    for k in ("value_inr", "emd_inr", "fee_inr"):
+        if k in out:
+            out[k] = _amount(out[k])
+    return out
+
+
+async def _public_address(request: httpx.Request) -> None:
+    """
+    Before every request for a file, redirects included: the address comes from outside, so it may not point into our
+    own network. A name that cannot be looked up here is left to the request itself, which then fails.
+    """
+    host = request.url.host.strip("[]")
+    try:
+        found = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            info = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            found = [ipaddress.ip_address(x[4][0].split("%")[0]) for x in info]
+        except OSError:
+            found = []
+    if request.url.scheme not in ("http", "https") or not host or any(not a.is_global for a in found):
+        logger.error("tender_file_address_refused", host=host)
+        raise TenderFeedError(502, "download_failed", "The document could not be downloaded. Try again shortly.")
 
 
 class _TTLCache:
@@ -67,7 +146,10 @@ class _TTLCache:
         ttl = self.ttl if ttl is None else ttl
         if ttl <= 0:
             return
-        self._data[key] = (time.monotonic() + ttl, value)
+        now = time.monotonic()
+        for old in [k for k, (expires, _) in self._data.items() if expires < now]:  # nobody may ask for it again
+            del self._data[old]
+        self._data[key] = (now + ttl, value)
         self._data.move_to_end(key)
         while len(self._data) > self.max:
             self._data.popitem(last=False)
@@ -104,6 +186,8 @@ class ITRClient:
         self._tenant_calls: dict[str, int] = {}
         self.billed_today = 0
         self._wallet: tuple[float, float | None] = (float("-inf"), None)  # (checked at monotonic, balance); never yet
+        self.recall_today = False  # True: this process has yet to read what earlier ones spent today
+        self._recall_lock = asyncio.Lock()
 
     # ── spend guards: every billed call is Rs 0.50 of our money ──
 
@@ -111,6 +195,28 @@ class ITRClient:
         ist = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
         if ist != self._day:
             self._day, self._tenant_calls, self.billed_today = ist, {}, 0
+
+    async def _recall(self) -> None:
+        """The server restarts often (each deploy, each idle spell): the day's cap counts what was spent before that."""
+        if not self.recall_today:
+            return
+        async with self._recall_lock:
+            if not self.recall_today:
+                return
+            from sqlalchemy import func, select
+            from app.core.database import get_session_factory
+            from app.models import LLMCall
+            midnight = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+            try:
+                async with get_session_factory()() as db:
+                    spent = (await db.execute(select(func.count(LLMCall.id)).where(
+                        LLMCall.provider == "itr_feed", LLMCall.created_at >= midnight.astimezone(timezone.utc).replace(tzinfo=None)))).scalar_one()
+            except Exception as exc:  # asked again at the next call
+                logger.warning("itr_recall_failed", error=str(exc)[:200])
+                return
+            self._roll_day()
+            self.billed_today = max(self.billed_today, int(spent))
+            self.recall_today = False
 
     async def _wallet_ok(self) -> None:
         """Free /account call, at most every 5 minutes. An unreadable wallet never blocks browsing."""
@@ -169,12 +275,14 @@ class ITRClient:
 
     async def _billed_request(self, method, path, params, key, cache, tenant, ttl, tenant_cap=None) -> dict[str, Any]:
         await self._wallet_ok()
+        await self._recall()
         self._admit(tenant, tenant_cap)
         self._reserve(tenant)
         try:
             data, billed = await self._send(method, path, params, key, cache, ttl)
-        except BaseException:
-            self._release(tenant)  # errors are not billed
+        except BaseException as exc:
+            if not getattr(exc, "billed", False):
+                self._release(tenant)  # errors are not billed
             raise
         if not billed:
             self._release(tenant)  # a 202 "waiting" is not billed either
@@ -189,7 +297,10 @@ class ITRClient:
             raise TenderFeedError(503, "feed_unreachable", "Tender feed is unreachable. Try again shortly.") from exc
 
         if res.status_code in (200, 202):
-            data = res.json()
+            try:
+                data = res.json()
+            except ValueError:
+                data = None
             if res.status_code == 200:
                 clean_path = path.split("?")[0]
                 logger.info("itr_billed_call", path=clean_path, today=self.billed_today)
@@ -207,15 +318,19 @@ class ITRClient:
                     cost_inr=0.50,
                     baseline_cost_inr=0.50,
                 )
-                if cache:
+                if cache and isinstance(data, dict):
                     self._cache.set(key, data, ttl)
+            if not isinstance(data, dict):  # a maintenance page, or a new format
+                raise _bad_answer(path)
             return data, res.status_code == 200
 
         try:
             body = res.json()
         except ValueError:
             body = {}
-        code = body.get("error", "feed_error")
+        if not isinstance(body, dict):
+            body = {}
+        code = str(body.get("error") or "feed_error")
         logger.warning("tender_feed_error", path=path, status=res.status_code, code=code)
         # Never leak wallet/auth problems as client errors: they are our ops issue.
         if res.status_code in (401, 402, 403):
@@ -223,9 +338,9 @@ class ITRClient:
         if res.status_code == 429:
             raise TenderFeedError(503, code, "Tender feed daily quota reached. Try again later.")
         if res.status_code in (404, 410):
-            raise TenderFeedError(404, code, body.get("message", "Tender not found."))
+            raise TenderFeedError(404, code, _text(body.get("message")) or "Tender not found.")
         if res.status_code == 400:
-            raise TenderFeedError(400, code, body.get("message", "Invalid search filter."))
+            raise TenderFeedError(400, code, _text(body.get("message")) or "Invalid search filter.")
         raise TenderFeedError(502, code, "Tender feed returned an error.")
 
     async def search(self, tenant: str | None = None, tenant_cap: int | None = None,
@@ -233,12 +348,18 @@ class ITRClient:
         unknown = set(filters) - SEARCH_PARAMS
         if unknown:
             raise ValueError(f"Unsupported search filters: {sorted(unknown)}")
-        return await self._request("GET", "/tenders/search", filters, tenant=tenant,
+        data = await self._request("GET", "/tenders/search", filters, tenant=tenant,
                                    tenant_cap=tenant_cap, ttl=ttl)
+        rows = data.get("tenders", [])
+        if not isinstance(rows, list):
+            raise _bad_answer("/tenders/search")
+        rows = [_listing(t) for t in rows if isinstance(t, dict) and t.get("irn")]
+        return {**data, "tenders": rows, "total": int(_amount(data.get("total")) or len(rows)),
+                "page": int(_amount(data.get("page")) or filters.get("page") or 1)}
 
     async def tender(self, irn: str, tenant: str | None = None, tenant_cap: int | None = None) -> dict[str, Any]:
         """One tender in full. It already lists its documents, so /documents is never needed."""
-        return await self._request("GET", f"/tender/{irn}", tenant=tenant, ttl=self._detail_ttl, tenant_cap=tenant_cap)
+        return _detail(await self._request("GET", f"/tender/{irn}", tenant=tenant, ttl=self._detail_ttl, tenant_cap=tenant_cap))
 
     async def document_text(self, irn: str, document_id: int, tenant: str | None = None,
                             max_chars: int = 100_000, max_calls: int = 4) -> str:
@@ -275,9 +396,13 @@ class ITRClient:
 
     async def fetch_file(self, url: str) -> bytes:
         """Stream a signed document URL into memory, refusing files over MAX_FILE_BYTES."""
+        try:
+            url = httpx.URL(url)
+        except (httpx.InvalidURL, TypeError) as exc:
+            raise TenderFeedError(502, "download_failed", "The document could not be downloaded. Try again shortly.") from exc
         chunks: list[bytes] = []
         size = 0
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True, event_hooks={"request": [_public_address]}) as client:
             async with client.stream("GET", url) as res:
                 if res.status_code != 200:
                     raise TenderFeedError(502, "download_failed", f"Document download failed ({res.status_code}).")
@@ -308,4 +433,5 @@ def get_tender_feed() -> ITRClient | None:
             global_daily_cap=settings.itr_global_daily_calls,
             min_wallet_inr=settings.itr_min_wallet_inr,
         )
+        _client.recall_today = True
     return _client

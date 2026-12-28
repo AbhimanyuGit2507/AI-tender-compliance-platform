@@ -148,6 +148,15 @@ def _after_thinking(text: str) -> str | None:
     return None if _THINKING.startswith(start) else text
 
 
+SHORT_ANSWER = 2400  # tokens
+
+
+def _think_less(model: str, max_tokens: int) -> bool:
+    """This model's reasoning is paid from the room for its answer: little of it on a small account, and where the answer is
+    short, or the answer is cut off before it is written."""
+    return model.startswith("openai/gpt-oss") and (pace.is_small(model) or max_tokens <= SHORT_ANSWER)
+
+
 class LLMRouter:
     """
     Single entry point for all LLM calls with multi-provider circuit breaking.
@@ -748,7 +757,7 @@ class LLMRouter:
         if paced:
             prompt_tokens = pace.message_tokens(messages)
             payload["max_tokens"] = pace.fit(model, prompt_tokens, max_tokens)
-            if pace.is_small(model) and model.startswith("openai/gpt-oss"):
+            if _think_less(model, max_tokens):
                 payload["reasoning_effort"] = "low"
             await pace.take(model, prompt_tokens + payload["max_tokens"])
         async with client.stream("POST", "/chat/completions", json=payload) as resp:
@@ -1005,7 +1014,7 @@ class LLMRouter:
         for attempt in range(max_attempts):
             if paced:
                 payload["max_tokens"] = pace.fit(model, prompt_tokens, max_tokens)
-                if pace.is_small(model) and model.startswith("openai/gpt-oss"):
+                if _think_less(model, max_tokens):
                     payload["reasoning_effort"] = "low"  # reasoning is paid from the same small allowance
                 await pace.take(model, prompt_tokens + payload["max_tokens"])
             try:

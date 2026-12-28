@@ -20,7 +20,7 @@ import tempfile
 import uuid
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -33,7 +33,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.deadlines import parse_closing
+from app.core.deadlines import closes, now_india, parse_closing
 from app.core.database import get_db, get_session_factory
 from app.core.security import CurrentUser, get_registered_user
 from app.models import CompanyFact, FeedTender, Tenant, Tender, TenderDocument
@@ -44,6 +44,7 @@ from app.services import credits as credits_svc
 from app.services import progress
 from app.services import jobs as jobs_svc
 from app.services import tender_library
+from app.services.memberships import allowance_scope
 from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
 
 logger = structlog.get_logger(__name__)
@@ -127,11 +128,16 @@ class VaultProfile:
         return self.avg_turnover_inr is not None and bool(self.projects)
 
 
-async def _browse_cap(db: AsyncSession, tenant_id: uuid.UUID) -> int:
-    """Billed browse calls per day: a tenant that has never bought credits gets the smaller allowance."""
+async def _browse_budget(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, Any]:
+    """
+    Whose billed browse calls these are, and how many a day. A company that has never bought credits gets the smaller
+    allowance and shares it with the other free companies of the same person, as it does its other free allowances.
+    """
     settings = get_settings()
     tier = (await db.execute(select(Tenant.plan_tier).where(Tenant.id == tenant_id))).scalar_one_or_none()
-    return settings.itr_tenant_daily_calls if tier and tier != "free" else settings.itr_free_tenant_daily_calls
+    if tier and tier != "free":
+        return {"tenant": str(tenant_id), "tenant_cap": settings.itr_tenant_daily_calls}
+    return {"tenant": f"free:{await allowance_scope(db, tenant_id)}", "tenant_cap": settings.itr_free_tenant_daily_calls}
 
 
 async def _load_vault_profile(db: AsyncSession, tenant_id: uuid.UUID) -> VaultProfile:
@@ -244,6 +250,11 @@ class PublicFeedResponse(BaseModel):
     feed: list[PublicTenderItem]
 
 
+def _slug(state: Any) -> str:
+    """The feed writes a state as "tamil-nadu" in searches and as "Tamil Nadu" in a tender."""
+    return "-".join(str(state or "").lower().replace("-", " ").split())
+
+
 async def _public_fallback_feed(
     db: AsyncSession,
     *,
@@ -251,6 +262,10 @@ async def _public_fallback_feed(
     state: str | None,
     category: str | None,
     page: int,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    closing_within_days: int | None = None,
+    sort: str | None = None,
     page_size: int = 20,
 ) -> PublicFeedResponse:
     """Serve recently cached tenders from Postgres when the live public quota or upstream is unavailable."""
@@ -258,7 +273,9 @@ async def _public_fallback_feed(
         await db.execute(select(FeedTender).order_by(desc(FeedTender.fetched_at)).limit(200))
     ).scalars().all()
     q_low = (q or "").strip().lower()
-    st_low = (state or "").strip().lower()
+    st_low = _slug(state)
+    now = now_india()
+    closing_of: dict[str, datetime | None] = {}
     cat_low = (category or "").strip().lower()
 
     matched: list[PublicTenderItem] = []
@@ -279,12 +296,23 @@ async def _public_fallback_feed(
         t_cat = t.get("category")
         if q_low and q_low not in f"{title} {authority or ''} {t.get('ref_no') or ''}".lower():
             continue
-        if st_low and (t_state or "").lower() != st_low:
+        if st_low and _slug(t_state) != st_low:
+            continue
+        value = t.get("value_inr")
+        if (min_value is not None or max_value is not None) and (
+                value is None or value < (min_value or 0) or (max_value is not None and value > max_value)):
             continue
         if cat_low and (t_cat or "").lower() != cat_low:
             continue
         src = t.get("source") if isinstance(t.get("source"), dict) else {}
         dates = t.get("dates") if isinstance(t.get("dates"), dict) else {}
+        closing = parse_closing(t.get("closing_at") or dates.get("bid_submission_end"))
+        until = closes(closing) if closing else None
+        if until is not None and until <= now:  # it was open when we read it
+            continue
+        if closing_within_days and (until is None or until > now + timedelta(days=closing_within_days)):
+            continue
+        closing_of[t.get("irn") or row.irn] = until
         matched.append(PublicTenderItem(
             external_id=t.get("irn") or row.irn,
             title=title,
@@ -302,6 +330,13 @@ async def _public_fallback_feed(
             source_url=t.get("url") or "",
         ))
 
+    if sort == "closing":
+        matched.sort(key=lambda m: (closing_of[m.external_id] is None, closing_of[m.external_id] or now))
+    elif sort in ("value", "value_asc"):
+        matched.sort(key=lambda m: (m.estimated_value_inr is None,
+                                    (m.estimated_value_inr or 0) * (-1 if sort == "value" else 1)))
+    elif sort == "newest":
+        matched.sort(key=lambda m: m.published_at or "", reverse=True)
     start = max(0, (page - 1) * page_size)
     slice_items = matched[start:start + page_size]
     return PublicFeedResponse(
@@ -334,8 +369,12 @@ async def get_public_discovery_feed(
     """
     settings = get_settings()
     feed = get_tender_feed()
+
+    def saved():
+        return _public_fallback_feed(db, q=q, state=state, category=category, page=page, min_value=min_value, max_value=max_value,
+                                     closing_within_days=closing_within_days, sort=sort)
     if feed is None:
-        res = await _public_fallback_feed(db, q=q, state=state, category=category, page=page)
+        res = await saved()
         res.feed_connected = False
         return res
 
@@ -351,7 +390,7 @@ async def get_public_discovery_feed(
         )
     except TenderFeedError as exc:
         logger.warning("public_discovery_feed_fallback", status=exc.status_code, code=exc.code)
-        fallback = await _public_fallback_feed(db, q=q, state=state, category=category, page=page)
+        fallback = await saved()
         if fallback.feed or exc.status_code in (429, 502, 503):
             return fallback
         raise _feed_http_error(exc) from exc
@@ -451,8 +490,7 @@ async def get_discovery_feed(
             q=q, state=state, district=district, category=category, sector=sector, dept=dept,
             source=source, min_value=min_value, max_value=max_value,
             closing_within_days=closing_within_days, mse=mse, emd_exempt=emd_exempt,
-            sort=sort, page=page, status="active", tenant=str(user.tenant_id),
-            tenant_cap=await _browse_cap(db, user.tenant_id),
+            sort=sort, page=page, status="active", **await _browse_budget(db, user.tenant_id),
         )
     except TenderFeedError as exc:
         raise _feed_http_error(exc) from exc
@@ -498,9 +536,16 @@ async def get_discovery_feed(
 async def _listed_tender(db: AsyncSession, user: CurrentUser, irn: str) -> tuple[ITRClient, dict[str, Any]]:
     feed = _require_feed()
     try:
-        t = await tender_library.get_tender(feed, irn, str(user.tenant_id), await _browse_cap(db, user.tenant_id))
+        budget = await _browse_budget(db, user.tenant_id)
+        t = await tender_library.get_tender(feed, irn, budget["tenant"], budget["tenant_cap"])
     except TenderFeedError as exc:
-        raise _feed_http_error(exc) from exc
+        # The portal took the tender down. Whoever bought its files, or brought it in, keeps what we hold.
+        mine = exc.status_code == 404 and (await credits_svc.documents_paid(db, user.tenant_id, irn)
+                                           or await _workspace_tender(db, user.tenant_id, irn))
+        row = await db.get(FeedTender, irn) if mine else None
+        if row is None:
+            raise _feed_http_error(exc) from exc
+        t = row.payload
     return feed, t
 
 
@@ -576,16 +621,16 @@ def _safe_name(doc: dict[str, Any]) -> str:
     return name[-150:] or f"document_{doc.get('id')}"
 
 
-async def _before_fetch(db: AsyncSession, user: CurrentUser, irn: str) -> tuple[str, int]:
-    """Refuse before any billed provider call. Returns (access, the tenant's daily provider-call cap)."""
+async def _before_fetch(db: AsyncSession, user: CurrentUser, irn: str) -> tuple[str, dict[str, Any]]:
+    """Refuse before any billed provider call. Returns (access, whose provider calls these are and how many a day)."""
     access = await _documents_access(db, user.tenant_id, irn)
     if access == "analysing":
         raise _analysing()
     if access == "locked":
         await credits_svc.require_documents_affordable(db, user.tenant_id, irn)
-    cap = await _browse_cap(db, user.tenant_id)
+    budget = await _browse_budget(db, user.tenant_id)
     await db.commit()  # do not hold a database connection while the portal is slow
-    return access, cap
+    return access, budget
 
 
 async def _deliver(db: AsyncSession, user: CurrentUser, irn: str, title: str) -> None:
@@ -612,10 +657,10 @@ async def download_tender_document(doc_id: int, irn: str = IRN, db: AsyncSession
     doc = next((d for d in t.get("documents") or [] if d.get("id") == doc_id), None)
     if doc is None:
         raise HTTPException(status_code=404, detail="This tender has no such document.")
-    _, cap = await _before_fetch(db, user, irn)
+    _, budget = await _before_fetch(db, user, irn)
     try:
         content = await tender_library.fetch_document(
-            feed, irn, doc_id, tenant=str(user.tenant_id), tenant_cap=cap, size=doc.get("size_bytes"))
+            feed, irn, doc_id, **budget, size=doc.get("size_bytes"))
     except (TenderFeedError, KeyError, ValueError) as exc:
         if not isinstance(exc, TenderFeedError):
             exc = TenderFeedError(502, "download_failed", "The document could not be downloaded. Try again shortly.")
@@ -641,7 +686,7 @@ async def download_tender_documents(irn: str = IRN, partial: bool = False, db: A
     docs = [d for d in t.get("documents") or [] if d.get("id") is not None][:MAX_ZIP_DOCS]
     if not docs:
         raise HTTPException(status_code=404, detail="This tender has no documents to download.")
-    access, cap = await _before_fetch(db, user, irn)
+    access, budget = await _before_fetch(db, user, irn)
 
     fd, path = tempfile.mkstemp(suffix=".zip")
     os.close(fd)
@@ -655,7 +700,7 @@ async def download_tender_documents(irn: str = IRN, partial: bool = False, db: A
                 names.add(name)
                 try:
                     content = await tender_library.fetch_document(
-                        feed, irn, d["id"], tenant=str(user.tenant_id), tenant_cap=cap, size=d.get("size_bytes"))
+                        feed, irn, d["id"], **budget, size=d.get("size_bytes"))
                 except (TenderFeedError, KeyError, ValueError) as exc:
                     logger.warning("discovery_zip_doc_failed", irn=irn, doc=d.get("id"), error=str(exc))
                     content = None

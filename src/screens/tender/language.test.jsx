@@ -68,6 +68,13 @@ describe('a notice in another language', () => {
     expect(stageState('read', { ...t, unlocked: [] }).text).toBe('Waiting for you');
   });
 
+  it('says that a tender brought in from the free read is not read yet', () => {
+    const t = toTender({ id: 't4', status: 'trial', documents: [{ status: 'queued' }] });
+    expect([t.processing, t.failed, t.unlocked]).toEqual([false, false, []]);
+    expect(nextAction(t)).toMatchObject({ key: 'read', costKey: 'read' });
+    expect(stageState('read', t).text).toBe('Not read yet');
+  });
+
   it('shows nothing on an ordinary tender', () => {
     const t = toTender({ id: 't3', status: 'ready' });
     expect([t.language, t.costs, t.needsLanguage]).toEqual([null, null, false]);

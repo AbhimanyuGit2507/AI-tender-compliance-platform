@@ -22,7 +22,7 @@ async def test_market_intel_cache_and_team_workflow():
     user_id = uuid.uuid4()
     other_user_id = uuid.uuid4()
     tender_id = uuid.uuid4()
-    cache_key = "awards:winner:TestState:all"
+    cache_key = "awards:winner:teststate:all"
 
     async with sf() as db:
         db.add(Tenant(id=tenant_id, name="Team Alpha", credit_balance=50))

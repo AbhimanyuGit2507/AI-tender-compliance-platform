@@ -1,10 +1,13 @@
 import { useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
 import { Copy, UserPlus } from 'lucide-react';
 import { Badge, Button, Dialog, ErrorState, Field, Notice, SkeletonList, useToast } from '../../ui';
 import {
   ROLE, useChangeRole, useInvite, useLeaveCompany, useRemoveMember, useResendInvite, useRevokeInvite, useTeam,
 } from '../../data/platform';
 import { formatDate } from '../../lib/format';
+import api from '../../services/api';
+import { ConfirmDialog } from '../billing/WelcomeCredits';
 import '../screens.css';
 import '../platform.css';
 
@@ -84,7 +87,9 @@ function InviteForm({ onSent }) {
     if (!email.trim()) return;
     invite.mutate({ email: email.trim(), role }, { onSuccess: (r) => { setEmail(''); onSent(r); } });
   };
+  const unconfirmed = invite.error?.code === 'email_not_verified';
   return (
+    <>
     <form className="stack-sm" onSubmit={submit}>
       <div className="inline-form">
         <Field label="Invite by email">
@@ -95,8 +100,24 @@ function InviteForm({ onSent }) {
         </Field>
         <Button type="submit" variant="primary" icon={UserPlus} loading={invite.isPending} disabled={!email.trim()}>Invite</Button>
       </div>
-      {invite.isError && <Notice tone="fail">{invite.error.message}</Notice>}
+      {invite.isError && !unconfirmed && <Notice tone="fail">{invite.error.message}</Notice>}
     </form>
+    {unconfirmed && <ConfirmFirst message={invite.error.message} onConfirmed={invite.reset} />}
+    </>
+  );
+}
+
+function ConfirmFirst({ message, onConfirmed }) {
+  const [sentTo, setSentTo] = useState(null);
+  const send = useMutation({ mutationFn: () => api.sendConfirmCode(), onSuccess: (r) => setSentTo(r.email) });
+  return (
+    <>
+      <Notice tone="warn" action={<Button size="sm" loading={send.isPending} onClick={() => send.mutate()}>Send code</Button>}>
+        {message}
+        {send.isError && <span className="field-error" role="alert"> {send.error.message}</span>}
+      </Notice>
+      {sentTo && <ConfirmDialog email={sentTo} onConfirmed={onConfirmed} onClose={() => setSentTo(null)} />}
+    </>
   );
 }
 

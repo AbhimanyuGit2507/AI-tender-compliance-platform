@@ -198,7 +198,8 @@ class WhatsAppService:
         if template_name not in WHATSAPP_TEMPLATES:
             return {"success": False, "status": "unknown_template", "error": f"Unknown template: {template_name}"}
 
-        str_params = [str(p or "")[:PARAM_MAX] for p in params]
+        # A line break, a tab or a run of spaces (portal titles have them) makes Meta refuse the whole message.
+        str_params = [" ".join(str(p or "").split())[:PARAM_MAX] for p in params]
         provider = (self.settings.whatsapp_provider or "disabled").lower()
         info = self.readiness()
 

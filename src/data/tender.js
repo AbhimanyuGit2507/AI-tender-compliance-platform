@@ -25,11 +25,12 @@ export function toTender(t) {
   const status = (t.status || 'pending').toLowerCase();
   const processing = ['pending', 'queued', 'processing'].includes(status);
   const needsLanguage = status === 'needs_language'; // waits for the user's answer about the notice's language
+  const notRead = status === 'trial'; // brought in from the free read without an account: only a preview exists
   const failed = ['error', 'failed', 'invalid_document'].includes(status) || Boolean(s.is_invalid_doc) || Boolean(s.extraction_failed);
   const unlocked = Array.isArray(t.unlocked_stages)
     ? t.unlocked_stages
     : [
-        !processing && !failed && !needsLanguage ? 'read' : null,
+        !processing && !failed && !needsLanguage && !notRead ? 'read' : null,
         (t.compliance_results || []).length ? 'eligibility' : null,
         (t.generated_documents || []).length ? 'bid_file' : null,
       ].filter(Boolean);
@@ -51,6 +52,7 @@ export function toTender(t) {
     readsAhead: t.reads_ahead || 0,
     failed,
     needsLanguage,
+    notRead,
     language: t.language || null,
     costs: t.costs || null, // of this tender: the paid stages cost more with language support
     failureReason: s.error || s.reason || s.import_error || null,
@@ -82,6 +84,7 @@ export function nextAction(t) {
   if (!t) return null;
   if (t.processing) return { key: 'wait', label: 'Reading tender…' };
   if (t.needsLanguage) return { key: 'language', label: 'Choose language' };
+  if (t.notRead) return { key: 'read', label: 'Read this tender', costKey: 'read' };
   if (t.failed) return { key: 'reupload', label: 'Upload again' };
   if (t.noConditions && !t.unlocked.includes('bid_file')) return null; // the Eligibility tab says what to do
   if (!t.unlocked.includes('eligibility') && !t.noConditions) return { key: 'eligibility', label: 'Check eligibility', costKey: 'eligibility' };

@@ -150,6 +150,25 @@ describe('team in settings', () => {
     expect(await screen.findByText('https://app.test/invite?token=zz')).toBeInTheDocument();
     expect(sent('POST /api/team/invites')[0].body).toEqual({ email: 'x@y.in', role: 'viewer' });
   });
+  it('lets a person whose email is not confirmed confirm it where they invite', async () => {
+    let confirmed = false;
+    serve({
+      'GET /api/team/members': { your_role: 'admin', can_manage: true, members, invites: [] },
+      'POST /api/team/invites': () => (confirmed ? { id: 'n1', email: 'x@y.in', role: 'member', email_sent: true, accept_url: 'https://app.test/i' }
+        : [403, { code: 'email_not_verified', message: 'Confirm your email first. Then invite people.' }]),
+      'POST /api/auth/email/send-code': { email: 'a@b.in' },
+      'POST /api/auth/email/confirm': () => { confirmed = true; return { credits_added: 0 }; },
+    });
+    renderWithProviders(<Team company="Apna Infra" />);
+    await userEvent.type(await screen.findByLabelText('Invite by email'), 'x@y.in');
+    await userEvent.click(screen.getByRole('button', { name: 'Invite' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Send code' }));
+    await userEvent.type(await screen.findByLabelText('Code'), '654321{Enter}');
+    await waitFor(() => expect(screen.queryByText(/Confirm your email first/)).toBeNull());
+    expect(sent('POST /api/team/invites')).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Invite' }));
+    expect(await screen.findByText('Invite sent to x@y.in.')).toBeInTheDocument();
+  });
   it('gives a member no management controls', async () => {
     serve({ 'GET /api/team/members': { your_role: 'member', can_manage: false, members: members.map((m) => ({ ...m, is_you: m.user_id === 'u2' })), invites: [] } });
     renderWithProviders(<Team company="Apna Infra" />);

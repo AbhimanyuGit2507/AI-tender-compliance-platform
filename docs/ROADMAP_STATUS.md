@@ -1,6 +1,6 @@
 # BidBharo roadmap status
 
-Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-27.
+Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-28.
 
 ## Business rules (decided)
 
@@ -45,11 +45,21 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-27.
 | A tender deleted before any of its files was read gives its read back (credits, or the free read), and its queued files are not read | Nobody pays for a read that was never delivered. |
 | An import that brings no tender notice is refunded, even when a BOQ arrived. We wait about 7 minutes for the portal first, and the import can be repeated into the same tender | A BOQ alone has no dates, amounts or conditions. |
 | The first eligibility check is refused without a charge (409 `tender_not_ready`, `no_conditions`) while the tender is unread or states no condition. Repeating a paid check always works | There is nothing to check, so nothing to pay for. |
+| New dates, EMD, estimate and tender fee in a corrigendum are also found by rule (`services/corrigendum_rules.py`), and an AI answer that is no list of changes is asked again. If the file could not be checked in full, it says so and the eligibility answer stays open | "No changes found" must never mean "the AI did not answer". |
+| Accepting "this tender is cancelled" sets the tender to Cancelled, stops its reminders and makes the EMD due back | The money must be asked for. |
+| A file of the tender that was not read keeps the eligibility answer open and is named there | Conditions can stand in it. |
+| "Replace BOQ" replaces, and the same BOQ in two files counts once. Typed rates move to the new lines. Two different lots are both kept | A price counted twice loses the bid. |
 | A corrigendum is compared only after every notice of the tender has been read | Otherwise accepting a change leaves the old condition active. |
 | One tap confirms only the details that are complete, replace nothing already saved, and are not contradicted by another paper; the rest are confirmed one by one | Setup must be quick, but a doubtful figure must still be looked at. |
 | We never make up a company name. Without one, Today asks for it | It is printed on bid papers. |
 | Every open payment order of the last 7 days is checked with Razorpay every 10 minutes (`services/open_orders.py`), and "your payment didn't finish" is never sent for an order that may be paid | A closed window or a lost webhook must not cost anyone their credits. |
 | Final check before submission is included in the bid file stage | One price for "ready to submit"; no surprise add-ons. |
+| The free read without an account shows a date, an amount, an authority or a requirement only when the notice says it (`services/guest_read.py`). When the AI does not answer, the rules' dates and amounts are shown, the missing part is named and the free read is given back. A file that is no tender does not use it up | It is the first thing a new customer sees, and it must be as careful as the paid read. |
+| A visitor's tender is read in full as soon as they have an account, with the free read of the day. If that is used, the tender page offers the read with its price (`services/read_start.py`) | Nobody pays without saying yes, and nobody finds a tender that never opens. |
+| Our copy of a portal tender is deleted 60 days after it was last looked at, unless a company bought its documents or brought it in | Bought files must stay when the portal takes the tender down. |
+| Companies of one person that never bought credits share one daily allowance of searches | Otherwise adding companies would multiply what we pay. |
+| A returned annual pass ends that pass, and a renewal that waited behind it starts at once. Credits that had already expired are not taken again from other packs | A refund returns exactly what was bought. |
+| The same work typed and read from its certificate is one work: confirming the paper replaces the typed one | Counted twice it could meet a condition that asks for two works. |
 
 ## Week 0: emergency (ops, owner: you)
 

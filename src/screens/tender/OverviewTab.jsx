@@ -38,7 +38,7 @@ const period = (years) => { const { unit, n } = periodOf(Number(years)); return 
 const FACTS = [
   { key: 'closing_at', label: msg('Bid closes'), has: (t, s) => t.closingAt || s.closing_date_text },
   { key: 'estimated_value_inr', label: msg('Estimated value'), has: (t) => t.value },
-  { key: 'emd_inr', label: msg('EMD'), has: (t) => t.emd },
+  { key: 'emd_inr', label: msg('EMD'), has: (t) => t.emd != null },
   { key: 'tender_fee_inr', label: msg('Tender fee'), has: (t, s) => s.tender_fee_display || s.tender_fee_inr },
   { key: 'pbg_percent', label: msg('Performance security'), has: (t) => t.pbgPercent },
   { key: 'publish_date', label: msg('Published'), has: (t, s) => s.publish_date },
@@ -191,7 +191,7 @@ function Overview({ t }) {
           <div className="panel-head"><h2>{tx('Money')}</h2></div>
           <dl className="kv">
             <dt>{tx('Estimated value')}</dt><dd>{orUnclear(t.value, note('estimated_value', 'estimated_value_inr'), money)}<FactCite c={cites.estimated_value} /><FactNote text={note('estimated_value', 'estimated_value_inr')} /></dd>
-            <dt><Term k="emd">{tx('EMD')}</Term></dt><dd>{orUnclear(t.emd, note('emd', 'emd_inr'), money)}<FactCite c={cites.emd} /> <EmdLink t={t} /><FactNote text={note('emd', 'emd_inr')} /></dd>
+            <dt><Term k="emd">{tx('EMD')}</Term></dt><dd>{t.emd === 0 ? tx('Nil') : orUnclear(t.emd, note('emd', 'emd_inr'), money)}<FactCite c={cites.emd} /> <EmdLink t={t} /><FactNote text={note('emd', 'emd_inr')} /></dd>
             <dt>{tx('Tender fee')}</dt><dd>{s.tender_fee_display || (s.tender_fee_inr ? money(s.tender_fee_inr) : val(said('tender_fee_inr')))}<FactCite c={cites.tender_fee} /><FactNote text={note('tender_fee', 'tender_fee_inr')} /></dd>
             <dt><Term k="pbg">{tx('Performance security')}</Term></dt><dd>{t.pbgPercent ? tx('{pbgPercent}% of contract value', { pbgPercent: t.pbgPercent }) : val(said('pbg_percent'))}<FactCite c={cites.pbg} /></dd>
           </dl>

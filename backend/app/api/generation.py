@@ -115,6 +115,7 @@ async def _compile(tender: Tender, body: DocumentGenerateRequest, db: AsyncSessi
         raise HTTPException(status_code=422, detail="Unknown document type.")
     inputs = await service.load_inputs(db, user.tenant_id, tender)
     row = await service.get_pack(db, user.tenant_id, tender.id, create=True)
+    await db.commit()  # the drafts take a minute: until then nobody could delete the tender
     try:
         errors = await service.make(db, inputs, row, get_llm_router(), dict(body.custom_fields or {}), only)
     except bidpack.BadAnswer as exc:
@@ -396,7 +397,10 @@ async def _suggestions(view: service.View, user: CurrentUser, db: AsyncSession) 
         if failed:
             return [shield.Check(**c) for c in checks]
         kept = {"digest": digest, "checks": checks}
-        view.row.sources_jsonb = {**view.sources, "suggestions": kept}
+        made = view.row.compiled_at
+        await db.refresh(view.row, with_for_update=True)
+        if view.row.compiled_at == made:  # not made again while the AI compared
+            view.row.sources_jsonb = {**(view.row.sources_jsonb or {}), "suggestions": kept}
         await db.commit()
     return [shield.Check(**c) for c in kept["checks"]]
 

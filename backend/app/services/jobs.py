@@ -22,6 +22,7 @@ import random
 import os
 import socket
 import uuid
+import weakref
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Awaitable, Callable
@@ -43,6 +44,7 @@ KIND_COMPANY_PAPER = "company_paper"
 STALE_RUNNING_SECONDS = 90  # a live job refreshes its lock every HEARTBEAT_SECONDS
 HEARTBEAT_SECONDS = 20
 MAINTENANCE_SECONDS = 30
+FINISH_RETRY_SECONDS = (1, 5, 15)  # the heartbeat keeps the lock for STALE_RUNNING_SECONDS meanwhile
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_RETRY_WAIT_SECONDS = 900
 
@@ -192,6 +194,7 @@ RETURNING id, kind, payload, attempts, max_attempts
 
 
 _gates: dict[tuple[int, str], asyncio.Semaphore] = {}
+_claim_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 
 
 def _gate(kind: str):
@@ -217,8 +220,9 @@ async def _claim(worker_id: str, tender_id: uuid.UUID | None = None, kinds: tupl
     if kinds:
         extra += " AND kind = ANY(:kinds)"
         params["kinds"] = list(kinds)
-    if _gate(KIND_COMPANY_PAPER).locked():  # a second paper would hold a worker that a tender could use
-        extra += f" AND kind <> '{KIND_COMPANY_PAPER}'"
+    for limited in (KIND_INGEST_DOCUMENT, KIND_COMPANY_PAPER):
+        if _gate(limited).locked():  # one more would only hold a worker while it waits its turn; other work can use it
+            extra += f" AND kind <> '{limited}'"
     async with _session() as db:
         row = (await db.execute(text(_CLAIM_SQL.format(extra=extra)), params)).first()
         await db.commit()
@@ -241,9 +245,17 @@ async def _heartbeat(job_id: uuid.UUID, worker_id: str) -> None:
 
 async def _finish(job_id: uuid.UUID, worker_id: str, sql: str, **params) -> None:
     """Update the job only while this worker still owns it (recovery may have handed it to another)."""
-    async with _session() as db:
-        await db.execute(text(sql), {"id": job_id, "w": worker_id, **params})
-        await db.commit()
+    for wait in (*FINISH_RETRY_SECONDS, None):
+        try:
+            async with _session() as db:
+                await db.execute(text(sql), {"id": job_id, "w": worker_id, **params})
+                await db.commit()
+            return
+        except Exception as exc:  # the database is restarting: finished work must not be taken for a dead worker's
+            if wait is None:
+                raise
+            logger.warning("job_finish_retry", job_id=str(job_id), error=str(exc)[:200])
+            await asyncio.sleep(wait)
 
 
 async def _run_failure_hook(kind: str, payload: dict[str, Any], error: str) -> None:
@@ -264,9 +276,20 @@ def retry_delay(attempt: int, base_seconds: float) -> float:
 async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
                   kinds: tuple[str, ...] | None = None) -> bool:
     """Claim and run one runnable job (optionally only one tender's, or only some kinds). False if none."""
-    row = await _claim(worker_id, tender_id, kinds)
-    if row is None:
-        return False
+    # Claiming and taking the place at the gate are one step, so two workers cannot both take the last place.
+    async with _claim_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock()):
+        row = await _claim(worker_id, tender_id, kinds)
+        if row is None:
+            return False
+        gate = _gate(row[1])
+        await gate.__aenter__()
+    try:
+        return await _run_claimed(worker_id, row)
+    finally:
+        await gate.__aexit__(None, None, None)
+
+
+async def _run_claimed(worker_id: str, row) -> bool:
     job_id, kind, payload, attempt, max_attempts = row
     ctx = JobContext(job_id, kind, attempt, max_attempts)
     log = logger.bind(job_id=str(job_id), kind=kind, attempt=attempt, max_attempts=max_attempts)
@@ -275,8 +298,7 @@ async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
     try:
         if handler is None:
             raise RuntimeError(f"No handler registered for job kind '{kind}'")
-        async with _gate(kind):
-            await handler.run(payload, ctx)
+        await handler.run(payload, ctx)
     except asyncio.CancelledError:
         # Shutdown mid-run: hand the job back without spending the attempt.
         await asyncio.shield(_finish(
@@ -493,9 +515,10 @@ register("daily_lifecycle", _run_daily_lifecycle)
 
 
 async def _run_guest_cleanup(payload: dict[str, Any], ctx: JobContext) -> None:
-    from app.services.guest_cleanup import remove_empty_guests, remove_unclaimed_uploads
+    from app.services.guest_cleanup import remove_empty_guests, remove_old_work, remove_unclaimed_uploads
     await remove_unclaimed_uploads()
     await remove_empty_guests()
+    await remove_old_work()
 
 
 async def _run_weekly_summary(payload: dict[str, Any], ctx: JobContext) -> None:

@@ -100,7 +100,8 @@ function Find() {
   };
   const feed = useDiscoveryFeed(apiFilters);
   const first = feed.data?.pages?.[0];
-  const items = (feed.data?.pages || []).flatMap((p) => p.feed || []);
+  // New tenders push others onto the next page while someone reads: each is shown once.
+  const items = [...new Map((feed.data?.pages || []).flatMap((p) => p.feed || []).map((t) => [t.external_id, t])).values()];
   const changed = Object.keys(DEFAULTS).some((k) => filters[k] !== DEFAULTS[k]);
 
   return (
@@ -166,6 +167,11 @@ function Find() {
           ) : (
             <ErrorState error={feed.error} onRetry={feed.refetch} />
           )
+        ) : items.length === 0 && feed.hasNextPage ? (
+          <EmptyState icon={FileSearch} title="None of these look like a fit so far"
+            actions={<><Button variant="primary" onClick={() => feed.fetchNextPage()} loading={feed.isFetchingNextPage}>Check more tenders</Button><Button onClick={() => setFilter('fit', '')}>Show all tenders</Button></>}>
+            We compared the first {feed.data.pages.length === 1 ? 'page' : `${feed.data.pages.length} pages`} of {first.total_count?.toLocaleString('en-IN')} open tenders with your turnover and works. There are more to check.
+          </EmptyState>
         ) : items.length === 0 ? (
           <EmptyState icon={FileSearch} title="No open tenders match these filters" actions={changed && <Button onClick={reset}>Clear filters</Button>}>
             Try another state, a wider closing date, or fewer words in the search.

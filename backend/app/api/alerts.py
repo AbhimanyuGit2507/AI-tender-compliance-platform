@@ -170,14 +170,13 @@ class PreviewRequest(BaseModel):
 @router.post("/preview")
 async def preview_alert(body: PreviewRequest, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_registered_user)):
     """What came out in the last 7 days that this alert would have sent."""
-    from app.api.discovery import _browse_cap, _feed_http_error, _load_vault_profile, _require_feed
+    from app.api.discovery import _browse_budget, _feed_http_error, _load_vault_profile, _require_feed
     from app.services.tender_feed import TenderFeedError
     feed = _require_feed()
     search = SavedSearch(id=uuid.uuid4(), name="preview", filters=body.filters, seen_irns=[], last_run_at=None)
     try:
         items, more = await alerts_svc.select_new_matches(
-            feed, search, await _load_vault_profile(db, user.tenant_id), tenant=str(user.tenant_id),
-            tenant_cap=await _browse_cap(db, user.tenant_id))
+            feed, search, await _load_vault_profile(db, user.tenant_id), **await _browse_budget(db, user.tenant_id))
     except TenderFeedError as exc:
         raise _feed_http_error(exc) from exc
     return {"count": len(items) + more, "too_many": more >= alerts_svc.MORE_IS_TOO_MANY,

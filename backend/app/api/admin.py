@@ -34,11 +34,13 @@ from app.models import (
     NewsletterSubscriber,
     SubscriptionPlan,
     Tenant,
+    TenantMembership,
     Tender,
     User,
 )
 from app.services import credits as credits_svc
 from app.services.audit_service import log_audit_event
+from app.services.memberships import people_by_company, works_in
 from app.services.messages import campaigns
 from app.services.messages.control import get_control, is_on
 from app.services.messages.segments import SEGMENTS
@@ -96,9 +98,17 @@ _REAL_TENANT = """NOT (EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AN
      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND NOT u.is_anonymous))"""
 
 
+# What we kept of a paid order: refunded and disputed money is not revenue (a dispute that we win counts again).
+_KEPT_INR = """(o.amount_inr - LEAST(o.amount_inr, COALESCE((SELECT SUM(r.amount_paise) FROM payment_reversals r
+     WHERE r.payment_id = o.payment_id AND r.status = 'applied'), 0) / 100.0))"""
+_FEED_COST = "provider IN ('itr_feed', 'itr_awards', 'itr')"  # tender feed and award lookups; the rest of llm_calls is AI
+_IST = "interval '5 hours 30 minutes'"
+
+
 async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None = None) -> dict[str, Any]:
     """
-    Business KPIs from money and ledger facts only. Revenue = paid, non-demo Razorpay orders.
+    Business KPIs from money and ledger facts only. Revenue = paid, non-demo Razorpay orders, less what was refunded
+    or disputed.
     Stage counts = distinct (tenant, tender) with a debit or daily-free ledger key (refunded debits are re-keyed
     to refunded:, so they drop out). tenant_ids scopes every figure (tests); None = whole platform.
     """
@@ -113,10 +123,11 @@ async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None 
         f"SELECT count(*), count(*) FILTER (WHERE t.is_active) FROM tenants t WHERE {_REAL_TENANT}"
         + scope("t.id"))).one()
     paid = "status = 'paid' AND mode <> 'demo'" + scope("tenant_id")
-    orders, revenue, paying = (await q(
-        f"SELECT count(*), COALESCE(SUM(amount_inr), 0), count(DISTINCT tenant_id) FROM payment_orders WHERE {paid}"
+    orders, billed, revenue, paying = (await q(
+        f"SELECT count(*), COALESCE(SUM(amount_inr), 0), COALESCE(SUM({_KEPT_INR}), 0), "
+        f"count(DISTINCT tenant_id) FILTER (WHERE {_KEPT_INR} > 0) FROM payment_orders o WHERE {paid}"
     )).one()
-    revenue_30d = (await q(f"SELECT COALESCE(SUM(amount_inr), 0) FROM payment_orders WHERE {paid} "
+    revenue_30d = (await q(f"SELECT COALESCE(SUM({_KEPT_INR}), 0) FROM payment_orders o WHERE {paid} "
                            "AND paid_at >= :since", since=since)).scalar_one()
     stage_rows = (await q(
         "SELECT stage, count(DISTINCT (tenant_id, tender_id)) FROM ("
@@ -161,7 +172,7 @@ async def platform_metrics(db: AsyncSession, tenant_ids: list[uuid.UUID] | None 
         "revenue_inr_incl_gst": revenue,
         "revenue_30d_inr_incl_gst": int(revenue_30d or 0),
         "paid_orders": int(orders or 0),
-        "avg_order_value_inr": round(revenue / orders, 2) if orders else 0.0,
+        "avg_order_value_inr": round(int(billed) / orders, 2) if orders else 0.0,
         "paying_tenants": int(paying or 0),
         "tenants_total": int(tenants_total or 0),
         "tenants_active": int(tenants_active or 0),
@@ -212,7 +223,9 @@ async def list_admin_tenants(
     Searchable, paginated directory of all contractor entities on the platform.
     """
     offset = (page - 1) * limit
-    stmt = select(Tenant).order_by(desc(Tenant.created_at))
+    guests = select(User.id).where(User.tenant_id == Tenant.id, User.is_anonymous.is_(True)).exists() & ~select(
+        User.id).where(User.tenant_id == Tenant.id, User.is_anonymous.is_(False)).exists()
+    stmt = select(Tenant).where(~guests).order_by(desc(Tenant.created_at))  # as in the figures: a guest is not a customer
 
     if plan:
         stmt = stmt.where(Tenant.plan_tier == plan)
@@ -223,21 +236,16 @@ async def list_admin_tenants(
         stmt = stmt.where(Tenant.is_active == False)
 
     if q.strip():
-        search_term = f"%{q.strip().lower()}%"
-        # Join with users to allow searching by email
-        stmt = (
-            stmt.outerjoin(User, User.tenant_id == Tenant.id)
-            .where(
-                or_(
-                    func.lower(Tenant.name).like(search_term),
-                    func.lower(User.email).like(search_term),
-                )
-            )
-            .distinct()
-        )
+        wanted = q.strip().lower()
+        stmt = stmt.where(or_(
+            func.lower(Tenant.name).contains(wanted, autoescape=True),
+            Tenant.id.in_(select(User.tenant_id).where(func.lower(User.email).contains(wanted, autoescape=True))),
+            Tenant.id.in_(select(TenantMembership.tenant_id).join(User, User.id == TenantMembership.user_id)
+                          .where(func.lower(User.email).contains(wanted, autoescape=True))),
+        ))
 
     # Count total
-    count_stmt = select(func.count(func.distinct(Tenant.id))).select_from(stmt.subquery())
+    count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
     total_res = await db.execute(count_stmt)
     total_count = total_res.scalar() or 0
 
@@ -247,17 +255,9 @@ async def list_admin_tenants(
 
     # Batch owner lookups and tender counts (eliminates N+1 per tenant row)
     tenant_ids = [t.id for t in tenants]
-    owners_by_tenant: dict[uuid.UUID, User] = {}
+    owners_by_tenant = {tid: people[0] for tid, people in (await people_by_company(db, tenant_ids)).items() if people}
     tender_counts: dict[uuid.UUID, int] = {}
     if tenant_ids:
-        u_res = await db.execute(
-            select(User)
-            .where(User.tenant_id.in_(tenant_ids))
-            .order_by(User.tenant_id, User.created_at)
-        )
-        for u in u_res.scalars().all():
-            if u.tenant_id not in owners_by_tenant:
-                owners_by_tenant[u.tenant_id] = u
         tc_res = await db.execute(
             select(Tender.tenant_id, func.count(Tender.id))
             .where(Tender.tenant_id.in_(tenant_ids))
@@ -306,8 +306,10 @@ async def get_admin_tenant_dossier(
         raise HTTPException(status_code=404, detail="Tenant not found")
 
     # Users
-    users_res = await db.execute(select(User).where(User.tenant_id == tenant_id))
+    users_res = await db.execute(select(User).where(works_in(tenant_id)).order_by(User.created_at))
     users = users_res.scalars().all()
+    roles = dict((await db.execute(select(TenantMembership.user_id, TenantMembership.role)
+                                   .where(TenantMembership.tenant_id == tenant_id))).all())
 
     # Company Facts (Turnover, Net Worth, GSTIN)
     facts_res = await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant_id))
@@ -353,7 +355,7 @@ async def get_admin_tenant_dossier(
             {
                 "id": str(u.id),
                 "email": u.email,
-                "role": u.role,
+                "role": u.role if u.tenant_id == tenant_id else roles.get(u.id),  # their role here, not in their own company
                 "display_name": u.display_name,
                 "email_verified": bool(u.email_verified),
                 "is_anonymous": bool(u.is_anonymous),
@@ -871,7 +873,7 @@ async def get_admin_cost_analytics(
                 "SELECT count(*), "
                 "COALESCE(SUM(cost_inr), 0), "
                 "COALESCE(SUM(baseline_cost_inr), 0), "
-                "COALESCE(SUM(CASE WHEN provider = 'itr_feed' THEN cost_inr ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN " + _FEED_COST + " THEN cost_inr ELSE 0 END), 0), "
                 "COALESCE(SUM(input_tokens), 0), "
                 "COALESCE(SUM(output_tokens), 0), "
                 "COALESCE(SUM(CASE WHEN downgraded THEN 1 ELSE 0 END), 0), "
@@ -915,7 +917,7 @@ async def get_admin_cost_analytics(
         (
             await db.execute(
                 text(
-                    "SELECT COALESCE(SUM(amount_inr), 0) FROM payment_orders "
+                    f"SELECT COALESCE(SUM({_KEPT_INR}), 0) FROM payment_orders o "
                     "WHERE status = 'paid' AND mode <> 'demo' AND paid_at >= :ws"
                 ),
                 {"ws": window_start},
@@ -930,9 +932,9 @@ async def get_admin_cost_analytics(
     cost_series_rows = (
         await db.execute(
             text(
-                f"SELECT date_trunc('{trunc_unit}', created_at) AS bucket, "
+                f"SELECT date_trunc('{trunc_unit}', created_at + {_IST}) AS bucket, "
                 "COALESCE(SUM(cost_inr), 0), "
-                "COALESCE(SUM(CASE WHEN provider = 'itr_feed' THEN cost_inr ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN " + _FEED_COST + " THEN cost_inr ELSE 0 END), 0), "
                 "COALESCE(SUM(baseline_cost_inr - cost_inr), 0), "
                 "count(DISTINCT tender_id) FILTER (WHERE tender_id IS NOT NULL), "
                 "COALESCE(SUM(CASE WHEN downgraded THEN 1 ELSE 0 END), 0) "
@@ -946,20 +948,21 @@ async def get_admin_cost_analytics(
     rev_series_rows = (
         await db.execute(
             text(
-                f"SELECT date_trunc('{trunc_unit}', paid_at) AS bucket, "
-                "COALESCE(SUM(amount_inr), 0) "
-                "FROM payment_orders WHERE status = 'paid' AND mode <> 'demo' AND paid_at >= :ws "
+                f"SELECT date_trunc('{trunc_unit}', paid_at + {_IST}) AS bucket, "
+                f"COALESCE(SUM({_KEPT_INR}), 0) "
+                "FROM payment_orders o WHERE status = 'paid' AND mode <> 'demo' AND paid_at >= :ws "
                 "GROUP BY bucket"
             ),
             {"ws": window_start},
         )
     ).all()
     rev_map = {r[0].isoformat()[:10]: float(r[1] or 0.0) for r in rev_series_rows if r[0]}
+    # A day with a sale and no cost is a day too.
+    spent_on = {r[0] for r in cost_series_rows}
+    rows = [*cost_series_rows, *((r[0], 0, 0, 0, 0, 0) for r in rev_series_rows if r[0] and r[0] not in spent_on)]
 
     series = []
-    for bucket, c_tot, c_itr, c_saved, t_cnt, d_cnt in cost_series_rows:
-        if not bucket:
-            continue
+    for bucket, c_tot, c_itr, c_saved, t_cnt, d_cnt in sorted((r for r in rows if r[0]), key=lambda r: r[0]):
         key = bucket.isoformat()[:10]
         label = (
             bucket.strftime("%d %b") if granularity == "day"

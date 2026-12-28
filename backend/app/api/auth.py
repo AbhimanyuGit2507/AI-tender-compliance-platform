@@ -45,7 +45,8 @@ from app.models import (
     User,
 )
 from app.services import credits as credits_svc
-from app.services import memberships
+from app.services import jobs, memberships, read_start
+from app.services.company_facts import valid_gstin
 from app.services.audit_service import get_tenant_audit_logs, log_audit_event
 from app.services.email_service import generate_otp_code, get_email_service
 from app.services.messages import consent
@@ -239,7 +240,7 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
 
     # No signup bonus yet: it is granted once the email is verified (OTP sign-in, Google, password reset).
 
-    if body.gstin:
+    if body.gstin and valid_gstin(body.gstin.strip().upper()):  # a mistyped one is left out: Company asks for it again
         gstin_fact = CompanyFact(
             id=uuid.uuid4(),
             tenant_id=tenant.id,
@@ -769,6 +770,7 @@ async def migrate_anonymous_session(
             message="No anonymous session or guest tender found to migrate.",
         )
 
+    brought: list[Tender] = []
     for src_id in source_tenant_ids:
         if src_id == current_user.tenant_id:
             continue
@@ -777,6 +779,7 @@ async def migrate_anonymous_session(
         tenders = tenders_res.scalars().all()
         for t in tenders:
             t.tenant_id = current_user.tenant_id
+            brought.append(t)
             migrated_count += 1
             if not primary_tender_id:
                 primary_tender_id = str(t.id)
@@ -801,7 +804,16 @@ async def migrate_anonymous_session(
                 .values(tenant_id=current_user.tenant_id)
             )
 
+    # The guest saw a preview. The full read starts by itself when it is free, and otherwise waits for the user's yes.
     await db.flush()
+    started = False
+    for t in brought:
+        if t.status == read_start.UNREAD:
+            read_start.keep_preview(t)
+            started = await read_start.start_if_free(db, t, current_user.user_id) or started
+    await db.commit()
+    if started:
+        jobs.wake()
 
     logger.info(
         "guest_session_migrated",

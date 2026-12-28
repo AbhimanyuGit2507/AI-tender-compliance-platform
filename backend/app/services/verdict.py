@@ -137,7 +137,7 @@ def _with_answer(ev: Evaluation, answer: dict | None) -> Evaluation:
 
 
 def assess(ctx: Context, all_facts: CompanyProfile | None = None, *, answers: dict[Any, dict] | None = None,
-           pending_changes: int = 0) -> Assessment:
+           pending_changes: int = 0, unread_files: tuple[str, ...] = ()) -> Assessment:
     answers = answers or {}
     rows = []
     evs = clause_choice.settle(ctx.requirements, [evaluate(req, ctx, all_facts) for req in ctx.requirements], ctx)
@@ -162,6 +162,10 @@ def assess(ctx: Context, all_facts: CompanyProfile | None = None, *, answers: di
                      "conditions there are not in this check.")
     if pending_changes:
         holds.append(f"A corrigendum has {pending_changes} change{'s' if pending_changes > 1 else ''} you have not accepted yet.")
+    if unread_files:
+        n = len(unread_files)
+        holds.append(f"We have not read {'these files' if n > 1 else 'this file'}: {', '.join(unread_files[:3])}{f' and {n - 3} more' if n > 3 else ''}. "
+                     "Conditions there are not in this check.")
     c = ctx.company
     kept = next((s for p in ctx.passages if (s := reserved_for_mse(p.text))), None)
     if kept and not (c.udyam and c.msme_category in ("micro", "small") and c.msme_activity != "trading") and not any(reserved_for_mse(req_text(r)) for r in ctx.requirements):
@@ -386,13 +390,14 @@ def suppose(c: CompanyProfile, w: WhatIf, bid_date: date | None, partner: bool) 
     return c
 
 
-def what_if(ctx: Context, all_facts: CompanyProfile | None, w: WhatIf, *, answers: dict | None = None, pending_changes: int = 0) -> dict:
-    now = assess(ctx, all_facts, answers=answers, pending_changes=pending_changes)
+def what_if(ctx: Context, all_facts: CompanyProfile | None, w: WhatIf, *, answers: dict | None = None, pending_changes: int = 0,
+            unread_files: tuple[str, ...] = ()) -> dict:
+    now = assess(ctx, all_facts, answers=answers, pending_changes=pending_changes, unread_files=unread_files)
     jv = jv_position(ctx)
     partner = w.has_partner and jv["available"] != "no"
     also = suppose(all_facts, w, ctx.tender.bid_date, partner) if all_facts is not None else None
     then = assess(replace(ctx, company=suppose(ctx.company, w, ctx.tender.bid_date, partner)), also, answers=answers,
-                  pending_changes=pending_changes)
+                  pending_changes=pending_changes, unread_files=unread_files)
     notes = []
     if w.has_partner:
         if not partner:
@@ -417,11 +422,12 @@ def what_if(ctx: Context, all_facts: CompanyProfile | None, w: WhatIf, *, answer
 _NOT_COMPANY = ("company_letterhead_config", "onboarding")
 
 
-def fingerprint(tender: Any, requirements: list[Any], facts: list[Any], docs: list[Any], pending_changes: int = 0) -> str:
+def fingerprint(tender: Any, requirements: list[Any], facts: list[Any], docs: list[Any], pending_changes: int = 0,
+                unread_files: tuple[str, ...] = ()) -> str:
     """Changes whenever anything the verdict depends on changes."""
     s = getattr(tender, "summary_jsonb", None) or {}
     data = [
-        ENGINE_VERSION, pending_changes,
+        ENGINE_VERSION, pending_changes, *([list(unread_files)] if unread_files else []),
         [str(getattr(tender, k, None)) for k in ("title", "authority", "estimated_value_inr", "emd_inr", "closing_at", "contract_period_years")],
         [str(s.get(k)) for k in ("procurement_kind", "tender_category", "publish_date", "read_coverage", "read_coverage_by_doc", "extraction_failed", "tender_fee_inr")],
         sorted([str(r.id), str(r.is_mandatory), str(r.numeric_value), str(r.citation_status)] for r in requirements),

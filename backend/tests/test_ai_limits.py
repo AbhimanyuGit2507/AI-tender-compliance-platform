@@ -268,3 +268,13 @@ def test_a_model_set_aside_is_used_only_when_it_is_the_only_one(groq):
     router._settings = router._settings.model_copy(update={"model_fallback_groq": "", "model_overflow_groq": ""})
     with lr.without_model(models[0]):
         assert router._groq_models(models[0]) == [models[0]]
+
+
+@pytest.mark.asyncio
+async def test_a_short_answer_leaves_no_room_for_long_reasoning(groq):
+    """On a large account the model reasoned at length and a company paper's answer of 1,500 tokens was cut off."""
+    server = SmallGroq()
+    router = groq(server)
+    await ask(router, "short", max_tokens=1500)
+    await ask(router, "long", max_tokens=5000)
+    assert [s["reasoning_effort"] for s in server.sent][0] == "low"

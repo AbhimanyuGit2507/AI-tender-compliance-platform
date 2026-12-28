@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.services.boq_parse import parse_workbook, read_workbook
+from app.services.boq_parse import boq_key, parse_workbook, read_workbook, same_boq, typed_rates
 from app.services.citations import RELOCATED, VERIFIED, PageIndex, normalize, verify, verify_fact_citations
 from app.services.clause_split import ClauseTracker, norm_ref, split_page
 from app.models import (
@@ -459,6 +459,15 @@ def asks_something(texts: list[str]) -> bool:
     return sum(len(_ASKS.findall(t or "")) for t in texts) >= 2
 
 
+async def hold_tender(db: AsyncSession, tender: Tender) -> None:
+    """
+    Take the tender as it stands now and hold it until the commit. Reading a file waits minutes for the AI, and
+    `summary_jsonb` is written whole: without this, a corrigendum accepted meanwhile is put back to the old value.
+    """
+    await db.flush()
+    await db.refresh(tender, with_for_update={"key_share": True})  # not in the way of rows that only point to the tender
+
+
 async def look_again(db: AsyncSession, tender: Tender) -> list[str]:
     """
     Look for the facts a tender still lacks on every page of its notice (services/second_look.py), for a tender read before
@@ -499,6 +508,9 @@ async def look_again(db: AsyncSession, tender: Tender) -> list[str]:
     if not engine.language:
         engine.reconcile_facts(facts, pages)
 
+    await hold_tender(db, tender)
+    summary = dict(tender.summary_jsonb or {})
+    known = {w.key: getattr(tender, w.key) if w.key in columns else summary.get(w.key) for w in second_look.WANTED}
     amended = set(summary.get("corrigendum_values") or {})
     new_cites = verify_fact_citations(facts.citations, PageIndex(pages))
     cites, filled = dict(summary.get("citations") or {}), []
@@ -566,9 +578,11 @@ class IngestionEngine:
         is_corrigendum: bool = False,
         on_progress: Any = None,
         external_pages: list[str] | None = None,
+        replace_boq: bool = False,
     ) -> dict[str, Any]:
         """
         Full ingestion pipeline for one uploaded document.
+        `replace_boq`: the user chose "Replace BOQ", so the lines of every BOQ uploaded before this file go.
         `external_pages`: per-page OCR text from the listing provider; fills scanned pages that have no text.
         Returns a summary dict suitable for the API response.
         Publishes real-time progress callbacks at 10%, 30%, 50%, 75%, 100%.
@@ -620,7 +634,7 @@ class IngestionEngine:
             elif zip_kind == "xlsx" or (fmt == "ole" and ext != ".doc"):
                 # BOQ path (xlsx or legacy BIFF .xls): extract + store boq_items, then short-circuit
                 boq_count = await self._ingest_boq(
-                    file_content, tenant_id, tender_id, doc_id, legacy_xls=(fmt == "ole")
+                    file_content, tenant_id, tender_id, doc_id, legacy_xls=(fmt == "ole"), replace=replace_boq
                 )
                 await self._update_doc_status(doc_id, "done", None if boq_count else BOQ_EMPTY_MSG)
                 _report("Analysis ready & readiness score calculation", 100)
@@ -774,7 +788,7 @@ class IngestionEngine:
             if sniff_format(file_content, filename) == "pdf":  # reading the text looked for tables on a few pages only
                 page_tables = await asyncio.to_thread(self._pdf_tables, file_content)
             tables = [(f"Page {n}", t.get("rows") or []) for n, found in enumerate(page_tables, start=1) for t in found]
-            await self._store_boq(parse_workbook(tables), tenant_id, tender_id, doc_id)
+            await self._store_boq(parse_workbook(tables), tenant_id, tender_id, doc_id, replace=replace_boq)
 
         # ── Step 10: Persist requirements ────────────────────────────
         req_count = 0
@@ -956,7 +970,7 @@ class IngestionEngine:
         tender = await self.db.get(Tender, tender_id)
         if tender is None:
             return
-        await self.db.refresh(tender)
+        await hold_tender(self.db, tender)
         summary = dict(tender.summary_jsonb or {})
         summary["read_coverage_by_doc"] = {**(summary.get("read_coverage_by_doc") or {}), str(doc_id): {"filename": filename, **coverage}}
         if not summary.get("read_coverage") or await _primary_doc_id(self.db, tender_id) == doc_id:
@@ -1160,25 +1174,59 @@ class IngestionEngine:
         tender_id: uuid.UUID,
         doc_id: uuid.UUID,
         legacy_xls: bool = False,
+        replace: bool = False,
     ) -> int:
         try:
             sheets = await asyncio.to_thread(read_workbook, content, legacy_xls)
         except OfficeFileTooLarge as exc:
             raise IngestionUserError(str(exc)) from exc
-        return await self._store_boq(parse_workbook(sheets), tenant_id, tender_id, doc_id)
+        return await self._store_boq(parse_workbook(sheets), tenant_id, tender_id, doc_id, replace=replace)
 
-    async def _store_boq(self, boq, tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid.UUID) -> int:
-        """Replace this file's BOQ lines; note on the tender whether bidders quote item rates or one percentage."""
-        await self.db.execute(delete(BOQItem).where(BOQItem.doc_id == doc_id))
-        self.db.add_all([BOQItem(
-            id=uuid.uuid4(), tenant_id=tenant_id, tender_id=tender_id, doc_id=doc_id, item_no=i.item_no,
-            description=clean_text(i.description), unit=i.unit, quantity=i.quantity, estimated_rate=i.estimated_rate, amount=i.amount,
-        ) for i in boq.items])
-        await self.db.flush()
+    async def _store_boq(self, boq, tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid.UUID, replace: bool = False) -> int:
+        """
+        Store this file's BOQ lines; note on the tender whether bidders quote item rates or one percentage. Lines of the same
+        BOQ in another file are not counted twice: the later file stands, and the rates the user typed move to its lines.
+        """
         tender = await self.db.get(Tender, tender_id)
-        if boq.items and boq.style and tender is not None:
-            tender.summary_jsonb = {**(tender.summary_jsonb or {}), "boq_style": boq.style}
-            await self.db.flush()
+        if tender is None:
+            return 0
+        await hold_tender(self.db, tender)
+        stored = (await self.db.execute(select(BOQItem).where(BOQItem.tender_id == tender_id).order_by(BOQItem.created_at))).scalars().all()
+        files = {d.id: d for d in (await self.db.execute(select(TenderDocument).where(TenderDocument.tender_id == tender_id))).scalars()}
+        replaced = set((tender.summary_jsonb or {}).get("boq_replaced") or [])
+        mine = files.get(doc_id)
+        gone: list[uuid.UUID] = []
+        if boq.items and mine is not None and str(doc_id) not in replaced:
+            for other in {i.doc_id for i in stored} - {doc_id}:
+                theirs = files.get(other)
+                before = theirs is None or _boq_age(theirs) < _boq_age(mine)
+                if (replace and before and theirs is not None and theirs.created_at < mine.created_at) or same_boq(
+                        boq.items, [i for i in stored if i.doc_id == other], revised=_is_revision(mine if before or theirs is None else theirs)):
+                    if not before:
+                        replaced.add(str(doc_id))
+                        break
+                    gone.append(other)
+        stands = str(doc_id) not in replaced
+        gone = gone if stands else []
+        old = [i for i in stored if i.doc_id == doc_id or i.doc_id in gone]
+        rates = typed_rates(old)
+        known = {boq_key(i) for i in old}
+        await self.db.execute(delete(BOQItem).where(BOQItem.tender_id == tender_id, BOQItem.doc_id.in_([doc_id, *gone])))
+        if stands:
+            self.db.add_all([BOQItem(
+                id=uuid.uuid4(), tenant_id=tenant_id, tender_id=tender_id, doc_id=doc_id, item_no=i.item_no,
+                description=clean_text(i.description), unit=i.unit, quantity=i.quantity, estimated_rate=i.estimated_rate, amount=i.amount,
+                quoted_rate=rates.get(boq_key(i)[:3], rates.get(boq_key(i)[1:3])),
+                is_modified_by_corrigendum=bool(gone) and _is_revision(mine) and boq_key(i) not in known,
+            ) for i in boq.items])
+        summary = dict(tender.summary_jsonb or {})
+        if gone or not stands:
+            summary["boq_replaced"] = sorted(replaced | {str(g) for g in gone})
+        if stands and boq.items and boq.style:
+            summary["boq_style"] = boq.style
+        if summary != (tender.summary_jsonb or {}):
+            tender.summary_jsonb = summary
+        await self.db.flush()
         return len(boq.items)
 
     # ── Multimodal OCR for scanned pages ─────────────────────────────
@@ -1831,6 +1879,7 @@ class IngestionEngine:
         tender = await self.db.get(Tender, tender_id)
         if tender is None:
             return
+        await hold_tender(self.db, tender)
         authoritative = not await self._tender_has_read(tender_id, doc_id, doc_category)
         again = authoritative and self.language and (tender.language_jsonb or {}).get("reread")
 
@@ -1955,6 +2004,15 @@ class IngestionEngine:
             ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             ".zip": "application/zip",
         }.get(ext, "application/octet-stream")
+
+
+def _is_revision(doc: TenderDocument) -> bool:
+    return doc.is_corrigendum or bool(re.search(r"corrig|addend|revis|amend|शुद्धि", doc.filename or "", re.I))
+
+
+def _boq_age(doc: TenderDocument) -> tuple:
+    """Which of two files with the same BOQ stands: the later one; of files sent together a revision, then the Excel sheet."""
+    return doc.created_at, _is_revision(doc), (doc.filename or "").lower().endswith((".xls", ".xlsx", ".xlsm"))
 
 
 async def _all_or_none(*jobs) -> list:
@@ -2107,11 +2165,14 @@ async def _run_corrigendum_detection(tenant_id: uuid.UUID, tender_id: uuid.UUID,
     from app.core.database import db_session
     from app.services.corrigendum_detector import detect_corrigendum_changes
 
-    note, count = None, 0
+    note, count, unchecked = None, 0, []
     try:
         async with db_session() as db:
-            count = await detect_corrigendum_changes(db, tenant_id, tender_id, doc_id, text)
-            if count == 0:
+            count = await detect_corrigendum_changes(db, tenant_id, tender_id, doc_id, text, unchecked)
+            if unchecked:  # the start of this sentence also keeps the eligibility answer open (services/eligibility.py)
+                note = ("Changes could not be detected in full (AI service unavailable). We list only the ones we are sure of. "
+                        "Read the corrigendum yourself, or upload it again later.")
+            elif count == 0:
                 note = "No specific changes could be identified in this corrigendum."
     except LLMUnavailableError:
         note = "Changes could not be detected (AI service unavailable). Re-upload the corrigendum later."
@@ -2229,6 +2290,7 @@ async def run_direct_ingestion(
     is_corrigendum: bool = False,
     final_attempt: bool = True,
     language: bool = False,
+    replace_boq: bool = False,
 ) -> dict[str, Any] | None:
     """
     Ingest one document (from the job queue, or from the Celery task).
@@ -2291,6 +2353,7 @@ async def run_direct_ingestion(
                 is_corrigendum=is_corrigendum,
                 on_progress=_progress_cb,
                 external_pages=external_pages,
+                replace_boq=replace_boq,
             )
 
             if result.get("waiting"):  # the file is in another language and the user is asked first: nothing was read or paid

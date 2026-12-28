@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.services import guest_read
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = structlog.get_logger(__name__)
@@ -88,6 +89,10 @@ async def _return_trial(fingerprint: str, settings) -> None:
             logger.warning("trial_slot_not_returned", error=str(exc))
 
 
+NOT_A_TENDER_DETAIL = {
+    "code": "not_a_tender",
+    "message": "This file doesn't look like a tender notice. Upload the NIT from the tender portal. Your free read is still available.",
+}
 FILE_UNREADABLE_DETAIL = {
     "code": "file_unreadable",
     "message": "We could not read any text in this PDF. It may be a scan or damaged. Your free read is still available.",
@@ -107,17 +112,19 @@ class TrialAnalysisResponse(BaseModel):
     tender_id: str | None = None        # guest Tender UUID created for this analysis
     anon_session_id: str | None = None  # secret binding the tender to this guest (treat like a token)
     filename: str
+    tender_title: str | None = None     # name of the work, when the NIT says it
     summary: str
+    partial: bool = False               # the AI did not answer: dates and amounts only, and the free read was given back
     key_requirements: list[str]
     requirements: list[dict] = []       # {"text", "page"}: page is where the NIT says it
     authority: str | None = None
     tender_ref: str | None = None
-    closing_date: str | None = None     # YYYY-MM-DD
+    closing_date: str | None = None     # YYYY-MM-DD, or with the time when the NIT gives one
     estimated_value: int | None = None  # rupees
     emd_amount: int | None = None       # rupees
     key_risks: list[str]
-    compliance_score: int  # 0-100
-    readiness_label: str  # "Strong" | "Conditional" | "Challenging"
+    compliance_score: int = 0  # no longer given: nobody can score a company we do not know. Kept for older pages.
+    readiness_label: str = "Conditional"
     page_count: int
     word_count_estimate: int
     cta_message: str
@@ -202,10 +209,14 @@ async def guest_analyze(
     # ── 3. Quick extraction + AI analysis; the slot goes back if it fails ──
     from app.services.llm_router import AI_UNAVAILABLE_DETAIL, LLMUnavailableError
     try:
-        result = await _run_quick_analysis(contents, file.filename, settings)
-        tender_id, anon_session_id = await _save_guest_tender(db, contents, file.filename, result)
+        read = await guest_read.read(contents)
+        tender_id, anon_session_id = await _save_guest_tender(db, contents, file.filename, read)
     except BaseException as exc:
         await _return_trial(fingerprint, settings)
+        if isinstance(exc, guest_read.NoText):
+            raise HTTPException(status_code=422, detail=FILE_UNREADABLE_DETAIL) from exc
+        if isinstance(exc, guest_read.NotATender):
+            raise HTTPException(status_code=422, detail=NOT_A_TENDER_DETAIL) from exc
         if isinstance(exc, LLMUnavailableError):
             raise HTTPException(status_code=503, detail=AI_UNAVAILABLE_DETAIL) from exc
         if isinstance(exc, HTTPException) or not isinstance(exc, Exception):
@@ -214,13 +225,15 @@ async def guest_analyze(
         raise HTTPException(status_code=500, detail={
             "code": "analysis_failed", "message": "Something went wrong on our side. Your free read is still available."}) from exc
 
+    if read.partial:  # only half of what was promised: the visitor may ask again
+        await _return_trial(fingerprint, settings)
     trial_id = uuid.uuid4().hex[:12]
     logger.info(
         "trial_analysis_complete",
         trial_id=trial_id,
         fingerprint=fingerprint,
         filename=file.filename,
-        score=result["compliance_score"],
+        partial=read.partial,
     )
 
     return TrialAnalysisResponse(
@@ -229,19 +242,19 @@ async def guest_analyze(
         tender_id=tender_id,
         anon_session_id=anon_session_id,
         filename=file.filename or "tender.pdf",
-        summary=result["summary"],
-        key_requirements=result["key_requirements"],
-        requirements=result["requirements"],
-        authority=result["facts"].get("authority"),
-        tender_ref=result["facts"].get("tender_ref"),
-        closing_date=result["facts"].get("closing_date"),
-        estimated_value=result["facts"].get("estimated_value"),
-        emd_amount=result["facts"].get("emd_amount"),
-        key_risks=result["key_risks"],
-        compliance_score=result["compliance_score"],
-        readiness_label=result["readiness_label"],
-        page_count=result["page_count"],
-        word_count_estimate=result["word_count_estimate"],
+        tender_title=read.title,
+        summary=read.summary,
+        partial=read.partial,
+        key_requirements=[r["text"] for r in read.requirements],
+        requirements=read.requirements,
+        authority=read.facts.get("authority"),
+        tender_ref=read.facts.get("tender_ref"),
+        closing_date=read.facts.get("closing_at") or read.facts.get("closing_date"),
+        estimated_value=read.facts.get("estimated_value"),
+        emd_amount=read.facts.get("emd_amount"),
+        key_risks=read.key_risks,
+        page_count=read.page_count,
+        word_count_estimate=read.word_count,
         cta_message=(
             "This is your free preview. Sign up free to unlock full compliance matrix, "
             "BOQ analysis, document generation, and our AI procurement copilot."
@@ -249,7 +262,7 @@ async def guest_analyze(
     )
 
 
-async def _save_guest_tender(db: AsyncSession, pdf: bytes, filename: str, result: dict) -> tuple[str, str]:
+async def _save_guest_tender(db: AsyncSession, pdf: bytes, filename: str, read: guest_read.GuestRead) -> tuple[str, str]:
     """
     Persist the guest's tender in a throw-away anonymous tenant so it can be carried over after signup.
     Returns (tender_id, anon_session_id). The tender has status "trial" and its NIT queued but NOT
@@ -265,16 +278,16 @@ async def _save_guest_tender(db: AsyncSession, pdf: bytes, filename: str, result
     db.add(User(id=uuid.uuid4(), tenant_id=tenant.id, role="owner", is_anonymous=True,
                 anon_session_id=anon_session_id))
     tender = Tender(
-        id=uuid.uuid4(), tenant_id=tenant.id, title=filename.rsplit(".", 1)[0][:512] or "Guest tender",
+        id=uuid.uuid4(), tenant_id=tenant.id, title=read.title or filename.rsplit(".", 1)[0][:512] or "Guest tender",
         status="trial",
         summary_jsonb={
             "source": "guest_trial",
-            "summary": result["summary"],
-            "key_requirements": result["key_requirements"],
-            "facts": result["facts"],
-            "requirements": result["requirements"],
-            "key_risks": result["key_risks"],
-            "page_count": result["page_count"],
+            "summary": read.summary,
+            "key_requirements": [r["text"] for r in read.requirements],
+            "facts": read.facts,
+            "requirements": read.requirements,
+            "key_risks": read.key_risks,
+            "page_count": read.page_count,
         },
     )
     db.add(tender)
@@ -285,119 +298,3 @@ async def _save_guest_tender(db: AsyncSession, pdf: bytes, filename: str, result
                           doc_category="nit", storage_key=storage_key, processing_status="queued"))
     await db.commit()
     return str(tender.id), anon_session_id
-
-
-async def _run_quick_analysis(pdf_bytes: bytes, filename: str, settings) -> dict:
-    """
-    Lightweight analysis pipeline for guest trial:
-    1. Extract text (first 30 pages max)
-    2. Send to LLM with a tightly-scoped prompt
-    3. Parse structured JSON response
-    """
-    import json
-    import re
-
-    # Extract text
-    text_snippet = _extract_pdf_text(pdf_bytes, max_pages=30)
-    if not re.search(r"\w", re.sub(r"\[p\.\d+\]", "", text_snippet)):
-        raise HTTPException(status_code=422, detail=FILE_UNREADABLE_DETAIL)
-    word_count = len(text_snippet.split())
-    page_count = _page_count(pdf_bytes)
-
-    # Build prompt
-    prompt = f"""You are an expert Indian government procurement analyst. Analyze this tender document excerpt and return ONLY valid JSON (no markdown, no explanation).
-
-TENDER TEXT (first ~{len(text_snippet)} chars):
-{text_snippet[:14000]}
-
-Use only what the text says; use null when a value is not stated. List up to 8 requirements: turnover, similar works, registrations, EMD, bid validity.
-Return this exact JSON structure:
-{{
-  "summary": "2-3 sentence summary of what this tender is for",
-  "authority": "issuing department or organisation, or null",
-  "tender_ref": "tender / NIT number exactly as written, or null",
-  "closing_date": "bid submission end date as YYYY-MM-DD, or null",
-  "estimated_value": "estimated contract value as written, or null",
-  "emd_amount": "earnest money deposit as written, or null",
-  "requirements": [{{"text": "one eligibility or qualification requirement", "page": <page number from the [p.N] marker where it appears>}}],
-  "key_risks": ["risk 1", "risk 2", "risk 3"],
-  "compliance_score": <integer 0-100 representing how well a typical mid-size contractor would qualify>,
-  "readiness_label": "<one of: Strong | Conditional | Challenging>"
-}}"""
-
-    # Call LLM router
-    from app.services.llm_router import LLMTier, get_llm_router
-    router_svc = get_llm_router()
-    raw_response = await router_svc.generate(
-        tier=LLMTier.FAST_TEXT,
-        system_prompt="You are a JSON-only procurement analysis engine. Output only valid JSON with keys: summary, key_requirements, key_risks, compliance_score, readiness_label.",
-        prompt=prompt,
-        user_prompt=prompt,
-        response_json=True,
-        max_tokens=1400,
-        temperature=0.1,
-    )
-
-    # Parse response
-    try:
-        content_str = raw_response.content if hasattr(raw_response, "content") else str(raw_response)
-        clean = re.sub(r"```(?:json)?|```", "", content_str).strip()
-        data = json.loads(clean)
-        if not isinstance(data, dict):
-            data = {}
-    except (json.JSONDecodeError, Exception):
-        data = {}
-
-    # Never invent an analysis: an unusable AI answer is reported as unavailable.
-    if not data.get("summary"):
-        from app.services.llm_router import LLMUnavailableError
-        raise LLMUnavailableError("tier1", "AI returned no usable analysis")
-    summary = str(data["summary"])
-    from app.services.tender_brief import normalise_read
-    read = normalise_read(data)
-    key_requirements = [r["text"] for r in read["requirements"]]
-    key_risks = data.get("key_risks") if isinstance(data.get("key_risks"), list) else []
-    try:
-        score_val = max(0, min(100, int(data.get("compliance_score"))))
-    except (ValueError, TypeError):
-        score_val = 0
-
-    readiness = str(data.get("readiness_label") or "Conditional")
-    if readiness not in ("Strong", "Conditional", "Challenging"):
-        readiness = "Conditional"
-
-    return {
-        "summary": summary,
-        "key_requirements": key_requirements,
-        "facts": read["facts"],
-        "requirements": read["requirements"],
-        "key_risks": [str(r) for r in key_risks],
-        "compliance_score": score_val,
-        "readiness_label": readiness,
-        "page_count": page_count,
-        "word_count_estimate": word_count,
-    }
-
-
-def _extract_pdf_text(pdf_bytes: bytes, max_pages: int = 30) -> str:
-    """Extract clean text from PDF with its page numbers."""
-    try:
-        import fitz
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-        texts = []
-        for i in range(min(len(doc), max_pages)):
-            page_text = doc[i].get_text()
-            if page_text and page_text.strip():
-                texts.append(f"[p.{i + 1}] {page_text}")
-        if texts:
-            return "\n\n".join(texts)
-    except Exception as exc:
-        logger.warning("fitz_text_extract_failed", error=str(exc))
-
-    return ""
-
-
-def _page_count(pdf_bytes: bytes) -> int:
-    import fitz
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf:
-        return len(pdf)

@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CorrigendumChange, GeneratedDocument, KnowledgeChunk, Notification, Tender, TenderRequirement
-from app.services import eligibility
+from app.services import eligibility, emd_recovery
 from app.services.clause_split import norm_ref
 from app.services.clause_text import find_dates, fmt_inr
 from app.services.dates_parse import When, fold_digits
@@ -31,14 +31,14 @@ from app.services.search_text import tsvector
 class Field:
     key: str
     label: str
-    kind: str                  # date | money | days | years
+    kind: str                  # date | money | days | years | percent
     pattern: re.Pattern
     column: bool = True        # a tenders column; otherwise a key of summary_jsonb
 
     @property
     def cite_key(self) -> str:
         """The name this fact's citation has in summary_jsonb["citations"] (services/ingestion.py)."""
-        return {"emd_inr": "emd", "estimated_value_inr": "estimated_value", "tender_fee_inr": "tender_fee",
+        return {"emd_inr": "emd", "estimated_value_inr": "estimated_value", "tender_fee_inr": "tender_fee", "pbg_percent": "pbg",
                 "pre_bid_meeting_date": "pre_bid_meeting", "bid_opening_date": "bid_opening"}.get(self.key, self.key)
 
 
@@ -52,6 +52,9 @@ FIELDS = (
     _f("tender_fee_inr", "Tender fee", "money", r"tender\s+(?:document\s+|processing\s+)?fee|cost\s+of\s+(?:tender|bid)\s+document|processing\s+fee", column=False),
     _f("emd_inr", "EMD", "money", r"\bemd\b|earnest\s+money|bid\s+security"),
     _f("estimated_value_inr", "Estimated cost", "money", r"estimated\s+(?:cost|value|amount)|\becv\b|amount\s+put\s+to\s+tender|tender\s+value"),
+    # Only where a percentage is named: its validity or form can change too, and that is no new value.
+    _f("pbg_percent", "Performance security", "percent",
+       r"(?<!additional )(?<!bid )\b(?:performance\s+(?:bank\s+)?(?:security|guarantee)|security\s+deposit)\b(?:[^.;\n]|\.(?=\d)){0,120}?\d\s*(?:%|per\s*cent)"),
     _f("bid_validity_days", "Bid validity", "days", r"validity", column=False),
     _f("contract_period_years", "Completion period", "years", r"(?:completion|contract)\s+period|period\s+of\s+(?:completion|contract)|time\s+(?:for|of)\s+completion"),
     _f("closing_at", "Last date to submit", "date",
@@ -190,8 +193,27 @@ _PART_RE = re.compile(r"\bbalance\b|\bremaining\b|\brest\b|\bpart(?:ly)?\b|\bnot
                       r"\bin\s+addition\b|\badditional\b|\bincreas\w*\s+by\b|\breduc\w*\s+by\b|\b(?:enhanced|decreased|raised|lowered)\s+by\b|\bmore\s+than\b|\bexceed\w*|\blot\b|\bpackage\b|\bgroup\b", re.I)
 
 
+_OLD_BEFORE_RE = re.compile(r"(?:\b(?:in\s+(?:place|lieu)\s+of|instead\s+of|rather\s+than|earlier|existing|previous(?:ly)?|original(?:ly)?|old|from)\b|पूर्व)[^\d;]{0,60}$", re.I)
+# "28.01.2027 is extended to ...", "Rs. 1,66,400 shall be read as ...": the value the words are about is the old one.
+_OLD_AFTER_RE = re.compile(r"[^\d;]{0,25}?(?:\b(?:is|are|be|been|stands?)\s+(?:hereby\s+|now\s+|further\s+)*(?:extended|revised|postponed|preponed|rescheduled|amended|changed|modified|corrected|enhanced|increased|reduced|"
+                           r"decreased|substituted|replaced)\b|\bread\b(?!\s+(?:in\s+(?:place|lieu)|instead|for)\b)|के\s+(?:स्थान\s+पर|बजाय)|(?:से|को)\s+(?:बढ़ाकर|बढाकर|संशोधित)|ऐवजी|ને\s+બદલે)", re.I)
+
+
+def _without_old(field: Field, text: str) -> str:
+    """The text without the value its own words call the old one ("in place of", "for ... read ...", "from ... to ...")."""
+    t = fold_digits(text)
+    spans = [(m.start, m.end) for m in (find_times(t) if field.kind == "date" else find_money(t) if field.kind == "money" else [])]
+    left, last = t, 0
+    for a, b in spans:
+        if _OLD_BEFORE_RE.search(t[last:a]) or _OLD_AFTER_RE.match(t[b:]):
+            left = _blank(left, a, b)
+        last = b
+    return left if left != t else text
+
+
 def read_value(field: Field, text: str, old: Any) -> Any | None:
     """The new value, only when the text leaves one possibility once the old value is set aside."""
+    text = _without_old(field, text)
     if field.kind == "date":
         return _date_value(field, text, old)
     if field.kind == "money":
@@ -200,6 +222,9 @@ def read_value(field: Field, text: str, old: Any) -> Any | None:
             return None
         amounts = {float(a) for a in find_amounts(text) if a >= 100 and (old is None or abs(a - float(old)) >= 1)}
         return amounts.pop() if len(amounts) == 1 else None
+    if field.kind == "percent":
+        shares = {float(n) for n in re.findall(r"(\d+(?:\.\d+)?)\s*(?:%|per\s*cent)", fold_digits(text), re.I)} - {float(old) if old is not None else None}
+        return shares.pop() if len(shares) == 1 and 0 < min(shares) <= 100 else None
     if field.kind == "days":
         found = {int(n) for n in re.findall(r"(\d{2,3})\s*(?:\(\s*[\w ]+\s*\)\s*)?days", text, re.I)} - {int(old) if isinstance(old, (int, float)) else None}
         return found.pop() if len(found) == 1 else None
@@ -222,7 +247,7 @@ def clean_value(field: Field, value: Any) -> Any:
         n = float(value)
     except (TypeError, ValueError):
         n = -1.0
-    if not 0 <= n <= 1e13:
+    if not 0 <= n <= (100 if field.kind == "percent" else 1e13):
         raise ValueError(f"Enter the new value for {field.label}.")
     return int(n) if field.kind == "days" else n
 
@@ -235,6 +260,8 @@ def show(field: Field, value: Any) -> str:
         return str(value) if d is None else f"{d:%d %b %Y, %H:%M}" if (d.hour or d.minute) else f"{d:%d %b %Y}"
     if field.kind == "money":
         return fmt_inr(float(value))
+    if field.kind == "percent":
+        return f"{float(value):g}%"
     return f"{int(value)} days" if field.kind == "days" else f"{round(float(value) * 12):g} months"
 
 
@@ -250,6 +277,37 @@ def match_requirement(text: str, name: str, suggested: Any | None, originals: li
 def is_deletion(text: str) -> bool:
     """The condition is dropped, with nothing put in its place."""
     return bool(_DELETED_RE.search(text)) and not _REPLACED_RE.search(text) and not find_amounts(text)
+
+
+_CANCELLED_RE = re.compile(r"\b(?:is|are|has|have|stands?)\s+(?:(?:been|hereby|now|being|treated\s+as)\s+){0,3}(?:cancelled|canceled|withdrawn|scrapped|recalled|annulled)\b|"
+                           r"(?:निविदा|टेंडर|ટેન્ડર|ટેંડર|નિવિદા)(?:\s+(?:सूचना|प्रक्रिया|સૂચના|પ્રક્રિયા))?\s+(?:को\s+)?(?:निरस्त|रद्द|રદ)", re.I)
+_WHOLE_RE = re.compile(r"(?:.*\bthat\s+|[^:]{0,60}:\s*)?(?:(?:the|this|these|said|above|mentioned|subject|aforesaid|captioned|entire|whole|present)[\s,-]+){0,5}"
+                       r"(?:notice\s+inviting\s+(?:e-?\s*)?(?:tenders?|bids?|quotations?)|n\.?i\.?t\.?|(?:e\s?-?\s*)?(?:tender(?:ing)?s?|bid(?:ding)?s?)(?:\s+(?:notice|process|document))?|rf[pq])"
+                       r"(?=\s*$|\s*[,(]?\s*(?:(?:no|number|id|ref|reference|invited|issued|floated|published|vide|under|dated|dt|for|nit)\b|[\w/-]*\d))", re.I)
+_NOT_YET_RE = re.compile(r"\b(?:if|in\s+case|in\s+the\s+event|unless|until|when|where|may|right\s+to|not)\b|यदि|अगर|जर\s|જો\s|अधिकार|અધિકાર|नहीं|नाही|નથી|"
+                         r"\b(?:lots?|items?|schedules?|packages?|clauses?|conditions?|corrigend\w+|addend\w+|meeting|fee)\b|शर्त|अट\b|बैठक|शुल्क|शुद्धिपत्र", re.I)
+
+
+def cancellation(text: str) -> str | None:
+    """The sentence that ends the whole tender ("this NIT is hereby cancelled"), not one part of it and not a mere right to."""
+    text = text or ""
+    for m in _CANCELLED_RE.finditer(text):
+        end = re.search(r"[.;।](?=\s|$)|\n\s*\n", text[m.end():m.end() + 300])
+        rest = text[m.end():m.end() + (end.start() if end else 300)]
+        if re.match(r"\s*(?:,\s*)?(?:if|in\s+case|unless|when)\b", rest, re.I):
+            continue
+        local = not m.group().isascii()
+        before = re.split(r"(?<!\bNo)(?<!\bno)(?<!\bdt)[.;।]\s|\n\s*\n", text[max(0, m.start() - 500):m.start()])[-1]
+        lines = [ln.strip() for ln in before.split("\n") if ln.strip()] or [""]
+        for n in range(len(lines)):  # a heading without a full stop stands before the sentence
+            said = " ".join(" ".join(lines[n:]).split())
+            if (local or _WHOLE_RE.match(said)) and not _NOT_YET_RE.search(said):
+                return " ".join(f"{said} {m.group()}{rest}".split())
+    return None
+
+
+def is_cancellation(change: CorrigendumChange) -> bool:
+    return isinstance(change.new_value_jsonb, dict) and bool(change.new_value_jsonb.get("cancelled"))
 
 
 # ── Applying ─────────────────────────────────────────────────────────
@@ -340,7 +398,7 @@ async def notify(db: AsyncSession, tender: Tender, title: str, body: str, dedupe
 
 
 async def apply_changes(db: AsyncSession, tender: Tender, changes: list[CorrigendumChange], dismissed: list[CorrigendumChange],
-                        values: dict[uuid.UUID, Any]) -> dict[str, Any]:
+                        values: dict[uuid.UUID, Any], user_id: uuid.UUID | None = None) -> dict[str, Any]:
     """Put the accepted changes into the tender. Does not commit; raises NeedsValue before touching anything."""
     ready: list[tuple[CorrigendumChange, Field | None, Any]] = []
     for ch in changes:
@@ -350,6 +408,10 @@ async def apply_changes(db: AsyncSession, tender: Tender, changes: list[Corrigen
             value = clean_value(field, values[ch.id])
         if field and value is None:
             raise NeedsValue(f"Enter the new value for {field.label}. We could not read it for certain from the corrigendum.")
+        other = next((v for _, f, v in ready if field and f is field and v != value), None)
+        if other is not None:
+            raise ValueError(f"Two changes give a different value for {field.label}: {show(field, other)} and {show(field, value)}. "
+                             "Accept the one from the older corrigendum first, then the newer one.")
         ready.append((ch, field, value))
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -359,6 +421,10 @@ async def apply_changes(db: AsyncSession, tender: Tender, changes: list[Corrigen
             ch.old_value_jsonb = current_value(tender, field)
             ch.new_value_jsonb = value
             _set_field(tender, ch, field, value, now)
+        if is_cancellation(ch) and tender.bid_stage not in emd_recovery.OVER_FOR_US:
+            tender.bid_stage, tender.bid_stage_updated_at = "cancelled", now  # no more reminders for it
+            await db.flush()
+            await emd_recovery.tender_over(db, tender.tenant_id, tender.id, user_id)
         if ch.target_req_id:
             target = (await db.execute(select(TenderRequirement).where(
                 TenderRequirement.id == ch.target_req_id, TenderRequirement.tenant_id == tender.tenant_id))).scalar_one_or_none()

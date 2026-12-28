@@ -80,7 +80,7 @@ async def invite_member(body: InviteCreate, db: AsyncSession = Depends(get_db), 
     email = body.email.strip().lower()
     if not (await db.execute(select(User.email_verified).where(User.id == user.user_id))).scalar_one():
         raise HTTPException(status_code=403, detail={"code": "email_not_verified",
-                                                     "message": "Confirm your email first: open Billing and press Confirm email. Then invite people."})
+                                                     "message": "Confirm your email first. Then invite people."})
     people = (await memberships.people_by_company(db, [user.tenant_id]))[user.tenant_id]
     if email in {(p.email or "").lower() for p in people}:
         raise HTTPException(status_code=409, detail={"code": "already_member", "message": f"{email} already works in this company."})

@@ -165,7 +165,7 @@ async def _fact_sources(db: AsyncSession, tender: Tender) -> list[Source]:
         c = cites.get(key) or {}
         if value and c.get("page_number") and c.get("source_snippet") and c.get("status") in ("verified", "relocated"):
             out.append(Source(f'{label}: {value}. The tender says: "{c["source_snippet"]}"', c["page_number"],
-                              norm_ref(c.get("clause_ref")), doc_id, quote=c["source_snippet"]))
+                              norm_ref(c.get("clause_ref")), c.get("doc_id") or doc_id, quote=c["source_snippet"]))
     return out
 
 

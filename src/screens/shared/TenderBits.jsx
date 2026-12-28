@@ -13,6 +13,7 @@ import { SpendDialog } from './SpendDialog';
 export function TenderStatus({ tender, size = 'sm' }) {
   if (tender.processing) return <Badge icon={Loader2} tone="navy"><span className="num">{tx('Reading…')}{tender.progress ? ` ${tender.progress.percent}%` : ''}</span></Badge>;
   if (tender.needsLanguage) return <Badge icon={Languages} tone="warn">{tx('Choose language')}</Badge>;
+  if (tender.notRead) return <Badge>{tx('Not read yet')}</Badge>;
   if (tender.failed) return <Badge icon={AlertCircle} tone="fail">{tx('Couldn’t read')}</Badge>;
   if (!tender.unlocked.includes('eligibility')) return <span title={tx('Eligibility not verified yet. Check eligibility to read every clause against your papers.')}><Badge>{tx('Not checked')}</Badge></span>;
   return <span title={tx('Verified · full NIT + your papers')}><VerdictStamp verdict={tender.verdict || 'NOT_CHECKED'} size={size} /></span>;
@@ -142,6 +143,9 @@ export function NextActionButton({ tender, size, variant = 'primary', onDownload
 
   if (action.key === 'language') {
     return <Button size={size} variant={variant} icon={Languages} onClick={() => navigate(`/tenders/${tender.id}/overview`)}>{tx('Choose language')}</Button>;
+  }
+  if (action.key === 'read') {
+    return <Button size={size} variant={variant} onClick={() => navigate(`/tenders/${tender.id}/overview`)}>{tx('Read this tender')}</Button>;
   }
   if (action.key === 'reupload') {
     return <Button size={size} variant={variant} icon={RotateCcw} onClick={openAddTender}>{tx('Upload again')}</Button>;

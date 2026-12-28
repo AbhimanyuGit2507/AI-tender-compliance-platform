@@ -24,14 +24,16 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/corrigendum", tags=["corrigendum"])
 
 
-def _read(c: CorrigendumChange) -> CorrigendumChangeRead:
+def _read(c: CorrigendumChange, tender: Tender) -> CorrigendumChangeRead:
     out = CorrigendumChangeRead.model_validate(c)
     field = corrigendum_apply.BY_KEY.get(c.field_key or "")
     if field:
         out.field_label, out.field_kind = field.label, field.kind
-        out.old_display = corrigendum_apply.show(field, c.old_value_jsonb)
+        # A waiting change is compared with the tender as it is now: another corrigendum may have changed it since.
+        out.old_display = corrigendum_apply.show(field, corrigendum_apply.current_value(tender, field) if c.status == "pending" else c.old_value_jsonb)
         out.needs_value = c.new_value_jsonb is None
         out.new_display = None if out.needs_value else corrigendum_apply.show(field, c.new_value_jsonb)
+    out.cancels_tender = corrigendum_apply.is_cancellation(c)
     out.removes_condition = isinstance(c.new_value_jsonb, dict) and bool(c.new_value_jsonb.get("deleted"))
     return out
 
@@ -49,7 +51,8 @@ async def get_corrigendum_diffs(
     tender_res = await db.execute(
         select(Tender).where(Tender.id == tender_id, Tender.tenant_id == user.tenant_id)
     )
-    if not tender_res.scalar_one_or_none():
+    tender = tender_res.scalar_one_or_none()
+    if not tender:
         raise HTTPException(status_code=404, detail="Tender not found")
 
     res = await db.execute(
@@ -61,7 +64,7 @@ async def get_corrigendum_diffs(
         .order_by(CorrigendumChange.created_at.desc())
     )
     changes = res.scalars().all()
-    return [_read(c) for c in changes]
+    return [_read(c, tender) for c in changes]
 
 
 class ApplyRequest(BaseModel):
@@ -93,7 +96,7 @@ async def apply_corrigendum(
         raise HTTPException(status_code=409, detail="This change was already dealt with. Refresh the page.")
     try:
         result = await corrigendum_apply.apply_changes(
-            db, tender, [pending[i] for i in dict.fromkeys(body.change_ids)], [pending[i] for i in dict.fromkeys(body.dismiss)], body.values)
+            db, tender, [pending[i] for i in dict.fromkeys(body.change_ids)], [pending[i] for i in dict.fromkeys(body.dismiss)], body.values, user_id=user.user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await db.commit()

@@ -478,6 +478,8 @@
  "Was:": "आधी:",
  "Not stated": "लिहिलेले नाही",
  "Condition removed: ": "काढलेली अट:",
+ "Mark as cancelled": "रद्द म्हणून नोंदवा",
+ "Nil": "शून्य",
  "Corrigendum says: ": "शुद्धिपत्रकात लिहिले आहे:",
  "Accept": "स्वीकारा",
  "Dismiss": "नाकारा",
@@ -1056,5 +1058,7 @@
  "Papers to prepare for this bid": "या निविदेसाठी तयार करायची कागदपत्रे",
  "These do not decide if you qualify. The bid file makes or lists them for you.": "यांवरून तुम्ही पात्र आहात की नाही हे ठरत नाही. बिड फाइल ती तयार करते किंवा त्यांची यादी देते.",
  "Terms, repeats and what doesn’t apply": "अटी, पुनरावृत्ती आणि जे लागू नाही",
- "Terms for after the award, lines the tender repeats, and what doesn’t apply to you.": "काम मिळाल्यानंतरच्या अटी, निविदेत पुन्हा आलेल्या ओळी आणि जे तुम्हाला लागू नाही."
+ "Terms for after the award, lines the tender repeats, and what doesn’t apply to you.": "काम मिळाल्यानंतरच्या अटी, निविदेत पुन्हा आलेल्या ओळी आणि जे तुम्हाला लागू नाही.",
+ "Read this tender": "हे टेंडर वाचा",
+ "So far we have only made a short preview. Read the whole tender to see its conditions, documents and dates with page numbers.": "आत्तापर्यंत फक्त छोटी झलक तयार आहे. अटी, कागदपत्रे आणि तारखा पान क्रमांकासह पाहण्यासाठी संपूर्ण टेंडर वाचा."
 }

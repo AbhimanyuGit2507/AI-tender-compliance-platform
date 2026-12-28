@@ -193,7 +193,7 @@ function Items({ t, data }) {
   const shown = (i) => bad[i.id] ?? draft[i.id] ?? (i.quoted_rate == null ? '' : String(i.quoted_rate));
   const amount = (i) => {
     if (draft[i.id] === undefined) return i.quoted_amount;
-    return draft[i.id] === '' || i.quantity == null ? null : Number(draft[i.id]) * Number(i.quantity);
+    return draft[i.id] === '' || i.quantity == null ? null : Number(draft[i.id]) * Number(i.quantity) / (i.rate_per || 1);
   };
   const onKey = (e, n) => {
     if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;

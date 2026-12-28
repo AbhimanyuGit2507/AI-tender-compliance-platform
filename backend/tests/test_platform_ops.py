@@ -444,7 +444,7 @@ async def test_links_in_reminders_and_drips_open_real_pages():
 async def test_awards_use_the_providers_field_names(monkeypatch):
     from app.services import market_intel
     _, _, token = await company()
-    state = f"S{uuid.uuid4().hex[:6]}"
+    state = f"s{uuid.uuid4().hex[:6]}"
     async with db_session() as db:
         db.add(MarketIntelCache(cache_key=f"awards:winner:{state}:all", fetched_at=datetime.utcnow(), payload_jsonb={
             "group_by": "winner", "total": {"contracts": 7, "tenders": 6, "value_inr": 9e7, "winners": 2},

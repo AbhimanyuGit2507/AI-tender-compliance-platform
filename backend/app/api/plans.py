@@ -6,6 +6,7 @@ GET /api/plans/credits — Current tenant credits & AI spend ledger
 import hashlib
 import hmac
 import uuid
+from datetime import datetime
 
 import httpx
 import structlog
@@ -213,7 +214,8 @@ async def get_credit_balance(
     )
     total_spend = spend_res.scalar() or 0.0
 
-    first_out = next((lot for lot in await credits_svc.open_lots(db, user.tenant_id) if lot.expires_at), None)
+    # Credits returned to a pack that has expired stay, but have no date left to name.
+    first_out = next((lot for lot in await credits_svc.open_lots(db, user.tenant_id) if lot.expires_at and lot.expires_at > datetime.utcnow()), None)
     pass_until = await credits_svc.entitled_until(db, user.tenant_id, credits_svc.UNLIMITED_ALERTS)
 
     return CreditBalanceResponse(
@@ -236,7 +238,7 @@ async def get_credit_balance(
 
 @router.get("/credits/ledger", response_model=LedgerPage)
 async def get_credit_ledger(
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=100_000),
     page_size: int = Query(25, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
@@ -675,9 +677,6 @@ async def get_tax_invoice_details(
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
-    user_res = await db.execute(select(User).where(User.id == user.user_id))
-    u = user_res.scalar_one_or_none()
-
     order_res = await db.execute(
         select(PaymentOrder).where(
             PaymentOrder.invoice_no == invoice_no,
@@ -688,6 +687,7 @@ async def get_tax_invoice_details(
 
     if order is None:
         raise HTTPException(status_code=404, detail={"code": "invoice_not_found"})
+    u = await db.get(User, order.user_id) if order.user_id else None  # who paid, not who is looking
 
     amount_inr = float(order.amount_inr)
     plan_title = order.plan_name

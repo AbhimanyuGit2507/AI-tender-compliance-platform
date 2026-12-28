@@ -29,7 +29,7 @@ from app.core.deadlines import closes, closing_text, now_india, parse_closing
 from app.models import SavedSearch, Tenant, User
 from app.services import credits as credits_svc
 from app.services.email.tokens import make_token
-from app.services.memberships import role_in
+from app.services.memberships import role_in, works_in
 from app.services.messages import links
 from app.services.messages.control import get_control, is_on
 from app.services.messages.once import locks, was_mailed, was_whatsapped
@@ -285,7 +285,8 @@ async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
         rows = (await db.execute(
             select(SavedSearch, User)
             .join(User, User.id == SavedSearch.user_id).join(Tenant, Tenant.id == SavedSearch.tenant_id)
-            .where(User.email.is_not(None), User.is_anonymous.is_(False), Tenant.is_active.is_(True))
+            # Someone who left the company must not hold the place of its first alert.
+            .where(User.email.is_not(None), User.is_anonymous.is_(False), Tenant.is_active.is_(True), works_in(SavedSearch.tenant_id))
             .order_by(SavedSearch.created_at)
         )).all()
         paying = set((await db.execute(credits_svc.customer_tenant_ids())).scalars())

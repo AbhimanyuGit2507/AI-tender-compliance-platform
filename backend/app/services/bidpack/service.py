@@ -17,7 +17,7 @@ from app.services import credits, progress
 from app.services.bidpack import boq_export, files, narratives, pack, render_docx, render_pdf, rules, shield
 from app.services.bidpack.annexures import DocPages, read_docx_lines
 from app.services.bidpack.blocks import blocks_text
-from app.services.bidpack.boq_pricing import compute, item_sort_key
+from app.services.bidpack.boq_pricing import compute, is_heading, item_sort_key
 from app.services.storage import get_storage_backend
 
 logger = structlog.get_logger(__name__)
@@ -123,6 +123,8 @@ async def make(db: AsyncSession, i: pack.Inputs, row: BidPack, router: Any, fiel
                 sources["narratives"][kind] = kept
         live.step("sections")
     live.start("papers", 1)
+    await db.flush()
+    await db.refresh(row, with_for_update=True)  # the drafts took a minute: what was typed, chosen or priced meanwhile stays
     answers = {**{k: v for k, v in pack.saved_company_answers(i.facts).items() if k not in sources["profile"]["values"]}, **(row.answers_jsonb or {})}
     for k, v in (fields or {}).items():
         k = _OLD_FIELDS.get(k, k)
@@ -272,10 +274,16 @@ async def fill_boq_file(i: pack.Inputs, price: dict) -> tuple[str, boq_export.Fi
     """(extension, filled workbook) from the BOQ Excel the user uploaded, or None."""
     if price["basis"] != "item":
         return None
+    priced = {x.doc_id for x in i.boq if not is_heading(x) and x.quoted_rate is not None}
+    if len(priced) > 1:  # rates of two files: filling one of them would leave out the others
+        return None
+    gone = (i.tender.summary_jsonb or {}).get("boq_replaced") or []
     for d in reversed(i.documents):
+        if str(d.id) in gone:
+            continue
         if d.filename.lower().endswith((".xls", ".xlsx", ".xlsm")) and (content := await _read(d.storage_key)):
             out = await asyncio.to_thread(boq_export.fill_original, d.filename, content, i.boq)
-            if out:
+            if out and not out.not_found:  # else our own price sheet, which has every rate
                 return (".xlsm" if d.filename.lower().endswith(".xlsm") else ".xlsx"), out
     return None
 

@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user
+from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import CompanyDocument, CompanyFact, CreditLedgerEntry, Tenant
 from app.schemas.schemas import CompanyFactCreate, CompanyFactRead
 from app.services import company_facts, company_papers, jobs
@@ -925,11 +925,18 @@ def _doc_view(d: CompanyDocument) -> dict[str, Any]:
 
 
 async def _remove_document(db: AsyncSession, tenant_id: uuid.UUID, doc: CompanyDocument) -> str | None:
-    """Remove a document and the unconfirmed details read from it (does not commit). Returns the key of its file."""
-    await db.execute(delete(CompanyFact).where(
+    """Remove a document and the unconfirmed details read from it (does not commit). A detail that another paper states too
+    waits under that paper. Returns the key of its file."""
+    gone = (await db.execute(select(CompanyFact).where(
         CompanyFact.tenant_id == tenant_id, CompanyFact.source_doc_id == doc.id,
-        CompanyFact.verification_status.in_(company_facts.READ_STATUSES)))
+        CompanyFact.verification_status.in_(company_facts.READ_STATUSES)))).scalars().all()
+    targets = [company_facts.target_of(f) for f in gone]
+    for f in gone:
+        await db.delete(f)
     await db.delete(doc)
+    await db.flush()
+    if targets:
+        await company_papers.ask_again(db, tenant_id, targets)
     return doc.storage_key
 
 
@@ -957,7 +964,7 @@ async def upload_and_analyze_company_document(
     replace: uuid.UUID | None = Form(default=None),
     later: bool = Form(default=False),
     db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(get_registered_user),
 ):
     """
     Keep a company paper and read it. What is read waits for the user's yes. `doc_type=auto` sorts the paper by itself.
@@ -1052,7 +1059,9 @@ async def list_pending_details(db: AsyncSession = Depends(get_db), user: Current
     facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id).order_by(CompanyFact.created_at))).scalars().all()
     sure = {f.id for f in company_facts.sure_ones(facts)}
     names = dict((await db.execute(select(CompanyDocument.id, CompanyDocument.filename).where(CompanyDocument.tenant_id == user.tenant_id))).all())
-    return [{**v, "filename": names.get(f.source_doc_id) or v["filename"], "sure": f.id in sure} for f in company_facts.waiting(facts) for v in [company_facts.view(f)]]
+    saved = company_facts.saved_of(facts)
+    return [{**v, "filename": names.get(f.source_doc_id) or v["filename"], "sure": f.id in sure}
+            for f in company_facts.waiting(facts) for v in [company_facts.view(f, saved)]]
 
 
 class ConfirmManyRequest(BaseModel):
@@ -1064,9 +1073,10 @@ async def confirm_pending_details(body: ConfirmManyRequest, db: AsyncSession = D
     """One yes for the details the user has in front of them. One that needs a closer look (incomplete, replacing a saved
     value, or different in two papers) is left waiting."""
     await credits_svc.lock_tenant(db, user.tenant_id)
-    facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id, CompanyFact.fact_category == PENDING)
+    facts = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == user.tenant_id)
                               .order_by(CompanyFact.created_at).with_for_update())).scalars().all()
     wanted, done = set(body.ids), 0
+    waiting = sum(f.fact_category == PENDING for f in facts)
     for fact in company_facts.sure_ones(facts):
         if fact.id in wanted:
             try:
@@ -1075,7 +1085,7 @@ async def confirm_pending_details(body: ConfirmManyRequest, db: AsyncSession = D
             except company_facts.NotReady:
                 continue
     await db.commit()
-    return {"confirmed": done, "waiting": len(facts) - done}
+    return {"confirmed": done, "waiting": waiting - done}
 
 
 @router.post("/pending/{fact_id}/confirm")
@@ -1205,10 +1215,10 @@ async def upload_letterhead_image(
 
     # Compress/resize large images safely with Pillow so DB JSONB stays snappy
     try:
-        from PIL import Image
-        im = Image.open(io.BytesIO(img_bytes))
+        from PIL import Image, ImageOps
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(img_bytes)))  # phones store the turn beside the picture
         if im.mode not in ("RGB", "RGBA"):
-            im = im.convert("RGB")
+            im = im.convert("RGBA" if im.has_transparency_data else "RGB")  # else a clear background prints black
         max_w = 1400
         if im.width > max_w:
             ratio = max_w / im.width
@@ -1221,8 +1231,8 @@ async def upload_letterhead_image(
             im.save(buf, format="JPEG", quality=88, optimize=True)
             out_mime = "image/jpeg"
         img_bytes = buf.getvalue()
-    except Exception:
-        pass
+    except Exception as e:
+        raise HTTPException(status_code=422, detail="We could not open this picture. Use a PNG or JPG image, or a PDF.") from e
 
     b64 = base64.b64encode(img_bytes).decode("ascii")
     data_url = f"data:{out_mime};base64,{b64}"

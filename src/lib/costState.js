@@ -29,6 +29,7 @@ export function stageState(key, t, { costs = {}, dailyFree = false } = {}) {
   if (key === 'estimate') return { done: true, text: tx('Free') };
   if (key === 'read' && t.processing) return { done: false, text: tx('Reading now') };
   if (key === 'read' && t.needsLanguage) return { done: false, text: tx('Waiting for you') };
+  if (key === 'read' && t.notRead) return { done: false, text: tx(dailyFree ? 'Free daily read available' : 'Not read yet') };
   if (key === 'read' && t.failed) return { done: false, text: tx('Not read') };
   if (t.unlocked.includes(key)) {
     const b = t.stageBilling?.[key];

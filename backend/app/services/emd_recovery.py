@@ -99,6 +99,27 @@ async def tender_over(db: AsyncSession, tenant_id, tender_id, user_id) -> int:
     return len(rows)
 
 
+async def tender_on_again(db: AsyncSession, tenant_id, tender_id, over_since: datetime | None, user_id) -> int:
+    """
+    The tender was marked lost, dropped or cancelled by mistake: EMDs that `tender_over` made due then are active again,
+    without the date counted from that day. One a letter was already written for stays due. Does NOT commit.
+    """
+    if over_since is None:
+        return 0
+    lettered = select(InstrumentEvent.instrument_id).where(InstrumentEvent.kind == "letter", InstrumentEvent.created_at >= over_since)
+    rows = (await db.execute(select(Instrument).where(
+        Instrument.tenant_id == tenant_id, Instrument.tender_id == tender_id, Instrument.kind.in_(("emd", "bg")),
+        Instrument.status == "refund_due", Instrument.status_changed_at >= over_since, Instrument.id.not_in(lettered)).with_for_update())).scalars().all()
+    for i in rows:
+        days = _DAYS.search(i.refund_rule or "")
+        if days and i.refund_due_on == ist_date(i.status_changed_at) + timedelta(days=int(days.group(1))):
+            i.refund_due_on = None
+        i.refund_rule = None
+        i.status, i.status_changed_at = "active", datetime.utcnow()
+        record(db, i, "status", "active", user_id)
+    return len(rows)
+
+
 # ── Timeline ──
 
 def record(db: AsyncSession, i: Instrument, kind: str, detail: str, user_id) -> None:

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { FileText, Printer, Receipt, Wallet } from 'lucide-react';
@@ -405,12 +405,18 @@ export default function Billing() {
   const resumeLabel = resume && ACTION_LABELS[resume.action];
 
   // The bank can confirm after the window is closed. We ask a few times now; the server keeps asking after that.
-  const lookAgain = async () => {
+  // The bank's own message may have added the credits first, so a higher balance counts as well as a payment we found.
+  const looking = useRef(0);
+  const lookAgain = async (before) => {
+    looking.current += 1;
+    const mine = looking.current;
     for (const wait of [3, 10, 25, 50]) {
       await new Promise((r) => { setTimeout(r, wait * 1000); });
+      if (looking.current !== mine) return;
       const r = await api.checkOpenOrders().catch(() => null);
-      if (r?.credited) {
-        invalidateBilling(qc);
+      if (looking.current !== mine) return;
+      invalidateBilling(qc);
+      if (r?.credited || (before != null && r?.credit_balance > before)) {
         refreshUser?.();
         toast('Payment received. Your credits are added.');
         setResult({ tone: 'pass', added: 0, invoiceNo: null });
@@ -421,6 +427,7 @@ export default function Billing() {
 
   const onPay = (plan, id, packCredits, price) => {
     const v = vault.data || {};
+    const before = credits.data?.balance;
     setResult(null);
     startRazorpayCheckout({
       planId: id,
@@ -435,18 +442,20 @@ export default function Billing() {
         invalidateBilling(qc);
         refreshUser?.();
         const added = Number(res?.creditsAdded) || 0;
-        if (!added) lookAgain();
+        looking.current += 1;
+        if (!added) lookAgain(before);
         toast(added ? `Paid. ${formatCredits(added)} added.` : 'Paid. Your balance is updating.');
         setResult({ tone: 'pass', added, invoiceNo: res?.invoiceNo || null });
       },
       onError: (msg, { opened = true } = {}) => {
         setPayingId(null);
         setResult({ tone: 'fail', message: msg, opened });
+        if (opened) lookAgain(before);
       },
       onDismiss: () => {
         setPayingId(null);
         setResult({ tone: 'info', message: 'The payment window was closed. If money left your account, the credits come by themselves in a few minutes.' });
-        lookAgain();
+        lookAgain(before);
       },
     });
   };

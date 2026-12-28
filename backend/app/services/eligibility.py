@@ -22,6 +22,7 @@ from app.models import (
     CorrigendumChange,
     KnowledgeChunk,
     Tender,
+    TenderDocument,
     TenderRequirement,
 )
 from app.services import clause_reader, prebid_letter, verdict
@@ -34,6 +35,9 @@ logger = structlog.get_logger(__name__)
 
 _TERM_RE = re.compile("|".join(rf"\b{re.escape(t.strip())}" for t in verdict.PASSAGE_TERMS), re.I)
 
+
+# How the note on a corrigendum begins while its changes are looked for, and when that failed (services/ingestion.py).
+CHANGES_UNKNOWN = ("We are looking for what", "Changes could not be detected", "Its changes were not looked for")
 
 # What the rules read of a requirement.
 _READ = ("id", "title", "category", "exact_snippet", "numeric_value", "unit", "is_mandatory", "clause_ref", "page_number", "citation_status")
@@ -61,6 +65,7 @@ class Loaded:
     pending: int
     ctx: Context
     all_facts: CompanyProfile
+    unread: tuple[str, ...] = ()    # files of this tender whose conditions are not in it (yet)
 
     @property
     def answers(self) -> dict[uuid.UUID, dict]:
@@ -68,16 +73,16 @@ class Loaded:
 
     async def assess(self) -> verdict.Assessment:
         """A long tender takes up to a second, so the rules run off the event loop."""
-        a = await asyncio.to_thread(verdict.assess, _detached(self.ctx), self.all_facts, answers=self.answers, pending_changes=self.pending)
+        a = await asyncio.to_thread(verdict.assess, _detached(self.ctx), self.all_facts, answers=self.answers, pending_changes=self.pending, unread_files=self.unread)
         for row, req in zip(a.rows, self.ctx.requirements):
             row.req = req
         return a
 
     async def what_if(self, w: verdict.WhatIf) -> dict:
-        return await asyncio.to_thread(verdict.what_if, _detached(self.ctx), self.all_facts, w, answers=self.answers, pending_changes=self.pending)
+        return await asyncio.to_thread(verdict.what_if, _detached(self.ctx), self.all_facts, w, answers=self.answers, pending_changes=self.pending, unread_files=self.unread)
 
     def fingerprint(self) -> str:
-        return verdict.fingerprint(self.tender, self.requirements, self.facts, self.docs, self.pending)
+        return verdict.fingerprint(self.tender, self.requirements, self.facts, self.docs, self.pending, self.unread)
 
 
 async def _passages(db: AsyncSession, tenant_id: uuid.UUID, tender_id: uuid.UUID) -> list[Passage]:
@@ -116,7 +121,21 @@ async def load(db: AsyncSession, tender_id: uuid.UUID, tenant_id: uuid.UUID) -> 
     said = {p.text for p in passages}  # clauses in another language, which the search for English words did not find
     passages += [Passage(r.meaning_en[:1200], r.page_number) for r in reqs if r.meaning_en and _TERM_RE.search(r.meaning_en) and r.meaning_en not in said]
     ctx, everything = verdict.make_context(tender, list(reqs), list(facts), list(docs), passages)
-    return Loaded(tender, list(reqs), list(facts), list(docs), {r.requirement_id: r for r in stored}, int(pending), ctx, everything)
+    return Loaded(tender, list(reqs), list(facts), list(docs), {r.requirement_id: r for r in stored}, int(pending), ctx, everything,
+                  await _unread_files(db, tender_id, tenant_id))
+
+
+async def _unread_files(db: AsyncSession, tender_id: uuid.UUID, tenant_id: uuid.UUID) -> tuple[str, ...]:
+    """Files that failed, still wait, or are a corrigendum whose changes nobody could name. A later file with the same name settles it."""
+    files = (await db.execute(select(TenderDocument.filename, TenderDocument.processing_status, TenderDocument.processing_error).where(
+        TenderDocument.tender_id == tender_id, TenderDocument.tenant_id == tenant_id, TenderDocument.doc_category != "boq")
+        .order_by(TenderDocument.created_at))).all()
+    out: dict[str, bool] = {}
+    for name, status, note in files:
+        read = status == "done" and not (note or "").startswith(CHANGES_UNKNOWN)
+        if status != "rejected_invalid_doc":  # not a tender paper: the user was told
+            out[name] = read
+    return tuple(name for name, read in out.items() if not read)
 
 
 def row_payload(req: Any, ev: Evaluation) -> dict[str, Any]:
@@ -143,6 +162,8 @@ async def store(db: AsyncSession, data: Loaded) -> tuple[verdict.Assessment, lis
         rec.evaluated_at = func.now()
         if p["query"]:
             queries.append(p["query"])
+    await db.flush()
+    await db.refresh(data.tender, ["summary_jsonb"], with_for_update={"key_share": True})  # a file read or a corrigendum may have written it meanwhile
     data.tender.readiness_score = a.readiness
     data.tender.summary_jsonb = {
         **(data.tender.summary_jsonb or {}), "eligibility_verdict": a.verdict, "credit_guard_active": a.verdict == verdict.NOT_ELIGIBLE,

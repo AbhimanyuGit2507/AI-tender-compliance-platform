@@ -7,6 +7,7 @@ Gracefully returns `available=False` when upstream keys are missing or return 40
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -39,6 +40,12 @@ def _consume_intel_budget() -> bool:
     return True
 
 
+def _not_billed() -> None:
+    """Only an answer (HTTP 200) costs money: a lookup that found nothing does not use up the day's lookups."""
+    k = _today_key()
+    _daily_intel_calls[k] = max(0, _daily_intel_calls.get(k, 0) - 1)
+
+
 async def _fetch_cached(
     db: AsyncSession,
     cache_key: str,
@@ -60,6 +67,8 @@ async def _fetch_cached(
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
             res = await client.get(url, params=params or {}, headers={"X-API-Key": s.itr_api_key})
+        if res.status_code != 200:
+            _not_billed()
         if res.status_code == 404:
             return {"available": False, "cached": False, "code": "not_found", "reason": "Award history unavailable for this record.", "data": None}
         if res.status_code != 200:
@@ -69,7 +78,7 @@ async def _fetch_cached(
         await record_cost_event(
             operation_type="itr_market_intel",
             tier="external_api",
-            provider="itr",
+            provider="itr_awards",
             model_id=path,
             cost_inr=0.50,
             baseline_cost_inr=0.50,
@@ -122,6 +131,7 @@ async def get_awards_stats(
 ) -> dict[str, Any]:
     g = group_by if group_by in ("winner", "dept", "cat") else "winner"
     params: dict[str, Any] = {"group_by": g}
+    state = "-".join(re.findall(r"[a-z0-9]+", (state or "").lower().replace("&", " and ")))  # the feed knows "tamil-nadu"
     if state:
         params["state"] = state
     if category:

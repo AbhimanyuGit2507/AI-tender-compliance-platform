@@ -14,9 +14,11 @@ from typing import Any
 
 from app.services import compliance_rules as rules
 from app.services.clause_text import req_text
+from app.services.requirement_rules import classify as rule_kind
 
 _OR = r"(?:or|अथवा|या|किंवा|અથવા)"
 _LABEL = r"(?:[(\[]?\s*(?:[ivx]{1,4}|[a-h]|\d{1,2})\s*[.)\]]\s*)?"
+_NUMBER_RE = re.compile(r"([(\[]?)\s*([ivx]{1,4}|[a-h]|\d{1,2})\s*[.)\]](?!\d)", re.I)
 _BETWEEN_RE = re.compile(rf"[\s.;:,–-]*(?P<or>[(\[/]?\s*{_OR}\s*[)\]/]?[\s.;:,–-]*)?{_LABEL}", re.I)
 _ENDS_RE = re.compile(rf"(?<!/)(?<!/ )(?:^|[\s(\[/]){_OR}\s*[)\]/]?[\s.;:,–-]*$", re.I)
 _BEGINS_RE = re.compile(rf"^{_LABEL}[(\[/]?\s*{_OR}(?:[\s)\]/:]|$)", re.I)
@@ -34,6 +36,8 @@ class _Placed:
     start: int
     end: int
     ways: int = 1
+    label: tuple[str, str] | None = None  # "(b)" of the last way: its bracket and its letter
+    kind: str = ""
 
 
 def _place(row: dict, pages: list[tuple[str, list[int]]]) -> _Placed | None:
@@ -52,10 +56,40 @@ def _place(row: dict, pages: list[tuple[str, list[int]]]) -> _Placed | None:
     return None
 
 
-def _is_choice(before: str, first: str, between: str, then: str) -> bool:
+def _label(before: str, quote: str) -> tuple[str, str] | None:
+    """The "(b)" or "2." a quote stands under: its own first letters, or what stands right before it."""
+    m = _NUMBER_RE.match(quote.lstrip()) or next((m for m in _NUMBER_RE.finditer(before) if not before[m.end():].strip()), None)
+    return (m.group(1), m.group(2).lower()) if m else None
+
+
+def _follows(a: tuple[str, str] | None, b: tuple[str, str] | None) -> bool:
+    """(a) then (b), (i) then (ii), 1. then 2.: the same list goes on."""
+    if not a or not b or a[0] != b[0]:
+        return False
+    if a[1].isdigit() and b[1].isdigit():
+        return int(b[1]) == int(a[1]) + 1
+    roman = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
+    return any(x in row and b[1] in row and row.index(b[1]) == row.index(x) + 1 for x in (a[1],) for row in (roman, list("abcdefgh")))
+
+
+def _is_choice(before: str, first: str, between: str, then: str) -> str | None:
     before, first, between, then = (" ".join(x.split()) for x in (before, first, between, then))  # a run of spaces costs nothing
-    m = _BETWEEN_RE.fullmatch(between)
-    return bool(m and (m.group("or") or _ANY_ONE_RE.search(before) or _ENDS_RE.search(first) or _BEGINS_RE.match(then)))
+    if not (m := _BETWEEN_RE.fullmatch(between)):
+        return None
+    if m.group("or") or _ENDS_RE.search(first) or _BEGINS_RE.match(then):
+        return "or"
+    return "list" if _ANY_ONE_RE.search(before) else None
+
+
+def _one_choice(last: _Placed, p: _Placed, text: str) -> bool:
+    """
+    "or" between two quotes joins them. Under "any one of the following:" the list ends somewhere, and the clause after it is
+    a condition of its own: only the next number of the same list goes on, and not one of another kind after two of one kind.
+    """
+    if last.page != p.page or p.start < last.end or p.end - last.start > _MOST:
+        return False
+    how = _is_choice(text[max(0, last.start - 240):last.start], text[last.start:last.end], text[last.end:p.start], text[p.start:p.end])
+    return how == "or" or bool(how == "list" and _follows(last.label, p.label) and (last.ways < 2 or not last.kind or p.kind == last.kind))
 
 
 def _joined(a: dict, b: dict, quote: str) -> dict:
@@ -83,10 +117,11 @@ def join(rows: list[dict], page_texts: list[str]) -> list[dict]:
     last: _Placed | None = None
     for p in sorted(placed.values(), key=lambda p: (p.page, p.start, -p.end)):
         text = page_texts[p.page - 1]
-        if last and last.page == p.page and p.start >= last.end and p.end - last.start <= _MOST and _is_choice(
-                text[max(0, last.start - 240):last.start], text[last.start:last.end], text[last.end:p.start], text[p.start:p.end]):
+        p.label, p.kind = _label(text[max(0, p.start - 12):p.start], text[p.start:p.end]), rule_kind(SimpleNamespace(**{"title": "", "category": "", **p.row}))
+        if last and _one_choice(last, p, text):
             last.row.update(_joined(last.row, p.row, text[last.start:p.end].strip()))
-            last.end, last.ways = p.end, last.ways + 1
+            last.kind = p.kind if last.kind == p.kind else ""
+            last.end, last.ways, last.label = p.end, last.ways + 1, p.label
             gone.add(id(p.row))
         elif last is None or last.page != p.page or p.end > last.end:
             last = p
@@ -95,18 +130,18 @@ def join(rows: list[dict], page_texts: list[str]) -> list[dict]:
 
 # ── A ladder that is still split ─────────────────────────────────────
 
-def _rung(req: Any, ev: Any, ctx: Any) -> tuple[int, int] | None:
-    """(number of works, value of each) of a condition that asks for one size of similar work and nothing else."""
+def _rungs(req: Any, ev: Any, ctx: Any) -> list[tuple[int, int]]:
+    """(number of works, value of each) of a condition that asks for similar work of one size, or of one of several, and nothing else."""
     text = req_text(req)
     if ev.kind != "similar_work" or _ALSO_RE.search(text):
-        return None
+        return []
     spec = rules.similar_work_spec_from_requirement(
         SimpleNamespace(title="", exact_snippet=text, numeric_value=getattr(req, "numeric_value", None), unit=getattr(req, "unit", None)),
         estimated_inr=ctx.tender.estimated_inr, authority=ctx.tender.authority)
-    if spec is None or spec.assumed or len(spec.options) != 1:
-        return None
-    o = spec.options[0]
-    return (o.count, bar) if (bar := o.threshold(spec.base_inr)) else None
+    if spec is None or spec.assumed or not spec.options:
+        return []
+    out = [(o.count, bar) for o in spec.options if (bar := o.threshold(spec.base_inr))]
+    return out if len(out) == len(spec.options) else []
 
 
 def settle(reqs: list[Any], evs: list[Any], ctx: Any) -> list[Any]:
@@ -117,15 +152,15 @@ def settle(reqs: list[Any], evs: list[Any], ctx: Any) -> list[Any]:
     by_page: dict[Any, list[tuple[int, int, int]]] = {}
     for i, (req, ev) in enumerate(zip(reqs, evs)):
         page = getattr(req, "page_number", None)
-        if page and (rung := _rung(req, ev, ctx)):
-            by_page.setdefault(page, []).append((*rung, i))
+        if page:
+            by_page.setdefault(page, []).extend((*rung, i) for rung in _rungs(req, ev, ctx))
     out = list(evs)
     for rungs in by_page.values():
         rungs.sort()
         counts, bars = [r[0] for r in rungs], [r[1] for r in rungs]
-        if len(rungs) < 2 or len(set(counts)) < len(counts) or any(a <= b for a, b in zip(bars, bars[1:])):
+        ways = list(dict.fromkeys(i for *_, i in rungs))
+        if len(ways) < 2 or len(set(counts)) < len(counts) or any(a <= b for a, b in zip(bars, bars[1:])):
             continue
-        ways = [i for *_, i in rungs]
         need = "; or ".join(evs[i].need for i in ways if evs[i].need) or None
         if not any(evs[i].status in ("COMPLIANT", "NEEDS_REVIEW") for i in ways):
             continue

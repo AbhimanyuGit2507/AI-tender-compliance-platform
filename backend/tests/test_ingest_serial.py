@@ -33,6 +33,13 @@ async def test_ingest_jobs_never_overlap_but_other_jobs_do(monkeypatch):
         await _enqueue(jobs_svc.KIND_INGEST_DOCUMENT, {"tender_id": str(uuid.uuid4())}, str(uuid.uuid4()))
     await _enqueue("test_other", {"tender_id": str(uuid.uuid4())})
 
-    await asyncio.gather(*(jobs_svc.run_one(f"w{i}") for i in range(4)))
+    async def worker(name: str) -> int:
+        n = 0
+        while await jobs_svc.run_one(name):
+            n += 1
+        return n
 
+    ran = await asyncio.gather(*(worker(f"w{i}") for i in range(4)))
+
+    assert sum(ran) == 4 and running["other"] == 1  # a worker with no place to read leaves the read in the queue
     assert running["peak"] == 1

@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import date, datetime
+from difflib import SequenceMatcher
 from typing import Any
 
 from sqlalchemy import select
@@ -243,6 +244,84 @@ def proposals(found: dict[str, Any], text: str, *, category: str, doc_type: str)
     return out
 
 
+# ── The same work, named twice ───────────────────────────────────────
+
+_CLIENT_NOISE = {"of", "the", "and", "for", "to", "in", "at", "shri", "m", "s", "ms", "ltd", "limited", "pvt", "private", "executive", "superintending",
+                 "engineer", "office", "officer", "division", "department", "dept", "circle", "govt", "government"}
+
+
+def _tokens(text: Any) -> list[str]:
+    return [w for w in re.split(r"[\s,;:()/&\-–|'\"]+", str(text or "").lower().replace(".", "")) if w]
+
+
+def _same_client(a: Any, b: Any) -> bool:
+    """Unless both are known and share nothing. "PWD Pen" and "Public Works Division, Pen" share a word; "PWD" is found in the initials."""
+    x, y = _tokens(a), _tokens(b)
+    known = set(x) - _CLIENT_NOISE, set(y) - _CLIENT_NOISE
+    if not known[0] or not known[1] or known[0] & known[1]:
+        return True
+    return any(len(w) > 1 and w in "".join(v[0] for v in other) for mine, other in ((x, y), (y, x)) for w in mine)
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Wadgaon and Vadgaon, "const" and "construction"; never two different numbers."""
+    if any(c.isdigit() for c in a + b) or min(len(a), len(b)) < 4:
+        return a == b
+    return a.startswith(b) or b.startswith(a) or SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def _iso(v: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def same_work(a: dict, b: dict) -> bool:
+    """
+    One work read from two papers, or typed and then read from its certificate. Counted twice it could meet a condition that asks
+    for two works. The yearly repeat of a work, another client and another chainage are different works.
+    """
+    p, q = a.get("payload") or {}, b.get("payload") or {}
+    names = [{*_tokens(x.get("name") or t.get("key"))} - {"of", "the", "and", "for", "to", "in", "at"} for x, t in ((p, a), (q, b))]
+    few, many = sorted(names, key=len)
+    # Works in two villages share every word but one, so each word of the shorter name must be in the longer one.
+    if not few or (few != many and (len(few) < 3 or not all(any(_same_word(w, x) for x in many) for w in few - many))):
+        return False
+    figures = [{w for w in n if any(c.isdigit() for c in w)} for n in (few, many)]
+    if all(figures) and not (figures[0] <= figures[1] or figures[1] <= figures[0]):
+        return False
+    va, vb = (float(t["num"]) if t.get("num") else None for t in (a, b))
+    if va and vb and not 0.75 <= va / vb <= 1 / 0.75:
+        return False
+    done, year = [_iso(x.get("completion_date")) for x in (p, q)], [str(x.get("completion_year") or "") for x in (p, q)]
+    if all(done):
+        if abs((done[0] - done[1]).days) > 180:
+            return False
+    elif all(year) and year[0] != year[1]:
+        return False
+    return _same_client(p.get("client"), q.get("client"))
+
+
+def saved_of(facts: list[CompanyFact]) -> list[CompanyFact]:
+    return [f for f in facts if f.fact_category != PENDING and not is_unconfirmed(f)]
+
+
+def _saved_twin(t: dict, saved: list[CompanyFact]) -> CompanyFact | None:
+    """The saved detail that confirming this one would replace."""
+    if t.get("category") == "project":
+        return next((f for f in saved if f.fact_category == "project" and same_work(target_of(f), t)), None)
+    key = (t.get("key") or "").lower()
+    return next((f for f in saved if f.fact_key.lower() == key), None) if key else None
+
+
+def replaces(f: CompanyFact, saved: list[CompanyFact]) -> str | None:
+    """What a yes would replace now. What is stored with the proposal was true when the paper was read."""
+    t = target_of(f)
+    twin = _saved_twin(t, [s for s in saved if s.id != f.id])
+    return _shown(twin) if twin is not None and not _same_value(twin, t) else None
+
+
 # The document itself proves these numbers, and they are read by pattern, not by a model.
 _IDENTITY_DOC = {"gst_cert": "gstin", "pan_card": "pan"}
 
@@ -252,12 +331,12 @@ async def save_proposals(db: AsyncSession, tenant_id: uuid.UUID, items: list[dic
     """Queue what was read for the user to confirm. Something already saved with the same value is not asked again."""
     await lock_tenant(db, tenant_id)  # papers read at the same time must see each other's proposals
     existing = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == tenant_id))).scalars().all()
-    saved = {f.fact_key.lower(): f for f in existing if f.fact_category != PENDING and not is_unconfirmed(f)}
+    saved = saved_of(existing)
     waiting = {_identity(f.json_payload.get("target") or {}) for f in existing if f.fact_category == PENDING and isinstance(f.json_payload, dict)}
     out = []
     for p in items:
         t = p["target"]
-        now = saved.get((t["key"] or "").lower())
+        now = _saved_twin(t, saved)
         if _identity(t) in waiting or (now is not None and _same_value(now, t)):
             continue
         if not ask_all and doc is not None and _IDENTITY_DOC.get(doc.doc_type) == t["key"] and now is None and (
@@ -277,10 +356,19 @@ async def save_proposals(db: AsyncSession, tenant_id: uuid.UUID, items: list[dic
 
 
 def _identity(t: dict) -> tuple:
-    return t.get("category"), (t.get("key") or "").lower(), t.get("raw"), float(t["num"]) if t.get("num") else None, t.get("valid_until")
+    p = (t.get("payload") or {}) if t.get("category") == "project" else {}
+    return p.get("client"), p.get("completion_date"), p.get("completion_year"), t.get("category"), (t.get("key") or "").lower(), t.get("raw"), float(t["num"]) if t.get("num") else None, t.get("valid_until")
+
+
+def among(items: list[dict[str, Any]], targets: list[dict]) -> list[dict[str, Any]]:
+    wanted = {_identity(t) for t in targets}
+    return [p for p in items if _identity(p["target"]) in wanted]
 
 
 def _same_value(f: CompanyFact, t: dict) -> bool:
+    p, q = t.get("payload") or {}, f.json_payload if isinstance(f.json_payload, dict) else {}
+    if t.get("category") == "project" and p.get("completion_date") and p["completion_date"] != q.get("completion_date"):
+        return False  # the paper knows the date
     if t.get("num"):
         return f.numeric_value is not None and abs(float(f.numeric_value) - float(t["num"])) < 1
     if t.get("valid_until"):
@@ -289,6 +377,8 @@ def _same_value(f: CompanyFact, t: dict) -> bool:
 
 
 def _shown(f: CompanyFact) -> str | None:
+    if f.fact_category == "project":
+        return f"{(f.json_payload or {}).get('name') or f.fact_key}, {fmt_inr(float(f.numeric_value or 0))}"
     return fmt_inr(float(f.numeric_value)) if f.numeric_value else f.raw_value
 
 
@@ -339,7 +429,7 @@ def _fields(t: dict) -> dict[str, Any]:
     return {"number": t.get("raw"), **({"msme_category": p.get("msme_category"), "activity": p.get("activity")} if t.get("key") == "udyam" else {})}
 
 
-def view(f: CompanyFact) -> dict[str, Any]:
+def view(f: CompanyFact, saved: list[CompanyFact]) -> dict[str, Any]:
     t, p = target_of(f), f.json_payload if isinstance(f.json_payload, dict) else {}
     kind, fields = _kind(t), _fields(t)
     label = {"turnover": f"Turnover {fy_label(fields['year'])}" if fields.get("year") else "Turnover, year not found", "work": "Completed work",
@@ -350,7 +440,7 @@ def view(f: CompanyFact) -> dict[str, Any]:
         missing = [k for k in _REQUIRED[kind] if not fields.get(k)] + (["completion_date"] if kind == "work" else []) + (
             ["valid_until"] if kind == "certificate" and not fields.get("valid_until") else [])
     return {"id": str(f.id), "type": kind, "key": t.get("key"), "label": label, "fields": fields, "missing": missing,
-            "required": list(_REQUIRED[kind]), "quote": p.get("quote"), "replaces": p.get("replaces"), "filename": p.get("filename"),
+            "required": list(_REQUIRED[kind]), "quote": p.get("quote"), "replaces": replaces(f, saved), "filename": p.get("filename"),
             "document_id": str(f.source_doc_id) if f.source_doc_id else None}
 
 
@@ -372,6 +462,13 @@ def _number(v: Any, what: str) -> float:
     return n
 
 
+def _year(v: Any) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NotReady("Choose a year.") from exc
+
+
 def _day(v: Any, what: str) -> date | None:
     if v in (None, ""):
         return None
@@ -389,7 +486,7 @@ def _apply_edits(t: dict, edits: dict[str, Any]) -> dict[str, Any]:
         names = {"year": "the financial year", "value_inr": "the amount", "name": "the name", "client": "the client", "number": "the number"}
         raise NotReady("Fill in " + " and ".join(names[k] for k in empty) + ".")
     if kind == "turnover":
-        year, value = int(f["year"]), _number(f["value_inr"], "the turnover")
+        year, value = _year(f["year"]), _number(f["value_inr"], "the turnover")
         if not 1980 <= year <= date.today().year + 1:
             raise NotReady("Choose a financial year.")
         return {"category": "financial", "key": f"turnover_fy{year}", "raw": f"Turnover {fy_label(year)}: {fmt_inr(value)}", "num": value,
@@ -399,7 +496,7 @@ def _apply_edits(t: dict, edits: dict[str, Any]) -> dict[str, Any]:
         # The year read from the paper stands only while no exact date is given.
         year = done.year if done else f.get("completion_year")
         payload = {k: f.get(k) for k in ("name", "client", "category", "completion_status", "role", "share_pct") if f.get(k) not in (None, "")}
-        payload |= {"value_inr": value, "completion_year": int(year) if year else None, "completion_date": done.isoformat() if done else None}
+        payload |= {"value_inr": value, "completion_year": _year(year) if year else None, "completion_date": done.isoformat() if done else None}
         return {"category": "project", "key": str(f["name"])[:128], "raw": f"{f['name']} for {f['client']} ({fmt_inr(value)})", "num": value,
                 "payload": payload, "valid_until": None}
     if kind == "certificate":
@@ -423,7 +520,7 @@ def _apply_edits(t: dict, edits: dict[str, Any]) -> dict[str, Any]:
 
 
 async def confirm(db: AsyncSession, fact: CompanyFact, edits: dict[str, Any] | None = None) -> CompanyFact:
-    """Turn a proposal into a company fact. A single-valued detail replaces the saved one; works are added."""
+    """Turn a proposal into a company fact. A single-valued detail replaces the saved one, a work only the same work."""
     new = _apply_edits(target_of(fact), edits or {})
     row = None
     if new["category"] != "project":
@@ -433,6 +530,14 @@ async def confirm(db: AsyncSession, fact: CompanyFact, edits: dict[str, Any] | N
         row = same[0] if same else None
         for extra in same[1:]:
             await db.delete(extra)
+    else:
+        rows = (await db.execute(select(CompanyFact).where(CompanyFact.tenant_id == fact.tenant_id, CompanyFact.fact_category == "project",
+                                                           CompanyFact.id != fact.id).order_by(CompanyFact.created_at))).scalars().all()
+        row = _saved_twin(new, saved_of(rows))
+        if row is not None:  # what the user said about the work and the paper does not mention stays
+            old = row.json_payload if isinstance(row.json_payload, dict) else {}
+            keep = ["category", "completion_status", "role", "share_pct"] + ([] if new["payload"].get("completion_year") else ["completion_date", "completion_year"])
+            new["payload"] |= {k: old[k] for k in keep if old.get(k) and not new["payload"].get(k)}
     if row is not None:
         await db.delete(fact)
     else:
@@ -447,12 +552,23 @@ async def confirm(db: AsyncSession, fact: CompanyFact, edits: dict[str, Any] | N
 
 
 def sure_ones(facts: list[CompanyFact]) -> list[CompanyFact]:
-    """Proposals one yes can cover: complete, replacing nothing saved, and not in two papers with different values."""
-    ready = [f for f in facts if f.fact_category == PENDING and not (v := view(f))["missing"] and not v["replaces"]]
+    """Of all the facts of a company, the proposals one yes can cover: complete, replacing nothing saved, and not in two papers
+    with different values. Of the same work in two papers only the first."""
+    saved = saved_of(facts)
+    ready = [f for f in facts if f.fact_category == PENDING and not (v := view(f, saved))["missing"] and not v["replaces"]]
     values: dict[str, set] = {}
     for f in ready:
         t = target_of(f)
         if t["category"] != "project":
             values.setdefault(t["key"].lower(), set()).add((t["raw"], t["num"]))
     ready = [f for f in ready if (t := target_of(f))["key"] != "gstin" or valid_gstin(t["raw"])]
-    return [f for f in ready if (t := target_of(f))["category"] == "project" or len(values[t["key"].lower()]) == 1]
+    works: list[dict] = []
+    out = []
+    for f in ready:
+        t = target_of(f)
+        if t["category"] != "project":
+            out += [f] if len(values[t["key"].lower()]) == 1 else []
+        elif not any(same_work(t, w) for w in works):
+            works.append(t)
+            out.append(f)
+    return out

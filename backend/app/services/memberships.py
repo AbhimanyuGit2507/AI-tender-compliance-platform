@@ -90,6 +90,9 @@ async def session_company(db: AsyncSession, user: User) -> tuple[uuid.UUID, str]
         active = (await db.execute(select(Tenant.is_active).where(Tenant.id == user.last_tenant_id))).scalar_one_or_none()
         if role and active:
             return user.last_tenant_id, role
+    if not await db.scalar(select(Tenant.is_active).where(Tenant.id == user.tenant_id)):  # their own is suspended: another one, if any
+        for tenant, role in await companies_of(db, user.id):
+            return tenant.id, role
     return user.tenant_id, await role_in(db, user.id, user.tenant_id) or "owner"
 
 

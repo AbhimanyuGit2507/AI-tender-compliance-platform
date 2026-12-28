@@ -23,7 +23,7 @@ export function WelcomeCredits() {
   );
 }
 
-function ConfirmDialog({ email, onClose }) {
+export function ConfirmDialog({ email, onClose, onConfirmed }) {
   const [code, setCode] = useState('');
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -32,6 +32,7 @@ function ConfirmDialog({ email, onClose }) {
     onSuccess: (r) => {
       invalidateBilling(qc);
       toast(r.credits_added ? `Email confirmed. ${formatCredits(r.credits_added)} added.` : 'Email confirmed.');
+      onConfirmed?.();
       onClose();
     },
   });

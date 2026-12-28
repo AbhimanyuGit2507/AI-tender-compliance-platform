@@ -18,14 +18,15 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CorrigendumChange, KnowledgeChunk, Tender, TenderRequirement
-from app.services import citations, corrigendum_apply, eligibility
+from app.services import citations, corrigendum_apply, corrigendum_rules, eligibility
 from app.services.money_parse import fold_digits
-from app.services.llm_router import LLMRequestTooLargeError, LLMTier, get_llm_router
+from app.services.llm_router import LLMRequestTooLargeError, LLMTier, LLMUnavailableError, get_llm_router, without_model
 
 logger = structlog.get_logger(__name__)
 
 IMPACT_TYPES = ("major", "minor", "deadline_extension", "scope_change", "financial_criteria")
 MAX_CORRIGENDUM_CHARS = 40_000
+TRIES = 3  # with another model each time, when an answer cannot be used
 
 
 def _norm_words(text: str) -> list[str]:
@@ -69,11 +70,13 @@ async def detect_corrigendum_changes(
     tender_id: uuid.UUID,
     doc_id: uuid.UUID,
     corrigendum_text: str,
+    unchecked: list[str] | None = None,
 ) -> int:
     """
     Detect changes with the LLM and replace this document's undecided CorrigendumChange rows; the ones the user
     accepted or dismissed stay. Tells the company and checks eligibility again (free). Does NOT commit.
-    Raises LLMUnavailableError when no AI provider is available.
+    Raises LLMUnavailableError when no AI answer could be used, unless the rules (corrigendum_rules.py) found changes
+    themselves: those are kept, and the reason is added to `unchecked`, because the rest of the file was not looked at.
     """
     text = (corrigendum_text or "").strip()[:MAX_CORRIGENDUM_CHARS]
     if not text:
@@ -120,11 +123,22 @@ Return ONLY JSON:
   "requirement_index": integer index from the list above or null}}]}}"""
 
     async def read(part: str, quote: int = 200) -> list:
-        """The changes in this text. A text no AI provider accepts at once is read in halves: nothing is left out."""
+        """
+        The changes in this text. A text no AI provider accepts at once is read in halves: nothing is left out. An answer
+        that is no list of changes says nothing about the file, so another model is asked.
+        """
+        writer = None
         try:
-            resp = await get_llm_router().complete(
-                tier=LLMTier.FAST_TEXT, messages=[{"role": "user", "content": build_prompt(part, quote)}], tenant_id=tenant_id,
-                tender_id=tender_id, operation_type="corrigendum_detection", max_tokens=2500, temperature=0.0)
+            for attempt in range(TRIES):
+                with without_model(writer):
+                    resp = await get_llm_router().complete(
+                        tier=LLMTier.FAST_TEXT, messages=[{"role": "user", "content": build_prompt(part, quote)}], tenant_id=tenant_id,
+                        tender_id=tender_id, operation_type="corrigendum_detection", max_tokens=2500, temperature=0.0)
+                found = (_parse_json(resp.content) or {}).get("changes")
+                if isinstance(found, list):
+                    return found
+                writer = resp.model_id
+                logger.warning("corrigendum_answer_unusable", tender_id=str(tender_id), attempt=attempt + 1, model=writer)
         except LLMRequestTooLargeError:
             if quote > 60:
                 return await read(part, 60)
@@ -133,10 +147,23 @@ Return ONLY JSON:
             cut = part.rfind("\n", len(part) // 3, len(part) // 2 + 1)
             cut = cut if cut > 0 else len(part) // 2
             return [*await read(part[:cut], quote), *await read(part[cut:], quote)]
-        found = (_parse_json(resp.content) or {}).get("changes")
-        return found if isinstance(found, list) else []
+        raise LLMUnavailableError(LLMTier.FAST_TEXT, "no usable list of changes")
 
-    data = {"changes": await read(text)}
+    ended = corrigendum_apply.cancellation(text)
+    by_rule = corrigendum_rules.find_changes(text, tender) if tender is not None and ended is None else []
+    try:
+        changes = await read(text)
+    except LLMUnavailableError as exc:
+        if ended is None and not by_rule:
+            raise
+        changes = []  # what the rules are sure of matters more than what the AI could add
+        if unchecked is not None:
+            unchecked.append(str(exc)[:200])
+    if ended is not None:  # said once, whether the AI listed it or not
+        changes = [{"field_name": "Tender cancelled", "updated_text": ended, "impact_type": "major",
+                    "impact_summary": "The department has cancelled this tender. Accept this to stop its reminders and to ask for your EMD back."},
+                   *(c for c in changes if not (isinstance(c, dict) and corrigendum_apply.cancellation(str(c.get("updated_text") or ""))))]
+    data = {"changes": changes}
     source_words = set(_norm_words(text))
 
     await db.execute(delete(CorrigendumChange).where(
@@ -145,9 +172,10 @@ Return ONLY JSON:
         CorrigendumChange.corrigendum_doc_id == doc_id,
         CorrigendumChange.status == "pending",
     ))
-    decided = {citations.normalize(t) for t in (await db.execute(select(CorrigendumChange.updated_text).where(
+    kept = (await db.execute(select(CorrigendumChange.updated_text, CorrigendumChange.field_key).where(
         CorrigendumChange.tender_id == tender_id, CorrigendumChange.tenant_id == tenant_id,
-        CorrigendumChange.corrigendum_doc_id == doc_id))).scalars().all()}
+        CorrigendumChange.corrigendum_doc_id == doc_id))).all()
+    decided, fields = {citations.normalize(t) for t, _ in kept}, {k for _, k in kept if k}
     pages, source = await _pages(db, tenant_id, doc_id), citations.normalize(corrigendum_text)
     count = 0
     for ch in (data.get("changes") or [])[:50]:
@@ -156,17 +184,24 @@ Return ONLY JSON:
         updated = str(ch.get("updated_text") or "").strip()
         if not _grounded(updated, source_words) or citations.normalize(updated) in decided:
             continue
+        cancels = ch.get("updated_text") == ended
         idx = ch.get("requirement_index")
         target = reqs[idx] if isinstance(idx, int) and 0 <= idx < len(reqs) else None
         name = str(ch.get("field_name") or "Change")[:128]
-        target = corrigendum_apply.match_requirement(updated, name, target, list(reqs))
+        target = None if cancels else corrigendum_apply.match_requirement(updated, name, target, list(reqs))
         # Only an exact quote is read for a value; anything else is left for the user to type.
         exact = citations.normalize(updated) in source
-        field = corrigendum_apply.field_of(name, updated) if tender else None
+        field = corrigendum_apply.field_of(name, updated) if tender and not cancels else None
         old = corrigendum_apply.current_value(tender, field) if field else None
         value: Any = corrigendum_apply.read_value(field, updated, old) if field and exact else None
+        if field and exact and value is None:  # a quote cut short by the AI: the rule read the whole sentence
+            value = next((r.new for r in by_rule if r.field is field and citations.normalize(updated) in citations.normalize(r.quote)), None)
         if field is None and target is not None and exact and corrigendum_apply.is_deletion(updated):
             value = {"deleted": True}
+        if cancels:
+            value = {"cancelled": True}
+        if field:
+            fields.add(field.key)
         cite = citations.verify(updated, None, pages)
         impact = ch.get("impact_type") if ch.get("impact_type") in IMPACT_TYPES else "minor"
         db.add(CorrigendumChange(
@@ -185,6 +220,15 @@ Return ONLY JSON:
             old_value_jsonb=old,
             new_value_jsonb=value,
         ))
+        count += 1
+    for r in by_rule:  # what the AI missed
+        if r.field.key in fields or citations.normalize(r.quote) not in source:
+            continue
+        cite = citations.verify(r.quote, None, pages)
+        db.add(CorrigendumChange(
+            tenant_id=tenant_id, tender_id=tender_id, corrigendum_doc_id=doc_id, field_name=r.field.label, original_text="", updated_text=r.quote,
+            impact_type="deadline_extension" if r.field.kind == "date" else "financial_criteria", page_number=cite.page_number,
+            citation_status=citations.VERIFIED if cite.page_number else cite.status, field_key=r.field.key, old_value_jsonb=r.old, new_value_jsonb=r.new))
         count += 1
     await db.flush()
     if count and tender is not None:

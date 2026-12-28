@@ -11,7 +11,7 @@ import structlog
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from app.services.office_files import open_xlsx
-from app.services.bidpack.boq_pricing import is_heading, line_amount
+from app.services.bidpack.boq_pricing import is_heading, line_amount, rate_per
 from app.services.bidpack.money import dec
 
 logger = structlog.get_logger(__name__)
@@ -118,7 +118,7 @@ def fill_original(filename: str, content: bytes, items: list[Any]) -> Filled | N
             if "amount" in cols:
                 out = ws.cell(r, cols["amount"])
                 if not _is_formula(out) and type(out).__name__ != "MergedCell":
-                    amount = line_amount(item.quoted_rate, item.quantity)
+                    amount = line_amount(item.quoted_rate, item.quantity, rate_per(item))
                     out.value = float(amount) if amount is not None else None
             queue.remove(item)
             filled += 1
@@ -155,7 +155,7 @@ def new_workbook(tender: Any, items: list[Any], c: dict) -> bytes:
         head = is_heading(it)
         est = n(it.amount) if dec(it.amount) is not None else (f"=D{r}*E{r}" if n(it.estimated_rate) is not None and n(it.quantity) is not None else None)
         rate = n(it.quoted_rate) if by_item else None
-        yours = None if head or not by_item else f'=IF(G{r}="","",ROUND(D{r}*G{r},2))' if n(it.quantity) is not None else rate
+        yours = None if head or not by_item else f'=IF(G{r}="","",ROUND(D{r}*G{r}{f"/{per}" if (per := rate_per(it)) > 1 else ""},2))' if n(it.quantity) is not None else rate
         row = [it.item_no, it.description, it.unit, n(it.quantity), n(it.estimated_rate), est, rate, yours, it.remarks or ("Changed by corrigendum" if it.is_modified_by_corrigendum else None)]
         for k, v in enumerate(row, 1):
             cell = ws.cell(r, k, v if k == 8 or k == 6 else _text(v))

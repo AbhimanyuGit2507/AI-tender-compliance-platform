@@ -250,6 +250,7 @@ class CorrigendumChangeRead(BaseModel):
     new_display: str | None = None
     needs_value: bool = False
     removes_condition: bool = False
+    cancels_tender: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -269,6 +270,7 @@ class BOQItemRead(BaseModel):
     is_modified_by_corrigendum: bool = False
     is_heading: bool = False            # a row that only groups the rows below it
     quoted_amount: str | None = None    # exact, two decimals
+    rate_per: int = 1                   # 100 when the rate is for 100 units
     model_config = ConfigDict(from_attributes=True)
 
 

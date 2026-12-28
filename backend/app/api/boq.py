@@ -23,7 +23,7 @@ from app.core.security import CurrentUser, get_current_user
 from app.models import Tender
 from app.schemas.schemas import BOQItemRead, BOQSummaryResponse
 from app.services.bidpack import boq_export, service
-from app.services.bidpack.boq_pricing import clean_pricing, is_heading, line_amount
+from app.services.bidpack.boq_pricing import clean_pricing, is_heading, line_amount, rate_per
 from app.services.bidpack.files import safe_name
 
 logger = structlog.get_logger(__name__)
@@ -44,8 +44,9 @@ def _summary(inputs, row, rules: dict) -> dict:
     price = service.price_of(inputs, row, rules)
     items = []
     for it in inputs.boq:
-        amount = line_amount(it.quoted_rate, it.quantity)
-        items.append(BOQItemRead.model_validate(it).model_copy(update={"is_heading": is_heading(it), "quoted_amount": str(amount) if amount is not None else None}))
+        per = rate_per(it)
+        amount = line_amount(it.quoted_rate, it.quantity, per)
+        items.append(BOQItemRead.model_validate(it).model_copy(update={"is_heading": is_heading(it), "rate_per": per, "quoted_amount": str(amount) if amount is not None else None}))
     return {
         "tender_id": inputs.tender.id, "total_items": len(items), "total_estimated_amount": float(price["estimate"] or 0),
         "total_quoted_amount": float(price["quoted"] or 0), "variance_pct": float(price["percent"]) if price["percent"] is not None else None,

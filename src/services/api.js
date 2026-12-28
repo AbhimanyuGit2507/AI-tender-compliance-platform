@@ -67,6 +67,13 @@ class ApiService {
     }
   }
 
+  /** Only this tab's copy, when another tab has saved a newer session since. */
+  _renew(used, renewed) {
+    if (this.getToken() !== used) return; // signed out or in another company since the request was sent
+    if (localStorage.getItem(TOKEN_KEY) === used) this.setToken(renewed);
+    else this.token = renewed;
+  }
+
   clearAuth() {
     this.token = null;
     this.tenantId = null;
@@ -165,7 +172,7 @@ class ApiService {
 
       // Sliding session: the API hands back a fresh token once the current one is past half its life.
       const renewed = response.headers?.get?.('X-Renewed-Token');
-      if (renewed) this.setToken(renewed);
+      if (renewed) this._renew(activeToken, renewed);
 
       if (!response.ok) {
         let body = null;
@@ -173,7 +180,7 @@ class ApiService {
           body = await response.json();
         } catch (_) {}
         const err = ApiError.from(response.status, body);
-        if (response.status === 401 && !endpoint.startsWith('/api/auth/')) {
+        if (response.status === 401 && !endpoint.startsWith('/api/auth/') && this.getToken() === activeToken) {
           this.clearAuth();
           if (typeof window !== 'undefined') {
             if (['session_expired', 'token_expired'].includes(err.code)) sessionStorage.setItem('bidbharo_session_expired', '1');

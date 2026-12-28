@@ -78,12 +78,12 @@ export default function TenderPage() {
 
   return (
     <PdfCtx.Provider value={openPage}>
-      <Header t={t} tab={tab} showTabs={!t.processing && !t.failed && !t.needsLanguage} onLanguage={() => setPickLanguage(true)} />
+      <Header t={t} tab={tab} showTabs={!t.processing && !t.failed && !t.needsLanguage && !t.notRead} onLanguage={() => setPickLanguage(true)} />
       <div className="page tp-body" role="tabpanel" aria-label={tx(active.label)}>
         {run && !t.processing && !t.failed && (
           <Notice className="mb-4">{tx('Credits added. Press the button below to {run}. Nothing is charged until you press it.', { run: tx(run) })}</Notice>
         )}
-        {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : t.needsLanguage && t.language?.ask ? <LanguageQuestion t={t} /> : (
+        {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : t.notRead ? <NotRead t={t} /> : t.needsLanguage && t.language?.ask ? <LanguageQuestion t={t} /> : (
           <>
             {t.language?.ask ? <LanguageQuestion t={t} /> : <LanguageLine t={t} onChange={() => setPickLanguage(true)} />}
             <ReadingMore t={t} />
@@ -111,8 +111,8 @@ function Header({ t, tab, showTabs, onLanguage }) {
   const sub = [t.authority, t.refNo && tx('Ref. {refNo}', { refNo: t.refNo }), t.portal].filter(Boolean).join(' · ');
   const emdNote = s.emd_exemption_note || (t.emd && s.msme_emd_exempt ? tx('MSE may be exempt') : null);
   // Before the read is done nothing is "not found" yet.
-  const unread = t.processing || t.failed || t.needsLanguage;
-  const missing = t.processing ? tx('Reading…') : t.needsLanguage ? tx('Not read yet') : tx('Not found');
+  const unread = t.processing || t.failed || t.needsLanguage || t.notRead;
+  const missing = t.processing ? tx('Reading…') : t.needsLanguage || t.notRead ? tx('Not read yet') : tx('Not found');
 
   return (
     <header className="tp-head">
@@ -151,7 +151,7 @@ function Header({ t, tab, showTabs, onLanguage }) {
           <div className="fact"><dt>{tx('Value')}</dt><dd><Money value={t.value} fallback={missing} /></dd></div>
           <div className="fact">
             <dt>{tx('EMD')}</dt>
-            <dd>{t.emd ? formatINRShort(t.emd) : <span className="faint">{missing}</span>}{emdNote && <span className="faint small"> · {emdNote}</span>}</dd>
+            <dd>{t.emd ? formatINRShort(t.emd) : t.emd === 0 ? tx('Nil') : <span className="faint">{missing}</span>}{emdNote && <span className="faint small"> · {emdNote}</span>}</dd>
           </div>
           <div className="fact">
             <dt>{tx('Tender fee')}</dt>
@@ -228,6 +228,25 @@ function ReadingMore({ t }) {
   return (
     <div className="panel panel-pad mb-4">
       <Working label={`${now.filename}: ${readLabel(t.progress && { ...t.progress, files: 1 })}`} kind="read_more" progress={t.progress} />
+    </div>
+  );
+}
+
+/** Brought in from the free read without an account, when today's free read was already used. */
+function NotRead({ t }) {
+  const { toast } = useToast();
+  const read = useReadAgain(t.id);
+  const credits = useCredits();
+  const cost = costState('read', { costs: credits.data?.costs, unlocked: t.unlocked, dailyFree: credits.data?.dailyFreeAvailable });
+  return (
+    <div className="panel panel-pad processing">
+      <h2 className="h3">{tx('Not read yet')}</h2>
+      <p className="muted mt-2">{tx('So far we have only made a short preview. Read the whole tender to see its conditions, documents and dates with page numbers.')}</p>
+      <div className="row mt-4">
+        <Button variant="primary" cost={cost} loading={read.isPending} busyLabel={tx('Starting…')} onClick={() => read.mutate(undefined, { onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
+          {tx('Read this tender')}
+        </Button>
+      </div>
     </div>
   );
 }

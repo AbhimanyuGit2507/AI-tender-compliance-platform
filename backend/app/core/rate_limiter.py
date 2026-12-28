@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+import uuid
 from collections import defaultdict
 from typing import Callable
 from fastapi import HTTPException, Request, Response, status
@@ -81,12 +82,14 @@ async def check_rate_limit(
             pipe = _redis_client.pipeline()
             pipe.zremrangebyscore(redis_key, 0, cutoff)
             pipe.zcard(redis_key)
-            pipe.zadd(redis_key, {str(now): now})
+            mark = f"{now}:{uuid.uuid4().hex[:8]}"
+            pipe.zadd(redis_key, {mark: now})
             pipe.expire(redis_key, window_seconds + 5)
             results = await pipe.execute()
 
             current_count = results[1]
             if current_count >= max_requests:
+                await _redis_client.zrem(redis_key, mark)  # a refused try does not count, or the wait never ends
                 # Get oldest timestamp in window to compute accurate retry_after
                 oldest_entries = await _redis_client.zrange(redis_key, 0, 0, withscores=True)
                 retry_after = int(window_seconds - (now - oldest_entries[0][1])) if oldest_entries else window_seconds

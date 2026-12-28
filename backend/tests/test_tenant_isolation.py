@@ -187,7 +187,7 @@ async def test_guest_trial_tender_is_claimable_only_with_its_session_secret(monk
 
     async with db_session() as db:
         t = await db.get(Tender, uuid.UUID(tid))
-        assert t.tenant_id == a_tenant and t.status == "trial"
+        assert t.tenant_id == a_tenant and t.status == "pending"  # its full read starts with the free one of the day
         docs = (await db.execute(select(TenderDocument).where(TenderDocument.tender_id == t.id))).scalars().all()
         assert [d.tenant_id for d in docs] == [a_tenant]
 
