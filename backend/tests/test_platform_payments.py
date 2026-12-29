@@ -242,6 +242,31 @@ async def test_unused_credits_expire_oldest_first_after_two_warnings():
     assert (items[0]["operation_type"], items[0]["delta"], items[0]["kind"]) == ("credit_expiry", -40, "expiry")
 
 
+async def test_welcome_and_given_credits_last_a_year_like_bought_ones():
+    for op, amount in (("signup_bonus", 25), ("admin_grant", 300)):
+        tenant_id, user_id, token = await company(credits=amount, op=op)
+
+        async def given(days_ago: int) -> None:
+            async with db_session() as db:
+                await db.execute(update(CreditLedgerEntry).where(CreditLedgerEntry.tenant_id == tenant_id)
+                                 .values(created_at=datetime.utcnow() - timedelta(days=days_ago)))
+                await db.commit()
+        async with client() as c:
+            until = (await c.get("/api/plans/credits", headers=auth(token))).json()["expires_at"]
+        assert (datetime.fromisoformat(until.rstrip("Z")) - datetime.utcnow()).days in (364, 365)
+        await given(300)
+        await _run_expiry()
+        assert await _warnings(tenant_id) == []
+        await given(340)
+        await _run_expiry()
+        warning, = await _warnings(tenant_id)
+        assert warning.startswith(f"{amount} credits expire on")
+        await _run_expiry(datetime.utcnow() + timedelta(days=24))
+        assert await wallet(tenant_id) == (amount, amount)
+        await _run_expiry(datetime.utcnow() + timedelta(days=26))
+        assert await wallet(tenant_id) == (0, 0)
+
+
 async def test_credits_never_expire_without_seven_days_notice():
     """A pack that ran out before warnings existed (or while the server slept) still gets its week."""
     tenant_id, user_id, _ = await company()

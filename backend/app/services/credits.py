@@ -958,7 +958,7 @@ async def transfer(db: AsyncSession, user_id, from_id: uuid.UUID, to_id: uuid.UU
                                                          "message": "This transfer was already made with other values."})
     else:
         lots = [x for x in await open_lots(db, from_id) if x.operation_type != "signup_bonus"
-                and (x.expires_at is None or x.expires_at > datetime.utcnow())]  # moving never extends an expired pack
+                and x.expires_at > datetime.utcnow()]  # moving never extends an expired pack
         available = min(sum(x.remaining for x in lots), await _balance(db, from_id))
         if available < amount:
             raise HTTPException(status_code=409, detail={

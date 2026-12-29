@@ -1,5 +1,5 @@
 """
-BidBharo — Credits expire at the end of the period shown when they were bought (365 days for today's packs).
+BidBharo — No credit lasts longer than a year: bought, welcome or given by an admin (credit_lots.CREDIT_DAYS).
 
 Each top-up gets a warning when 30 and when 7 days are left (in-app; the daily reminder email carries it too). What
 is still unused is removed only after its date AND at least 7 days after the first warning, so a pack that ran out
@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 
 from app.models import CreditLedgerEntry, Notification
 from app.services import credits as credits_svc
+from app.services.credit_lots import CREDIT_DAYS
 from app.services.scheduler import ist_date
 
 logger = structlog.get_logger(__name__)
@@ -30,7 +31,7 @@ def _credits(n: int) -> str:
 async def _warn_or_expire(db, tenant_id, now: datetime) -> int:
     expired = 0
     for lot in await credits_svc.open_lots(db, tenant_id):
-        if lot.expires_at is None or lot.expires_at > now + timedelta(days=WARN_DAYS[0]):
+        if lot.expires_at > now + timedelta(days=WARN_DAYS[0]):
             continue
         first_warning = (await db.execute(select(func.min(Notification.created_at)).where(
             Notification.tenant_id == tenant_id, Notification.dedupe_key.like(f"credit-exp:{lot.id}:%")))).scalar_one()
@@ -41,7 +42,7 @@ async def _warn_or_expire(db, tenant_id, now: datetime) -> int:
         threshold = min(d for d in WARN_DAYS if ends <= now + timedelta(days=d, hours=1))
         await credits_svc.notify(
             db, tenant_id, "credit_expiry", f"{_credits(lot.remaining)} expire on {ist_date(ends):%d %b %Y}",
-            "They are from a pack you bought earlier. The credits that expire first are always used first.",
+            "Credits last one year. The ones that expire first are always used first.",
             "/billing", f"credit-exp:{lot.id}:{threshold}")
     return expired
 
@@ -53,7 +54,8 @@ async def run_credit_expiry(payload: dict[str, Any] | None = None, ctx=None) -> 
     async with _session() as db:
         tenant_ids = (await db.execute(select(CreditLedgerEntry.tenant_id).distinct().where(
             CreditLedgerEntry.credits_delta > 0,
-            CreditLedgerEntry.expires_at <= now + timedelta(days=WARN_DAYS[0])))).scalars().all()
+            func.coalesce(CreditLedgerEntry.expires_at, CreditLedgerEntry.created_at + timedelta(days=CREDIT_DAYS))
+            <= now + timedelta(days=WARN_DAYS[0])))).scalars().all()
     expired = 0
     for tenant_id in tenant_ids:
         try:

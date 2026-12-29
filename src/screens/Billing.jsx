@@ -517,7 +517,7 @@ export default function Billing() {
           <Packs plans={plans} costs={costs} payingId={payingId} onPay={onPay} canBuy={canManage(user)} />
           {!canManage(user) && <Notice>Only an owner or admin of your company can buy credits. Ask them to add some.</Notice>}
           <p className="xsmall faint">Tender alerts: an alert takes one search in each state every time it runs. Searching on Find tenders yourself does not use them.</p>
-          <p className="xsmall faint">Pay with UPI, card or net banking through Razorpay. An invoice is made for every payment.</p>
+          <p className="xsmall faint">Pay with UPI, card or net banking through Razorpay. An invoice is made for every payment. All credits last one year, free ones too.</p>
         </section>
 
         {languagePacks && (

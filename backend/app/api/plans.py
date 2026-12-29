@@ -29,6 +29,7 @@ from app.models import (
     User,
 )
 from app.schemas.schemas import CreditBalanceResponse, LedgerPage, PlanTier
+from app.services.credit_lots import CREDIT_DAYS
 from app.services import credits as credits_svc
 from app.services import open_orders
 from app.services.audit_service import log_audit_event
@@ -61,7 +62,7 @@ _PLAN_ALIAS_MAP: dict[str, str] = {
 
 
 VALIDITY_COPY = "Credits valid for 12 months"
-CREDIT_VALIDITY_DAYS = 365
+CREDIT_VALIDITY_DAYS = CREDIT_DAYS
 
 PLANS: list[PlanTier] = [
     PlanTier(
@@ -217,7 +218,7 @@ async def get_credit_balance(
     total_spend = spend_res.scalar() or 0.0
 
     # Credits returned to a pack that has expired stay, but have no date left to name.
-    first_out = next((lot for lot in await credits_svc.open_lots(db, user.tenant_id) if lot.expires_at and lot.expires_at > datetime.utcnow()), None)
+    first_out = next((lot for lot in await credits_svc.open_lots(db, user.tenant_id) if lot.expires_at > datetime.utcnow()), None)
     pass_until = await credits_svc.entitled_until(db, user.tenant_id, credits_svc.UNLIMITED_ALERTS)
 
     return CreditBalanceResponse(
