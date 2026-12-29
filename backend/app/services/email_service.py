@@ -193,7 +193,8 @@ class EmailService:
                 return False, "This code has just been used. If you are not signed in, request a new code."
             return True, "Verification successful"
         if tries >= OTP_MAX_ATTEMPTS:
-            await self._kv_del(key)
+            if tries == OTP_MAX_ATTEMPTS:  # later ones are refused by the count, and must not take the code from a right last try
+                await self._kv_del(key)
             return False, "Too many invalid attempts. This code is no longer valid. Please request a new one."
         return False, f"Incorrect verification code ({OTP_MAX_ATTEMPTS - tries} attempts remaining)."
 

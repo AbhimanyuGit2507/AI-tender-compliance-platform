@@ -321,6 +321,30 @@ async def test_guesses_sent_together_use_up_a_code_and_two_presses_make_one_acco
         assert len((await db.execute(select(User).where(User.email == email))).scalars().all()) == 1
 
 
+async def test_a_second_press_never_takes_the_code_from_the_right_last_try(monkeypatch):
+    from app.services.email_service import get_email_service
+    service, email = get_email_service(), f"code_{uuid.uuid4().hex[:8]}@example.in"
+    await service.save_otp(email, "123456")
+    for _ in range(3):
+        await service.verify_otp(email, "000000")
+    count, remove, last = service._kv_incr, service._kv_del, set()
+
+    async def counted(key, ttl):
+        n = await count(key, ttl)
+        if n == 4:
+            last.add(asyncio.current_task())
+        return n
+
+    async def removed(key):
+        if asyncio.current_task() in last:  # the last try allowed is slow to reach Redis; the presses after it are not
+            await asyncio.sleep(0.2)
+        return await remove(key)
+    monkeypatch.setattr(service, "_kv_incr", counted)
+    monkeypatch.setattr(service, "_kv_del", removed)
+    assert sorted(ok for ok, _ in await asyncio.gather(*(service.verify_otp(email, "123456") for _ in range(3)))) == [False, False, True]
+    assert not (await service.verify_otp(email, "123456"))[0]
+
+
 async def test_credits_moved_to_another_company_and_expired_there_are_not_taken_twice():
     tenant_id, user_id, token = await company()
     async with client() as c:
