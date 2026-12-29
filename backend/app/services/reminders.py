@@ -8,6 +8,7 @@ BidBharo — Daily reminders: create in-app notifications (deduped per tenant) a
   tender in new/reviewing/preparing closing within 7 / 3 / 1 / 0 days  tender-close:{id}:{closing day}:{7|3|1|0}
   its pre-bid meeting tomorrow or today                                tender-prebid:{id}:{day}
   tender followed from the live list (services/watches.py)             watch-close:{user}:{irn}:{day}:{7|3|1|0}
+  the live listing shows another closing day than before               watch-moved:{user}:{irn}:{day}, tender-moved:{id}:{day}
   submitted tender, 15 days after it closed: won or lost?              tender-result:{id}
 
 Each person gets the closing reminders of the days they chose, on the channels they chose (messages/prefs.py).
@@ -204,8 +205,8 @@ async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
     await run_credit_expiry()  # first, so its warnings go out in this run's email
     created_ids: set[uuid.UUID] = set()
     async with _session() as db:
-        await watches.refresh_due(db, today)
-        due = [{"user_id": None, **r} for r in await collect(db, today)]
+        due = await watches.refresh_due(db, today)
+        due += [{"user_id": None, **r} for r in await collect(db, today)]
         due += await watches.due_reminders(db, today, lambda left: _threshold(left, CLOSING_DAYS))
         active = set((await db.execute(select(Tenant.id).where(Tenant.is_active.is_(True)))).scalars())
         due = [r for r in due if r["tenant_id"] in active]
@@ -223,7 +224,7 @@ async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
         )).scalars().all()
         still_true = {(r["tenant_id"], r["dedupe_key"]): r for r in due}
         by_tenant: dict[uuid.UUID, list[Notification]] = defaultdict(list)
-        for n in sorted(pending, key=lambda n: _URGENCY.get(n.kind, 9)):  # what closes first comes first
+        for n in sorted(pending, key=lambda n: -1 if n.kind == FIRST else _URGENCY.get(n.kind, 9)):  # what closes first comes first
             if n.tenant_id in active and (n.kind not in _URGENCY or (n.tenant_id, n.dedupe_key) in still_true):
                 by_tenant[n.tenant_id].append(n)
         people = await people_by_company(db, by_tenant)
@@ -266,7 +267,9 @@ async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
     return {"created": len(created_ids), "emails": emails}
 
 
-# What closes soonest is worth most of the subject line.
+# What closes soonest is worth most of the subject line, after a date that moved (kept out of this list on purpose: it
+# stays true, so an email that failed is sent the next day although the listing is not read again).
+FIRST = "closing_changed"
 _URGENCY = {"tender_closing": 0, "watch_closing": 1, "pre_bid": 2, "watch_prebid": 2, "document_expired": 3,
             "document_expiry": 4, "instrument_expiry": 4, "refund_follow_up": 5, "result_question": 9}
 

@@ -27,9 +27,8 @@ logger = structlog.get_logger(__name__)
 CONTROL_KEY, OVERRIDES_KEY = "messages.control", "messages.overrides"
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 TEXT_LIMITS = {"subject": 150, "heading": 150, "body": 3000, "button": 40}
-# Meta counts "a new match for your saved search" as marketing (about Rs 1.02 with GST, against Rs 0.14 for a deadline),
-# so it stays off on WhatsApp until the admin decides the cost is worth it.
-WHATSAPP_OFF_BY_DEFAULT = ("tender_digest", "broadcast")
+# Campaigns wait for the admin. New tenders are on: the plan decides how many each person gets (services/alerts.py).
+WHATSAPP_OFF_BY_DEFAULT = ("broadcast",)
 # Tips nobody has approved yet: the admin reads them, sends a test and switches them on.
 EMAIL_OFF_BY_DEFAULT = ("no_alert", "read_no_check", "win_back")
 

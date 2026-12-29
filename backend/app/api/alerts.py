@@ -156,10 +156,10 @@ async def alert_ideas(db: AsyncSession = Depends(get_db), user: CurrentUser = De
         return (f.get("words") or "", f.get("state") or "")
     have = {looks_for(f or {}) for f in (await db.execute(
         select(SavedSearch.filters).where(SavedSearch.tenant_id == user.tenant_id))).scalars()}
-    paying = await credits_svc.has_purchased(db, user.tenant_id)
+    plan = await alerts_svc.state_for(db, user.tenant_id)
     return {"ideas": [i for i in await ideas(db, user.tenant_id) if looks_for(i["filters"]) not in have],
-            # How many alerts run for this company: all, the first one, or none while the admin gives no free searches.
-            "running": None if paying else min(1, (await get_control(db)).free_alert_calls)}
+            # `running` is for web builds from before 30 December 2026: all (null), the first one, or none.
+            "running": None if plan["kind"] != "free" else min(1, (await get_control(db)).free_alert_calls), "plan": plan}
 
 
 class PreviewRequest(BaseModel):

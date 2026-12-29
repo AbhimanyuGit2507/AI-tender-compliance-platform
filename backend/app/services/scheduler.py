@@ -29,6 +29,7 @@ KIND_DAILY_LIFECYCLE = "daily_lifecycle"
 KIND_GUEST_CLEANUP = "guest_cleanup"
 KIND_VERDICT_REFRESH = "verdict_refresh"
 KIND_WEEKLY_SUMMARY = "weekly_summary"
+KIND_MONTHLY_REPORT = "monthly_report"
 
 
 def now_ist(now: datetime | None = None) -> datetime:
@@ -99,7 +100,14 @@ async def tick(now: datetime | None = None) -> list[str]:
         async def daily(kind: str, prefix: str) -> None:
             if await enqueue_daily(db, kind, prefix, local.date()):
                 created.append(f"{prefix}:{local.date().isoformat()}")
-        steps = [(prefix, lambda kind=kind, prefix=prefix: daily(kind, prefix)) for kind, prefix, at in schedule if f"{local:%H:%M}" >= at]
+        steps = []
+        if local.day <= 3 and f"{local:%H:%M}" >= control.weekly_hour:  # once a month; a server that slept on the 1st catches up
+            async def monthly() -> None:
+                first = local.date().replace(day=1)
+                if await enqueue_daily(db, KIND_MONTHLY_REPORT, "monthly", first):
+                    created.append(f"monthly:{first.isoformat()}")
+            steps.append(("monthly", monthly))
+        steps += [(prefix, lambda kind=kind, prefix=prefix: daily(kind, prefix)) for kind, prefix, at in schedule if f"{local:%H:%M}" >= at]
         steps += [("campaigns", lambda: campaigns.start_due(db, now)), ("open_orders", lambda: open_orders.queue_check(db))]
         for name, step in steps:
             try:

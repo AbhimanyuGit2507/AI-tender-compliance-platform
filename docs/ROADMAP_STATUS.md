@@ -27,9 +27,11 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-28.
 | A person can own up to 25 companies. Added companies get no welcome credits and share the creator's free allowances | Otherwise free reads could be farmed by adding companies. |
 | Credits can move only between companies owned by the same person, keep their expiry date, and welcome credits don't move | Same reason. |
 | A payment that is refunded or disputed takes its credits back in proportion. If they were already used, the rest is recorded as credits owed and shown, not collected automatically | The balance never goes negative. |
-| All tender alerts of a tenant with a completed credit purchase run (signup bonus and admin grants do not count). Every other tenant gets its first alert, from a daily number of paid searches shared by all of them (10 by default, Rs 5 a day at most; Admin > Messages) | An alert is what brings a person back. Each one is a billed feed call (Rs 0.50), so the free ones have a fixed ceiling and those who waited longest go first. |
+| Tender alerts by purchase (one search = one alert in one state). 100 credits: 2 searches, every morning for 30 days; 500: 3 for 90 days; 1,500: 4 for 180 days; then Mondays until 12 months after the last purchase. A second purchase adds its days. Annual pass: all alerts, every day, twice if chosen. Companies of one owner share their searches. Signup bonus and admin grants do not count (`credits.ALERT_RULES`) | A daily search costs Rs 17.70 a month with GST. Before 30 December 2026 one Rs 199 pack ran up to 10 alerts every day with no end. At full use a year of alerts and messages now stays below what each pack earns. |
+| A tenant that has never bought (or not for 12 months) gets its first alert: every morning for its first 14 days, then once a week, from a daily number of paid searches shared by all of them (10 by default, Rs 5.90 a day at most; Admin > Messages) | An alert is what brings a person back. The free ones have a fixed ceiling and those who waited longest go first. |
+| New tenders on WhatsApp: at most 2 a week with a pack while its alerts are daily, one a day with the pass, none unasked for free companies. Anyone with a proved number can write NEW and gets the matches of the last 7 days, without a paid search | Meta counts a saved-search alert as marketing: Rs 1.02 with GST against Rs 0.14 for a deadline or a reply. |
+| New tenders and offers on WhatsApp stop at 80% of the monthly budget | The rest is kept for deadlines. |
 | Tips, offers, campaigns and the newsletter go only to people who said yes, inside the sending hours, at most 2 a week per person. Alerts, deadlines and account mail are not held back by this. A person's choice per kind and channel always wins | Too many messages end in the spam folder, and then the deadline reminder is lost too. |
-| Alerts by WhatsApp are off until the admin switches them on; reminders are on | Meta counts a saved-search alert as marketing: Rs 1.02 with GST against Rs 0.14 for a deadline. |
 | An offer goes by WhatsApp only to a number proved by a message from it (`START <code>`) | Nobody can sign up somebody else's phone. |
 | A question the tender does not answer is free, and so is one that fails | Nobody pays for "not found". |
 | Only facts the user typed or confirmed count, in matching, eligibility and forms. What the AI reads from a paper waits for confirmation | A guessed year or amount in a verdict or a form can lose a bid. |
@@ -95,8 +97,24 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-28.
 - Reminders (`services/reminders.py`): 7, 3, 1 and 0 days before closing as the person chose, with what is still to do; pre-bid meetings; papers, guarantees and EMD; a question about the result 15 days after closing. A listed tender can be followed without reading it (`services/watches.py`, 50 a person).
 - Campaigns (`services/messages/campaigns.py`) run as a job, can be scheduled, stopped and continued, never write to a person twice, and compare buyers with the share kept back.
 - Every yes and no is kept in `consent_events` with its source and wording. Links in messages use the fallback site while `PUBLIC_APP_URL` does not open this app (`messages/links.py`).
+- Reports (`weekly_summary.py`, `monthly_report.py`) go to owners and admins under one choice, "Reports": the week ahead on Mondays, the month in numbers on the 1st (until the 3rd if the server slept), only to companies that did something.
+- A closing date that moved is told the same morning (`services/watches.py`): for a followed tender the new date replaces the old one; for a company's own live tender, read again 3 days and 1 day before it closes, we only tell and change nothing.
+- At 80% of the day's paid searches (`ITR_GLOBAL_DAILY_CALLS`) the admins get a notice, and an email with the next morning's reminders.
 - Emails open an alert through `/find?alert=<id>`, which also works on an older web build.
 - Open, all outside the code: a sender domain with SPF, DKIM and DMARC; the Brevo webhook address from Admin > Messages > Delivery; a WhatsApp Business number, approved templates and billing in rupees.
+
+### Cost against pack price (29 December 2026)
+Rupees for one customer over 12 months, every limit used in full: all searches, 2 WhatsApp messages a week while daily, reminders and emails. "Earned" is what is left of the pack after payment fee, AI and tender files.
+
+| Pack | Alerts and messages | Earned now (no GST) | Earned once GST-registered |
+|---|---|---|---|
+| Rs 199 | 118 | 187 | 157 |
+| Rs 499 | 279 | 450 | 374 |
+| Rs 999 | 577 | 865 | 712 |
+| Annual pass Rs 4,999, 5 daily searches | 1,448 | 4,844 | 4,081 |
+| Annual pass, 15 daily searches | 3,601 | 4,844 | 4,081 |
+
+The pass has no limit on searches and stops earning at about 17 a day after GST. The day's cap of 600 searches is reached at about 2,000 customers. A daily copy of all new tenders would cost about Rs 4,160 a month and needs the register's written licence first.
 
 ## End-to-end audit (27 December 2026)
 

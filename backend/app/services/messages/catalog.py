@@ -42,9 +42,11 @@ MESSAGES: tuple[Message, ...] = (
     Message("tender_digest", "New tenders for an alert", "service", "Morning, afternoon or Mondays, as each alert is set",
             "tender_alerts", "tender_digest_alert", goal="use"),
     Message("reminders", "Deadlines and papers", "service",
-            "Morning: tender closing in 7, 3, 1 days or today, papers and guarantees expiring, EMD to ask back, result to record",
+            "Morning: closing date moved, tender closing in 7, 3, 1 days or today, papers and guarantees expiring, EMD to ask back, result to record",
             "deadlines", "deadline_reminder", goal="use"),
     Message("weekly_summary", "Week ahead", "service", "Mondays, to owners and admins", "weekly_summary"),
+    Message("monthly_roi", "Month in numbers", "service", "1st of the month, to owners and admins of companies that did something",
+            "weekly_summary"),
     Message("tender_ready", "Tender has been read", "service", "A tender finishes reading", "updates", "tender_ready_alert", goal="use"),
     Message("corrigendum_alert", "Corrigendum", "service", "An uploaded corrigendum changes a tender", "updates", "corrigendum_alert"),
     Message("bid_package_ready", "Bid file ready", "service", "A bid file is made", "updates", "bid_package_ready"),
@@ -104,12 +106,6 @@ MESSAGES: tuple[Message, ...] = (
                 "{alerts}\n"
                 "If tenders are not on your mind now, do nothing. We will write less from here.",
                 "See new tenders", "/find")),
-    Message("monthly_roi", "Month in numbers", "marketing", "First of the month, to companies with tenders", "tips",
-            variables=("read", "credits", "guides"), text=_t(
-                "Last month: {read} tenders read",
-                "Your month on BidBharo",
-                "Tenders read last month: {read}.\nCredits left: {credits}.\n{guides}",
-                "Open my tenders", "/tenders")),
     Message("broadcast", "Campaigns", "marketing", "When you send or schedule one", "news", "offer_update"),
 )
 

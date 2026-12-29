@@ -886,6 +886,8 @@ class SavedSearch(Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Matches the last digest found; served as the "N new" badge so listing searches costs no feed call.
     new_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The last matches themselves (at most 10), for the answer to NEW on WhatsApp: {irn, title, value, closing, closing_at}
+    last_matches: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     # IRNs already sent in a digest (last 500)
     seen_irns: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]", default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)

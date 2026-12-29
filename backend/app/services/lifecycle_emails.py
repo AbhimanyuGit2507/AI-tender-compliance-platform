@@ -17,7 +17,6 @@ from sqlalchemy import func, select
 
 from app.core.deadlines import closing_text, now_india, still_open
 from app.models import (
-    BlogPost,
     CompanyDocument,
     CompanyFact,
     CreditLedgerEntry,
@@ -35,26 +34,24 @@ from app.services.messages import limits, links
 from app.services.messages.control import fill, get_control, is_on, text_of
 from app.services.messages.once import locks
 from app.services.messages.prefs import wants_email
-from app.services.scheduler import now_ist
 
 logger = structlog.get_logger(__name__)
 
 # The nearest to a bid first: someone whose tender closes this week needs that, not a tip about alerts.
-ORDER = ("read_no_check", "abandoned_checkout", "lifecycle_day1", "no_alert", "lifecycle_day3", "lifecycle_day7", "win_back", "monthly_roi")
+ORDER = ("read_no_check", "abandoned_checkout", "lifecycle_day1", "no_alert", "lifecycle_day3", "lifecycle_day7", "win_back")
 COUNT_NAMES = {"lifecycle_day1": "day1", "lifecycle_day3": "day3", "lifecycle_day7": "day7", "abandoned_checkout": "abandoned"}
 CHECKOUT_AFTER = timedelta(hours=24)         # a nudge within the hour lowered sales in a field test; a day later raised them
 CHECKOUT_AFTER_URGENT = timedelta(hours=2)   # when one of their tenders closes within two days
 AWAY_DAYS = 30
 
 
-async def _candidates(db, users: list[tuple[User, Tenant]], now: datetime, first_of_month: bool) -> dict[uuid.UUID, list[tuple[str, str, dict[str, Any]]]]:
+async def _candidates(db, users: list[tuple[User, Tenant]], now: datetime) -> dict[uuid.UUID, list[tuple[str, str, dict[str, Any]]]]:
     """user id -> [(message, occasion, values for the words)] in the order of ORDER."""
     async def counts(model, *where) -> dict:
         return dict((await db.execute(select(model.tenant_id, func.count(model.id)).where(*where).group_by(model.tenant_id))).all())
 
     tenders, docs, facts = await counts(Tender), await counts(CompanyDocument), await counts(CompanyFact)
     alerts = await counts(SavedSearch)
-    month_tenders = await counts(Tender, Tender.created_at >= now - timedelta(days=30)) if first_of_month else {}
     paid = set((await db.execute(select(PaymentOrder.tenant_id).where(PaymentOrder.status == "paid").distinct())).scalars())
     out: dict[uuid.UUID, list[tuple[str, str, dict[str, Any]]]] = defaultdict(list)
 
@@ -84,12 +81,6 @@ async def _candidates(db, users: list[tuple[User, Tenant]], now: datetime, first
         if o.created_at <= now - wait and not (last_paid.get(o.tenant_id) and last_paid[o.tenant_id] >= o.created_at):
             orders[o.user_id] = o  # the latest one
 
-    guides = ""
-    if first_of_month:
-        posts = (await db.execute(select(BlogPost.title, BlogPost.slug).where(BlogPost.status == "published")
-                                  .order_by(BlogPost.published_at.desc().nullslast()).limit(3))).all()
-        guides = "\n".join(f"Read: {p.title} ({links.url('/blog/' + p.slug)})" for p in posts)
-    month = now_ist(now).strftime("%Y-%m")
     spent_ever = set((await db.execute(select(CreditLedgerEntry.tenant_id).where(CreditLedgerEntry.credits_delta < 0).distinct())).scalars())
 
     for user, tenant in users:
@@ -115,9 +106,6 @@ async def _candidates(db, users: list[tuple[User, Tenant]], now: datetime, first
             mine.append(("win_back", f"away:{user.last_seen_at:%Y%m%d}:{user.id}", {
                 "name": name, "alerts": "Your tender alerts are still running." if alerts.get(tenant.id)
                 else "One alert is enough to know when a tender for your kind of work comes out."}))
-        if first_of_month and tenders.get(tenant.id):
-            mine.append(("monthly_roi", f"roi:{month}:{user.id}", {
-                "read": int(month_tenders.get(tenant.id, 0)), "credits": balance, "guides": guides}))
         mine.sort(key=lambda c: ORDER.index(c[0]))
     return out
 
@@ -132,7 +120,6 @@ async def run_lifecycle_emails(payload: dict[str, Any] | None = None, ctx=None) 
     from app.services.jobs import _session
 
     now = datetime.utcnow()
-    first_of_month = now_ist().day == 1 or bool(payload and payload.get("force_monthly"))
     counts = {COUNT_NAMES.get(k, k): 0 for k in ORDER}
     control = await get_control()
     # From the scheduler the job can start late (server asleep); outside the hours it waits for tomorrow.
@@ -148,7 +135,7 @@ async def run_lifecycle_emails(payload: dict[str, Any] | None = None, ctx=None) 
                 User.email.is_not(None), User.is_anonymous.is_(False), User.email_verified.is_(True), Tenant.is_active.is_(True)))).all() if wants_email(u, "tips")]
         emails = [u.email.strip().lower() for u, _ in users]
         recent = await limits.recent_marketing(db, emails, [])
-        due = await _candidates(db, users, now, first_of_month)
+        due = await _candidates(db, users, now)
         off = {k for k in ORDER if not await is_on(k, "email", db)}
         keys = {rel for cs in due.values() for _, rel, _ in cs}
         sent = set((await db.execute(select(EmailLog.template_type, EmailLog.related_id).where(

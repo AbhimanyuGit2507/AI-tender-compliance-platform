@@ -95,7 +95,7 @@ async def set_preferences(body: PreferencesPatch, db: AsyncSession = Depends(get
 # ── Links in emails ─────────────────────────────────────────────────
 
 LABELS = {"tender_alerts": "New tenders for my alerts", "deadlines": "Deadlines, papers and guarantees", "updates": "Progress of my tenders",
-          "weekly_summary": "Week ahead, on Mondays", "tips": "Tips and offers", "newsletter": "Newsletter", "news": "Tips, offers and newsletter"}
+          "weekly_summary": "Reports: week ahead and month in numbers", "tips": "Tips and offers", "newsletter": "Newsletter", "news": "Tips, offers and newsletter"}
 
 
 def page(title: str, inner: str, status: int = 200) -> HTMLResponse:

@@ -1,0 +1,314 @@
+"""What a pack, a pass and no purchase give in tender alerts; WhatsApp limits; NEW; moved dates; the monthly report; the search cap."""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timedelta
+
+import httpx
+import pytest
+from sqlalchemy import delete, select, update
+
+from app.core.config import get_settings
+from app.models import (CreditLedgerEntry, EmailLog, Instrument, LLMCall, Notification, SavedSearch, Tenant, TenantEntitlement, Tender,
+                        User, WhatsAppLog)
+from app.services import alerts as alerts_svc
+from app.services import credits, monthly_report, reminders, scheduler, watches
+from app.services.scheduler import IST, today_ist
+from app.services.tender_feed import ITRClient
+from tests.platform_helpers import auth, client, company, db_session
+from tests.test_messages import (_feed, _listing, _live, _meta, _text, clean_settings, no_other_alerts, sent, set_user, to,  # noqa: F401
+                                 user_of)
+
+pytestmark = pytest.mark.asyncio
+
+
+async def bought(tenant_id, amount: int, days_ago: int = 0) -> None:
+    async with db_session() as db:
+        db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type="razorpay_purchase", credits_delta=amount,
+                                 idempotency_key=f"rzp-{uuid.uuid4().hex}", created_at=datetime.utcnow() - timedelta(days=days_ago)))
+        await db.commit()
+
+
+async def give_pass(tenant_id) -> None:
+    async with db_session() as db:
+        now = datetime.utcnow()
+        db.add(TenantEntitlement(tenant_id=tenant_id, kind="unlimited_alerts", order_id=uuid.uuid4().hex, starts_at=now,
+                                 expires_at=now + timedelta(days=200)))
+        await db.commit()
+
+
+async def alert(tenant_id, uid, name: str, n: int = 0, **kw) -> uuid.UUID:
+    async with db_session() as db:
+        s = SavedSearch(tenant_id=tenant_id, user_id=uid, name=name, seen_irns=[], **{
+            "filters": {"words": name}, "created_at": datetime.utcnow() + timedelta(seconds=n), **kw})
+        db.add(s)
+        await db.commit()
+        return s.id
+
+
+async def plan_of(tenant_id) -> credits.AlertPlan | None:
+    async with db_session() as db:
+        one, every = await credits.alert_plans(db, tenant_id), await credits.alert_plans(db)
+    assert one.get(tenant_id) == every.get(tenant_id)
+    return one.get(tenant_id)
+
+
+def days_left(at: datetime) -> int:
+    return round((at - datetime.utcnow()).total_seconds() / 86400)
+
+
+async def test_each_pack_gives_its_searches_and_days():
+    for amount, searches, days in ((100, 2, 30), (120, 2, 30), (500, 3, 90), (600, 3, 90), (1500, 4, 180), (1800, 4, 180)):
+        tenant_id, _, _ = await company()
+        assert await plan_of(tenant_id) is None
+        await bought(tenant_id, amount)
+        p = await plan_of(tenant_id)
+        assert (p.kind, p.searches, days_left(p.daily_until), days_left(p.until)) == ("pack", searches, days, 365)
+    # A second pack adds its days to those left; a gap does not count; the days never outlive the credits.
+    tenant_id, _, _ = await company()
+    await bought(tenant_id, 100, days_ago=20)
+    await bought(tenant_id, 500)
+    p = await plan_of(tenant_id)
+    assert (p.searches, days_left(p.daily_until)) == (3, 100)
+    tenant_id, _, _ = await company()
+    await bought(tenant_id, 100, days_ago=100)
+    p = await plan_of(tenant_id)
+    assert days_left(p.daily_until) == -70 and not p.every_morning(datetime.utcnow()) and days_left(p.until) == 265
+    # A year later they are like a company that never bought.
+    tenant_id, _, _ = await company()
+    await bought(tenant_id, 1500, days_ago=366)
+    assert await plan_of(tenant_id) is None
+
+
+async def test_companies_of_one_owner_share_and_a_pass_is_its_own():
+    first, uid, _ = await company()
+    second, third = uuid.uuid4(), uuid.uuid4()
+    async with db_session() as db:
+        db.add_all([Tenant(id=t, name="Other", credit_balance=0, allowance_tenant_id=first) for t in (second, third)])
+        await db.commit()
+    await bought(first, 100)
+    assert (await plan_of(second)).searches == 2  # not two more
+    await bought(second, 500)
+    p = await plan_of(third)
+    assert p.searches == 5 and days_left(p.daily_until) == 90 and p.pool == first
+    await give_pass(third)
+    assert (await plan_of(third)).kind == "pass" and (await plan_of(first)).kind == "pack"
+    rows = [(SavedSearch(id=uuid.uuid4(), tenant_id=t, filters=f, email_digest=True), User(tender_alerts_opt_in=True)) for t, f in (
+        (first, {}), (second, {"state": "goa", "more_states": "delhi, bihar, assam, kerala"}), (second, {"state": "goa", "more_states": "delhi"}),
+        (third, {}), (first, {}), (first, {}), (third, {"more_states": "goa"}))]
+    async with db_session() as db:
+        ran = alerts_svc.covered(rows, await credits.alert_plans(db, first))
+    assert [s.id in ran for s, _ in rows] == [True, False, True, True, True, True, True]
+
+
+async def test_a_pack_runs_only_its_searches_and_the_page_says_which(monkeypatch, sent, no_other_alerts):  # noqa: F811
+    calls = []
+    monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: _feed([_listing("P1")], calls))
+    tenant_id, uid, token = await company()
+    await bought(tenant_id, 100, days_ago=26)
+    ids = [str(await alert(tenant_id, uid, f"road{n}", n)) for n in range(3)]
+    await alerts_svc.run_daily_digest({})
+    assert [c["q"] for c in calls] == ["road0", "road1"]
+    mail, = to(sent, (await user_of(uid)).email)
+    assert "Your alerts come every morning until" in mail["htmlContent"] and "then on Mondays" in mail["htmlContent"]
+    async with client() as c:
+        plan = (await c.get("/api/alerts/ideas", headers=auth(token))).json()["plan"]
+        assert (plan["kind"], plan["searches"], plan["whatsapp_a_week"], plan["running"]) == ("pack", 2, 2, ids[:2])
+        await give_pass(tenant_id)
+        body = (await c.get("/api/alerts/ideas", headers=auth(token))).json()
+        assert (body["running"], body["plan"]["kind"], body["plan"]["searches"], body["plan"]["running"]) == (None, "pass", None, ids)
+
+
+async def test_after_its_days_a_pack_runs_on_mondays_and_a_pass_every_day(monkeypatch, sent, no_other_alerts):  # noqa: F811
+    calls = []
+    monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: _feed([_listing("M1")], calls))
+    pack, u1, _ = await company()
+    a_pass, u2, _ = await company()
+    await bought(pack, 100, days_ago=60)
+    await give_pass(a_pass)
+    await alert(pack, u1, "canal")
+    await alert(a_pass, u2, "bridge")
+    tuesday, monday = date(2026, 12, 29), date(2027, 1, 4)
+    await alerts_svc.run_daily_digest({"date": tuesday.isoformat()})
+    assert [c["q"] for c in calls] == ["bridge"]
+    calls.clear()
+    await alerts_svc.run_daily_digest({"date": monday.isoformat()})
+    assert sorted(c["q"] for c in calls) == ["bridge", "canal"]
+
+
+async def whatsapp_on(uid) -> str:
+    phone = f"+9196{uuid.uuid4().int % 10**8:08d}"
+    await set_user(uid, whatsapp_phone=phone, whatsapp_opt_in=True, whatsapp_verified_at=datetime.utcnow())
+    return phone
+
+
+async def test_new_tenders_on_whatsapp_two_a_week_daily_with_a_pass_and_never_unasked_for_free(monkeypatch, sent, no_other_alerts):  # noqa: F811
+    async def digests(uid) -> int:
+        async with db_session() as db:
+            return len((await db.execute(select(WhatsAppLog.id).where(WhatsAppLog.user_id == uid))).all())
+
+    async def older(uid, days: int) -> None:
+        async with db_session() as db:
+            await db.execute(update(WhatsAppLog).where(WhatsAppLog.user_id == uid).values(created_at=WhatsAppLog.created_at - timedelta(days=days)))
+            await db.commit()
+
+    round_, calls = {"n": 0}, []
+    monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: _feed([_listing(f"D{round_['n']}")], calls))
+    people = {}
+    for kind in ("free", "pack", "pass"):
+        tenant_id, uid, _ = await company()
+        await whatsapp_on(uid)
+        if kind == "pack":
+            await bought(tenant_id, 100)
+        if kind == "pass":
+            await give_pass(tenant_id)
+        await alert(tenant_id, uid, f"{kind} works", whatsapp=True)
+        people[kind] = uid
+    only_chat, chat_uid, _ = await company()
+    await whatsapp_on(chat_uid)
+    await bought(only_chat, 100)
+    await alert(only_chat, chat_uid, "chat only", whatsapp=True, email_digest=False)
+    for n in range(4):
+        round_["n"] = n
+        await alerts_svc.run_daily_digest({})
+        for uid in (*people.values(), chat_uid):
+            await older(uid, 1)
+    assert [await digests(u) for u in people.values()] == [0, 2, 4]
+    assert len(to(sent, (await user_of(people["pack"])).email)) == 4  # the email has them all
+    # Nowhere to send to: that alert is not searched, so it costs nothing and its tenders come when there is room.
+    assert await digests(chat_uid) == 2 and len([c for c in calls if c["q"] == "chat only"]) == 2
+    await older(chat_uid, 7)
+    await alerts_svc.run_daily_digest({})
+    assert await digests(chat_uid) == 3
+
+
+async def test_new_on_whatsapp_answers_with_the_latest_matches_without_a_search(monkeypatch, sent, no_other_alerts):  # noqa: F811
+    feed_calls = []
+    calls = _live(monkeypatch, [])
+    rows = [_listing(f"N{n}", title=f"School building {n}") for n in range(8)]
+    monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: _feed(rows, feed_calls))
+    tenant_id, uid, _ = await company()
+    phone = await whatsapp_on(uid)
+    sid = await alert(tenant_id, uid, "school")
+    async with client() as c:
+        await _meta(c, _text(phone, "New"))
+        assert "found nothing new in the last 7 days" in str(calls[-1])
+        await alerts_svc.run_daily_digest({})
+        searched = len(feed_calls)
+        await _meta(c, _text(phone, "NEW please"))
+        answer = str(calls[-1])
+        assert "School building 0" in answer and "/find/N0" in answer and "2 more: " in answer and "School building 7" not in answer
+        async with db_session() as db:  # closed since
+            s = await db.get(SavedSearch, sid)
+            s.last_matches = [{**s.last_matches[0], "closing_at": "2026-01-01T10:00:00+05:30"}]
+            await db.commit()
+        await _meta(c, _text(phone, "new"))
+        assert "found nothing new" in str(calls[-1])
+        before = len(calls)
+        await _meta(c, _text(phone, "new prices are too high"))  # about something else
+        assert len(calls) == before
+        await _meta(c, _text(f"+9195{uuid.uuid4().int % 10**8:08d}", "new"))  # not a number we know
+        assert "School" not in str(calls[-1]) and "Write NEW" in str(calls[-1])
+    assert len(feed_calls) == searched == 1
+
+
+async def test_a_moved_date_of_their_own_tender_is_told_and_nothing_is_changed(monkeypatch, sent):  # noqa: F811
+    tenant_id, uid, _ = await company()
+    today, irn = today_ist(), f"O{uuid.uuid4().hex[:10]}"
+    at = datetime.combine(today + timedelta(days=3), datetime.min.time()) + timedelta(hours=15)
+    async with db_session() as db:
+        t = Tender(tenant_id=tenant_id, title="Hostel at Wai", status="ready", bid_stage="preparing", closing_at=at, summary_jsonb={"itr_irn": irn})
+        db.add(t)
+        await db.commit()
+        tid = t.id
+    asked = []
+
+    async def get_tender(feed, i, bucket, cap):
+        asked.append(i)
+        return {"title": "Hostel at Wai", "dates": {"bid_submission_end": f"{today + timedelta(days=10)}T17:00:00+05:30"}}
+    monkeypatch.setattr("app.services.tender_library.get_tender", get_tender)
+    monkeypatch.setattr(watches, "get_tender_feed", lambda: object())
+    async with db_session() as db:
+        await watches.follow(db, uid, tenant_id, irn, {"title": "Hostel at Wai", "closing_at": at.isoformat() + "+05:30"})
+    for _ in range(2):
+        await reminders.run_daily_reminders({"date": today.isoformat()})
+    mail, = to(sent, (await user_of(uid)).email)
+    assert mail["subject"] == "Closing date may have changed: Hostel at Wai and 1 more" and irn in asked
+    assert "Look for a corrigendum on the portal" in mail["htmlContent"] and f"/tenders/{tid}/changes" in mail["htmlContent"]
+    async with db_session() as db:
+        assert (await db.get(Tender, tid)).closing_at == at
+        assert len((await db.execute(select(Notification.id).where(Notification.tenant_id == tenant_id, Notification.kind == "closing_changed"))).all()) == 1
+
+
+async def test_the_month_in_numbers_is_a_report_for_who_did_something(sent):  # noqa: F811
+    tenant_id, uid, _ = await company(credits=100, op="razorpay_purchase")
+    quiet, quiet_uid, _ = await company()
+    member_of, muted_uid, _ = await company(credits=100, op="razorpay_purchase")
+    await set_user(muted_uid, weekly_summary_opt_in=False)
+    inside, before = datetime(2026, 11, 30, 19, 0), datetime(2026, 11, 30, 18, 0)  # India: 1 December 00:30, and 30 November 23:30
+    async with db_session() as db:
+        read = [Tender(tenant_id=t, title="Road", status="ready", created_at=at) for t, at in (
+            (tenant_id, inside), (tenant_id, inside), (tenant_id, before), (member_of, inside), (quiet, before))]
+        won = Tender(tenant_id=tenant_id, title="Won", status="ready", created_at=before, bid_stage="won", bid_stage_updated_at=inside)
+        db.add_all([*read, won])
+        await db.flush()
+        for n, (t, op, delta) in enumerate(((read[0], "stage2_eligibility", -25), (read[1], "stage2_eligibility", -25),
+                                            (read[1], "refund_stage2_eligibility", 25), (read[0], "stage3_compile", -60))):
+            db.add(CreditLedgerEntry(tenant_id=tenant_id, tender_id=t.id, operation_type=op, credits_delta=delta, created_at=inside,
+                                     idempotency_key=f"m{n}:{uuid.uuid4().hex}"))
+        db.add(Instrument(tenant_id=tenant_id, tender_id=won.id, kind="emd", mode="online", amount_inr=50000, status="refund_due",
+                          status_changed_at=inside))
+        await db.commit()
+    for _ in range(2):
+        await monthly_report.run_monthly_report({"date": "2027-01-01"})
+    mail, = to(sent, (await user_of(uid)).email)
+    assert mail["subject"] == "December 2026 in numbers: your tenders" and "List-Unsubscribe" in mail["headers"]
+    for line in ("2 tenders read", "1 eligibility check made", "1 bid file made", "Results: 1 won, 0 lost",
+                 "₹50,000 of EMD and guarantees still to come back (1 item)", "85 credits used, 100 left"):
+        assert f">{line}</li>" in mail["htmlContent"], line
+    assert to(sent, (await user_of(quiet_uid)).email) == [] == to(sent, (await user_of(muted_uid)).email)
+    async with db_session() as db:
+        found = (await db.execute(select(Notification.title).where(Notification.tenant_id.in_((tenant_id, quiet)), Notification.kind == "monthly_report"))).scalars().all()
+    assert found == ["December 2026 in numbers"]
+
+
+async def test_the_month_is_queued_once_also_when_the_server_slept_on_the_first():
+    day = datetime(2098, 3, 2, 12, 0, tzinfo=IST)
+    assert "monthly:2098-03-01" in await scheduler.tick(day)
+    assert "monthly:2098-03-01" not in await scheduler.tick(day + timedelta(days=1))
+    assert not [k for k in await scheduler.tick(day + timedelta(days=30)) if k.startswith("monthly:2098-03")]
+    from app.models import Job
+    async with db_session() as db:
+        await db.execute(delete(Job).where(Job.dedupe_key.like("%:2098-%")))
+        await db.commit()
+
+
+async def test_admins_hear_once_a_day_that_searches_run_out(monkeypatch):
+    tenant_id, uid, token = await company(role="admin")
+    feed = ITRClient(api_key="k", global_daily_cap=5, transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"total": 0, "tenders": []})))
+
+    async def told() -> list[str]:
+        async with db_session() as db:
+            return list((await db.execute(select(Notification.title).where(Notification.user_id == uid, Notification.kind == "admin_notice"))).scalars())
+    async with db_session() as db:  # another test may have crossed it today
+        await db.execute(delete(Notification).where(Notification.kind == "admin_notice"))
+        await db.commit()
+    for n in range(3):
+        await feed.search(q=f"w{n}")
+    assert await told() == []
+    for n in range(3, 5):
+        await feed.search(q=f"w{n}")
+    assert await told() == ["Tender searches: 4 of today's 5 are used"]
+    async with client() as c:
+        searches = (await c.get("/api/admin/comms/health", headers=auth(token))).json()["searches"]
+    assert searches["cap"] == get_settings().itr_global_daily_calls and searches["today"] >= 5
+
+
+async def test_packs_say_what_alerts_they_give():
+    async with client() as c:
+        packs = {p["tier_id"]: p for p in (await c.get("/api/plans?languages=true")).json()}
+    got = {k: p["alerts"] for k, p in packs.items()}
+    assert got["single_pack"] == {"searches": 2, "days": 30} == got["language_single"]
+    assert got["growth_pack"] == {"searches": 3, "days": 90} and got["pro_contractor"] == {"searches": 4, "days": 180}
+    assert got["annual_alerts"] == {"searches": None, "days": 365}
+    assert [packs[k]["price_inr"] for k in ("single_pack", "growth_pack", "pro_contractor", "annual_alerts")] == [199, 499, 999, 4999]

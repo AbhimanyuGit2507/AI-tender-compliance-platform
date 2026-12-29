@@ -23,16 +23,16 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.deadlines import closes, closing_text, now_india, parse_closing
-from app.models import SavedSearch, Tenant, User
+from app.models import SavedSearch, Tenant, User, WhatsAppLog
 from app.services import credits as credits_svc
 from app.services.email.tokens import make_token
 from app.services.memberships import role_in, works_in
 from app.services.messages import links
 from app.services.messages.control import get_control, is_on
-from app.services.messages.once import locks, was_mailed, was_whatsapped
+from app.services.messages.once import NOT_SENT, locks, was_mailed, was_whatsapped
 from app.services.messages.prefs import wants_email, wants_whatsapp
 from app.services.scheduler import IST, ist_date, today_ist
 from app.services.tender_feed import ITRClient, TenderFeedError, get_tender_feed
@@ -47,6 +47,9 @@ SEEN_CAP = 500
 DIGEST_MAX_PER_SEARCH = 10
 MORE_IS_TOO_MANY = 20           # beyond the ten we send, this many more means the alert is too wide
 AWAY_DAYS = 45                  # not seen for this long: daily alerts come on Mondays only
+FREE_DAILY_DAYS = 14            # a company that never bought: its alert runs each morning this long, then once a week
+WHATSAPP_A_WEEK = 2             # new tenders pushed on WhatsApp with a pack (Rs 1.02 each); a pass has one a day, free none
+RECENT = timedelta(days=7)      # what the answer to NEW on WhatsApp goes back to
 _MEANING = "related by meaning"  # the feed fills short result lists with these; they are not matches
 _RANK = {"QUALIFIED": 0, "NEEDS_REVIEW": 1, "NEEDS_PROFILE": 1, "DISQUALIFIED": 2}
 
@@ -223,6 +226,7 @@ async def select_new_matches(feed: ITRClient, search: SavedSearch, profile, **bi
             "value": _fmt_inr(t.get("value_inr")),
             "emd": _fmt_inr(t.get("emd_inr")) if t.get("emd_inr") else None,
             "closing": _fmt_closing(t.get("closing_at")),
+            "closing_at": t.get("closing_at") if isinstance(t.get("closing_at"), str) else None,
             "verdict": qual.verdict,
             "basis": qual.basis,
             "why": why_matched(t, filters),
@@ -233,11 +237,81 @@ async def select_new_matches(feed: ITRClient, search: SavedSearch, profile, **bi
     return picked[:DIGEST_MAX_PER_SEARCH], max(0, len(picked) - DIGEST_MAX_PER_SEARCH)
 
 
-def _due(search: SavedSearch, user: User, slot: str, monday: bool) -> bool:
-    away = user.last_seen_at is not None and datetime.utcnow() - user.last_seen_at > timedelta(days=AWAY_DAYS)
+def _due(search: SavedSearch, user: User, slot: str, monday: bool, plan: credits_svc.AlertPlan | None = None) -> bool:
+    """`plan` None: a company that never bought, or whose last purchase is a year old."""
+    now = datetime.utcnow()
+    away = user.last_seen_at is not None and now - user.last_seen_at > timedelta(days=AWAY_DAYS)
     if slot == "afternoon":
-        return search.frequency == "twice" and not away
-    return monday if search.frequency == "weekly" or away else True
+        return search.frequency == "twice" and not away and plan is not None and plan.kind == "pass"
+    if search.frequency == "weekly" or away:
+        return monday
+    if plan is not None:
+        return monday or plan.every_morning(now)
+    # Free ones after their first two weeks: a week apart, on any day, so that the few free searches a day go round.
+    new = search.created_at is None or now - search.created_at < timedelta(days=FREE_DAILY_DAYS)
+    return new or search.last_run_at is None or now - search.last_run_at > timedelta(days=6, hours=12)
+
+
+def calls(s: SavedSearch) -> int:
+    """Billed searches of one run: one for each state."""
+    return 1 + len(items_of((s.filters or {}).get("more_states")))
+
+
+def alerts_query(*where):
+    """(alert, its person) of every alert that can run, the oldest first."""
+    return (select(SavedSearch, User)
+            .join(User, User.id == SavedSearch.user_id).join(Tenant, Tenant.id == SavedSearch.tenant_id)
+            # Someone who left the company must not hold the place of its first alert.
+            .where(User.email.is_not(None), User.is_anonymous.is_(False), Tenant.is_active.is_(True), works_in(SavedSearch.tenant_id), *where)
+            .order_by(SavedSearch.created_at))
+
+
+def covered(rows, plans: dict[uuid.UUID, credits_svc.AlertPlan]) -> set[uuid.UUID]:
+    """The alerts a pack or pass runs: with a pack, the oldest ones that fit in its searches."""
+    left = {p.pool: p.searches for p in plans.values() if p.kind == "pack"}
+    out = set()
+    for s, u in rows:
+        plan = plans.get(s.tenant_id)
+        if plan is None or not _wanted(s, u):
+            continue
+        if plan.kind == "pack":
+            if calls(s) > left[plan.pool]:
+                continue
+            left[plan.pool] -= calls(s)
+        out.add(s.id)
+    return out
+
+
+async def state_for(db, tenant_id: uuid.UUID) -> dict[str, Any]:
+    """What this company's alerts get and which of them run, for the alerts page."""
+    plans = await credits_svc.alert_plans(db, tenant_id)
+    plan = plans.get(tenant_id)
+    rows = (await db.execute(alerts_query(SavedSearch.tenant_id.in_([tenant_id, *plans])))).all()
+    if plan is None:
+        mine = [s.id for s, u in rows if s.tenant_id == tenant_id and _wanted(s, u)]
+        running = mine[:1] if (await get_control(db)).free_alert_calls else []
+        return {"kind": "free", "searches": 1, "daily_until": None, "until": None, "whatsapp_a_week": 0, "running": [str(i) for i in running]}
+    ids = covered(rows, plans)
+    return {"kind": plan.kind, "searches": plan.searches, "daily_until": plan.daily_until and plan.daily_until.isoformat(timespec="seconds") + "Z",
+            "until": plan.until and plan.until.isoformat(timespec="seconds") + "Z",
+            "whatsapp_a_week": WHATSAPP_A_WEEK if plan.kind == "pack" else None,
+            "running": [str(s.id) for s, _ in rows if s.tenant_id == tenant_id and s.id in ids]}
+
+
+async def _whatsapp_room(db) -> Any:
+    """(person, plan) -> may a message about new tenders go to them on WhatsApp now?"""
+    now = datetime.utcnow()
+    rows = (await db.execute(select(WhatsAppLog.user_id, func.count().filter(WhatsAppLog.created_at >= now - timedelta(hours=20)), func.count()).where(
+        WhatsAppLog.template_name == "tender_digest_alert", WhatsAppLog.status.notin_(NOT_SENT),
+        WhatsAppLog.created_at >= now - timedelta(days=6, hours=20)).group_by(WhatsAppLog.user_id))).all()
+    told = {u: (int(day), int(week)) for u, day, week in rows}
+
+    def room(user_id: uuid.UUID, plan: credits_svc.AlertPlan | None) -> bool:
+        day, week = told.get(user_id, (0, 0))
+        if plan is None or not plan.every_morning(now) or day:
+            return False
+        return plan.kind == "pass" or week < WHATSAPP_A_WEEK
+    return room
 
 
 def _wanted(search: SavedSearch, user: User) -> bool:
@@ -257,9 +331,10 @@ async def run_daily_digest(payload: dict[str, Any] | None = None, ctx=None) -> d
 async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
     """
     One email (and WhatsApp message) per person with the new matches of all their alerts, then mark them seen.
-    Each alert is a billed feed call. Companies that bought credits have all their alerts run. The others get their
-    first alert, from a small number of paid calls a day that the admin sets (messages.control: free_alert_calls);
-    alerts with the same filters share one call, and who waited longest goes first.
+    Each alert is a billed feed call for each of its states. A pack runs a few searches, every morning for some months
+    and then on Mondays; a pass runs all of them every day (credits.alert_plans). The others get their first alert, from
+    a small number of paid calls a day that the admin sets (messages.control: free_alert_calls); alerts with the same
+    filters share one call, and who waited longest goes first.
     A job that starts again after a restart leaves out the alerts it already ran, and their calls stay counted.
     """
     from app.api.discovery import _load_vault_profile
@@ -282,29 +357,27 @@ async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
         return planned and s.last_run_at is not None and s.last_run_at >= begins and ist_date(s.last_run_at) == day
 
     async with _session() as db:
-        rows = (await db.execute(
-            select(SavedSearch, User)
-            .join(User, User.id == SavedSearch.user_id).join(Tenant, Tenant.id == SavedSearch.tenant_id)
-            # Someone who left the company must not hold the place of its first alert.
-            .where(User.email.is_not(None), User.is_anonymous.is_(False), Tenant.is_active.is_(True), works_in(SavedSearch.tenant_id))
-            .order_by(SavedSearch.created_at)
-        )).all()
-        paying = set((await db.execute(credits_svc.customer_tenant_ids())).scalars())
+        rows = (await db.execute(alerts_query())).all()
+        plans = await credits_svc.alert_plans(db)
+        room = await _whatsapp_room(db)
+    in_plan, monday = covered(rows, plans), day.weekday() == 0
     by_user: dict[tuple[uuid.UUID, uuid.UUID], list[SavedSearch]] = defaultdict(list)
     free: dict[uuid.UUID, tuple[tuple[uuid.UUID, uuid.UUID], SavedSearch]] = {}
     for s, u in rows:
         if not _wanted(s, u):
             continue
-        if s.tenant_id in paying:
-            if _due(s, u, slot, day.weekday() == 0) and not ran_already(s):
-                by_user[(s.user_id, s.tenant_id)].append(s)
+        if plan := plans.get(s.tenant_id):
+            if s.id not in in_plan or not _due(s, u, slot, monday, plan) or ran_already(s):
+                continue
+            # On WhatsApp only, and this week's messages are used: it runs, and is paid for, when there is room again.
+            by_mail = s.email_digest and wants_email(u, "tender_alerts")
+            if s.whatsapp and not by_mail and plan.every_morning(datetime.utcnow()) and not room(u.id, plan):
+                continue
+            by_user[(s.user_id, s.tenant_id)].append(s)
         elif s.tenant_id not in free:
             free[s.tenant_id] = ((s.user_id, s.tenant_id), s)
-            if not _due(s, u, slot, day.weekday() == 0) or slot != "morning":
+            if not _due(s, u, slot, monday) or slot != "morning":
                 free[s.tenant_id] = None  # its first alert is not due now; the next one does not take its place
-
-    def calls(s: SavedSearch) -> int:
-        return 1 + len(items_of((s.filters or {}).get("more_states")))
 
     due_free = [x for x in free.values() if x]
     left = control.free_alert_calls - sum({json.dumps(s.filters, sort_keys=True): calls(s) for _, s in due_free if ran_already(s)}.values())
@@ -321,15 +394,45 @@ async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
     for (user_id, tenant_id), searches in by_user.items():
         try:
             emails += await _digest_for_user(feed, user_id, tenant_id, [s.id for s in searches], _load_vault_profile, get_email_service(),
-                                             f"digest:{user_id}:{tenant_id}:{day.isoformat()}:{slot}" if planned else None)
+                                             f"digest:{user_id}:{tenant_id}:{day.isoformat()}:{slot}" if planned else None,
+                                             chat=room(user_id, plans.get(tenant_id)), note=_ends_soon(plans.get(tenant_id)))
         except Exception as exc:  # one user's failure must not stop the others
             logger.error("digest_user_failed", user_id=str(user_id), error=str(exc)[:300])
     logger.info("digest_done", users=len(by_user), emails=emails)
     return {"users": len(by_user), "emails": emails}
 
 
-async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, email_svc, once: str | None = None) -> int:
-    """`once` names this person's digest of this run: found in the logs, it went out before a restart and is not sent again."""
+def _ends_soon(plan: credits_svc.AlertPlan | None) -> str | None:
+    """Said in the emails of the last week of daily alerts, so that nobody finds out by silence."""
+    if plan is None or plan.kind != "pack" or not timedelta(0) < plan.daily_until - datetime.utcnow() <= timedelta(days=7):
+        return None
+    return (f"Your alerts come every morning until {ist_date(plan.daily_until):%d %b}, then on Mondays. "
+            "Any new pack or the annual pass keeps them daily.")
+
+
+def _short(i: dict[str, Any]) -> dict[str, Any]:
+    return {k: i[k] for k in ("irn", "title", "value", "closing", "closing_at")}
+
+
+async def recent_matches(db, user_id, tenant_ids) -> list[dict[str, Any]]:
+    """What this person's alerts found in the last 7 days and is still open. Costs no search."""
+    rows = (await db.execute(select(SavedSearch.last_matches).where(
+        SavedSearch.user_id == user_id, SavedSearch.tenant_id.in_(tenant_ids),
+        SavedSearch.last_match_at >= datetime.utcnow() - RECENT).order_by(SavedSearch.last_match_at.desc()))).scalars()
+    now, out = now_india(), {}
+    for t in (t for found in rows for t in found or []):
+        closing = parse_closing(t.get("closing_at"))
+        if closing is None or closes(closing) > now:
+            out.setdefault(t["irn"], t)
+    return list(out.values())
+
+
+async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, email_svc, once: str | None = None,
+                           chat: bool = True, note: str | None = None) -> int:
+    """
+    `once` names this person's digest of this run: found in the logs, it went out before a restart and is not sent again.
+    `chat`: there is room for a WhatsApp message. `note`: a line under the matches in the email.
+    """
     from app.services.jobs import _session
     async with _session() as db:
         user = await db.get(User, user_id)
@@ -362,7 +465,7 @@ async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, e
         if mail := sections(by_mail):
             try:
                 res = {"success": True} if once and await was_mailed(db, "tender_digest", once) else \
-                    await email_svc.send_tender_digest(user.email, mail, tenant_id=tenant_id, related_id=once)
+                    await email_svc.send_tender_digest(user.email, mail, tenant_id=tenant_id, related_id=once, note=note)
             except Exception as exc:
                 res = {"success": False, "error": str(exc)}
             if res.get("success"):
@@ -371,7 +474,7 @@ async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, e
                 logger.error("digest_email_failed", user_id=str(user_id), error=str(res.get("error"))[:300])
             (reached if sent else failed).update(s.id for s, _, _ in by_mail)
         # An alert whose email failed comes on both channels tomorrow.
-        by_chat = [r for r in ran if r[0].whatsapp and r[0].id not in failed and wants_whatsapp(user, "tender_alerts")]
+        by_chat = [r for r in ran if chat and r[0].whatsapp and r[0].id not in failed and wants_whatsapp(user, "tender_alerts")]
         if chat := sections(by_chat):
             about = once or f"digest:{user_id}:{today_ist().isoformat()}"
             try:
@@ -392,6 +495,7 @@ async def _digest_for_user(feed, user_id, tenant_id, search_ids, load_profile, e
             if items and s.id in failed - reached:
                 continue  # seen_irns and last_run_at stay as they are, so tomorrow's digest has these matches again
             if items:
+                s.last_matches = [_short(i) for i in items]
                 s.seen_irns = ((s.seen_irns or []) + [i["irn"] for i in items])[-SEEN_CAP:]
             s.last_run_at = now
         await db.commit()

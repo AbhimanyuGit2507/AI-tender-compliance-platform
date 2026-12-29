@@ -66,7 +66,7 @@ class FakeEmail:
         self.digests: list[tuple[str, list]] = []
         self.reminders: list[tuple[str, list]] = []
 
-    async def send_tender_digest(self, to_email, sections, tenant_id=None, related_id=None):
+    async def send_tender_digest(self, to_email, sections, tenant_id=None, related_id=None, note=None):
         self.digests.append((to_email, sections))
         return {"success": True}
 
@@ -349,16 +349,16 @@ async def test_reminders_are_created_once_and_notifications_api(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_scheduler_enqueues_each_day_once():
-    day = datetime(2099, 1, 1, tzinfo=IST)
+    day = datetime(2099, 1, 4, tzinfo=IST)
     try:
         assert await scheduler.tick(day.replace(hour=2)) == []
         # 02:30 IST: nightly ledger reconciliation, and removal of unused guest sessions
-        assert await scheduler.tick(day.replace(hour=7)) == ["ledger-reconcile:2099-01-01", "guest-cleanup:2099-01-01", "verdict-refresh:2099-01-01"]
-        assert await scheduler.tick(day.replace(hour=7, minute=45)) == ["digest:2099-01-01"]
-        assert await scheduler.tick(day.replace(hour=8, minute=30)) == ["reminders:2099-01-01"]
+        assert await scheduler.tick(day.replace(hour=7)) == ["ledger-reconcile:2099-01-04", "guest-cleanup:2099-01-04", "verdict-refresh:2099-01-04"]
+        assert await scheduler.tick(day.replace(hour=7, minute=45)) == ["digest:2099-01-04"]
+        assert await scheduler.tick(day.replace(hour=8, minute=30)) == ["reminders:2099-01-04"]
         assert await scheduler.tick(day.replace(hour=9)) == []
-        assert await scheduler.tick(day.replace(hour=10, minute=30)) == ["lifecycle:2099-01-01"]  # inside the hours for tips
-        assert await scheduler.tick(day.replace(hour=16)) == ["digest-2:2099-01-01"]  # alerts set to twice a day
+        assert await scheduler.tick(day.replace(hour=10, minute=30)) == ["lifecycle:2099-01-04"]  # inside the hours for tips
+        assert await scheduler.tick(day.replace(hour=16)) == ["digest-2:2099-01-04"]  # alerts set to twice a day
         assert await scheduler.tick(day.replace(hour=23)) == []  # second instance / later tick: no duplicate
         monday = day.replace(day=5, hour=9)
         assert "weekly:2099-01-05" in await scheduler.tick(monday) and await scheduler.tick(monday) == []

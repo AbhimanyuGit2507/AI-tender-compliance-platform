@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select
 
 from app.core.config import get_settings
-from app.models import (CompanyDocument, CreditLedgerEntry, EmailLog, EmailSuppression, PaymentOrder, SavedSearch, Tender, User,
+from app.models import (CompanyDocument, CreditLedgerEntry, EmailLog, EmailSuppression, LLMCall, PaymentOrder, SavedSearch, Tender, User,
                         WebhookReceipt, WhatsAppLog)
 from app.services.messages import links
 from app.services.messages.catalog import BY_WHATSAPP, MESSAGES
+from app.services.scheduler import now_ist
 from app.services.whatsapp_service import get_whatsapp_service, spent_this_month
 
 DAYS = 30
@@ -68,6 +69,11 @@ async def by_message(db) -> dict[str, dict[str, Any]]:
     return out
 
 
+async def _searches_today(db) -> int:
+    midnight = now_ist().replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)
+    return (await db.execute(select(func.count(LLMCall.id)).where(LLMCall.provider == "itr_feed", LLMCall.created_at >= midnight))).scalar_one()
+
+
 async def health(db) -> dict[str, Any]:
     s = get_settings()
     since = datetime.utcnow() - timedelta(days=DAYS)
@@ -94,6 +100,7 @@ async def health(db) -> dict[str, Any]:
         "whatsapp": {"mode": wa["mode"], "provider": wa["provider"], "missing_env": wa["missing_env"],
                      "spent_inr": await spent_this_month(), "last_reply_at": last_wa.isoformat() + "Z" if last_wa else None,
                      "webhook_url": links.url("/api/whatsapp/webhook")},
+        "searches": {"today": await _searches_today(db), "cap": s.itr_global_daily_calls},
         "site": {**links.site_status, "url": s.public_app_url},
         "people": dict(zip(("all", "tender_alerts", "tips", "newsletter", "whatsapp", "whatsapp_verified"), people)),
     }

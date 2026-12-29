@@ -5,7 +5,7 @@ import { Badge, Button, Countdown, Dialog, EmptyState, ErrorState, IconButton, N
 import { useDeleteSearch, useSavedSearches } from '../data/phase2';
 import { useAlertIdeas, useFollow, useMessagePrefs, useWatches } from '../data/messages';
 import { FREQUENCIES, describe, toFind } from '../lib/alerts';
-import { formatINRShort, formatRelative } from '../lib/format';
+import { formatDate, formatINRShort, formatRelative } from '../lib/format';
 import { msg, tx, txCount } from '../lib/i18n';
 import { useTitle } from '../lib/useTitle';
 import { AlertEditor } from './alerts/AlertEditor';
@@ -32,7 +32,9 @@ export default function Alerts() {
   const wanted = params.get('edit');
   const editing = wanted === 'new' ? {} : wanted ? items.find((s) => s.id === wanted) : draft;
   const close = () => { setDraft(null); if (params.has('edit')) setParams({}, { replace: true }); };
-  const running = ideas.data?.running; // null: every alert runs; 1: the first one
+  const plan = ideas.data?.plan; // what the pack or pass gives; an older server does not send it
+  const running = ideas.data?.running; // null: a pack or pass; 1: the first alert only
+  const waits = (s, i) => (plan ? !plan.running.includes(s.id) : running !== null && running !== undefined && i >= running);
   const suggested = ideas.data?.ideas || [];
   const off = prefs && !prefs.streams.tender_alerts.email && !(prefs.streams.tender_alerts.whatsapp && prefs.whatsapp.on);
 
@@ -68,11 +70,12 @@ export default function Alerts() {
         ) : (
           <section className="panel" aria-labelledby="al-mine">
             <div className="panel-head"><h2 id="al-mine">{tx('Your alerts')}</h2></div>
-            <ul className="line-list">{items.map((s, i) => <AlertRow key={s.id} s={s} waits={running !== null && running !== undefined && i >= running} onEdit={() => setParams({ edit: s.id }, { replace: true })} />)}</ul>
+            <ul className="line-list">{items.map((s, i) => <AlertRow key={s.id} s={s} waits={waits(s, i)} plan={plan} onEdit={() => setParams({ edit: s.id }, { replace: true })} />)}</ul>
           </section>
         )}
+        {plan && plan.kind !== 'free' && items.length > 0 && <PlanNote plan={plan} waiting={items.some(waits)} />}
         {running === 0 && items.length > 0 && <Notice action={<Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>{tx('Alerts run once you have bought any credit pack.')}</Notice>}
-        {running === 1 && items.length > 1 && <Notice action={<Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>{tx('Your first alert runs free. All of them run once you have bought any credit pack.')}</Notice>}
+        {running === 1 && items.length > 0 && <Notice action={<Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>{tx('Your first alert runs free: every morning for two weeks, then about once a week. With a credit pack more alerts run every morning, for 30 to 180 days.')}</Notice>}
 
         <Followed />
         <p className="small muted">{tx('Choose what else we send you, and where, in {settings}.', { settings: <Link to="/settings#messages">{tx('Settings')}</Link> })}</p>
@@ -82,7 +85,22 @@ export default function Alerts() {
   );
 }
 
-function AlertRow({ s, waits, onEdit }) {
+/** How many searches run, how often and until when. */
+function PlanNote({ plan, waiting }) {
+  const daily = plan.kind === 'pass' || new Date(plan.daily_until) > new Date();
+  const text = plan.kind === 'pass'
+    ? tx('Your annual pass runs all your alerts every day until {date}.', { date: formatDate(plan.until) })
+    : daily
+      ? tx('Your pack runs {n} searches every morning until {date}, then on Mondays. One alert in one state is one search.', { n: plan.searches, date: formatDate(plan.daily_until) })
+      : tx('Your pack runs {n} searches on Mondays until {date}. One alert in one state is one search. A new pack makes them daily again.', { n: plan.searches, date: formatDate(plan.until) });
+  return (
+    <Notice tone={waiting ? 'warn' : undefined} action={plan.kind === 'pass' ? undefined : <Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>
+      {text}{waiting && <> {tx('Alerts marked “Not running” do not fit in it: delete one, use fewer states, or get the annual pass.')}</>}
+    </Notice>
+  );
+}
+
+function AlertRow({ s, waits, plan, onEdit }) {
   const del = useDeleteSearch();
   const { toast } = useToast();
   const [ask, setAsk] = useState(false);
@@ -93,7 +111,7 @@ function AlertRow({ s, waits, onEdit }) {
       <div className="grow stack-sm">
         <span className="row"><span className="strong">{s.name}</span>
           {s.new_count > 0 && <Badge tone="info">{tx('{n} new', { n: s.new_count })}</Badge>}
-          {waits && <Badge>{tx('Waiting for a credit pack')}</Badge>}</span>
+          {waits && <Badge>{!plan || plan.kind === 'free' ? tx('Waiting for a credit pack') : tx('Not running')}</Badge>}</span>
         <span className="small muted">{describe(s.filters).join(' · ') || tx('All open tenders')}</span>
         <span className="xsmall faint row">
           <span>{tx(often)}</span>

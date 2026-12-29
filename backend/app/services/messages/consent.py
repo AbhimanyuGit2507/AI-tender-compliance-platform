@@ -13,7 +13,7 @@ WORDING = {
     "tender_alerts": "New tenders for my alerts",
     "deadlines": "Deadlines, papers and guarantees",
     "updates": "Progress of my tenders",
-    "weekly_summary": "Week ahead, on Mondays",
+    "weekly_summary": "Reports: week ahead and month in numbers",
     "whatsapp": "Get messages from BidBharo on WhatsApp. Reply STOP to stop.",
 }
 

@@ -38,10 +38,12 @@ router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
 STOP_KEYWORDS = {"stop", "unsubscribe", "cancel", "optout", "opt out", "ruk", "ruko", "roko", "band", "रोको", "बंद", "थांबवा", "બંધ"}
 STOP_MAX_WORDS = 6  # "Stop all these messages please"; a longer text that begins with "band" is about something else
 START_KEYWORDS = {"start", "subscribe", "optin", "opt in"}
-ASK_KEYWORDS = {"due", "help", "tenders", "मदद"}
+NEW_KEYWORDS = {"new", "new tenders", "naya", "naye tender", "नया", "नए टेंडर"}
+ASK_KEYWORDS = {"due", "help", "tenders", "मदद"} | NEW_KEYWORDS
+NEW_AT_MOST = 6  # tenders in one answer
 _EDGES = ".,;:!?…।'\"“”‘’()*_-"
 _START_CODE = re.compile(r"^start\s+([a-z0-9]{8})$")
-HELP_TEXT = ("Write DUE to see which of your tenders close next, or STOP to stop these messages. "
+HELP_TEXT = ("Write NEW for the latest tenders your alerts found, DUE to see which of your tenders close next, or STOP to stop these messages. "
              "Choose what you get in Settings on BidBharo.")
 
 
@@ -220,7 +222,7 @@ async def _delivery_updates(db: AsyncSession, payload: dict[str, Any]) -> None:
 
 
 async def _answer(db: AsyncSession, phone: str, command: str) -> None:
-    """DUE: the tenders this person's companies have closing next. Only to a confirmed number."""
+    """DUE: the tenders this person's companies have closing next. NEW: what their alerts found. Only to a confirmed number."""
     u = (await db.execute(select(User).where(User.whatsapp_phone == phone, User.whatsapp_verified_at.is_not(None))
                           .order_by(User.created_at).limit(1))).scalar_one_or_none()
     text = HELP_TEXT
@@ -230,6 +232,15 @@ async def _answer(db: AsyncSession, phone: str, command: str) -> None:
         due = await deadlines(db, [t.id for t, _ in await companies_of(db, u.id)], 30)
         rows = sorted((t for ts in due.values() for t in ts), key=lambda t: t["closing_at"])[:8]
         text = "\n".join(f"{t['closing_at'][:10]}: {t['title'][:90]}" for t in rows) or "None of your tenders closes in the next 30 days."
+    elif u and command in NEW_KEYWORDS:
+        from app.services.alerts import recent_matches
+        from app.services.memberships import companies_of
+        from app.services.messages import links
+        found = await recent_matches(db, u.id, [t.id for t, _ in await companies_of(db, u.id)])
+        text = "\n\n".join(f"{t['title'][:140]}\nValue {t['value']}, closes {t['closing']}\n{links.url('/find/' + t['irn'])}" for t in found[:NEW_AT_MOST])
+        if len(found) > NEW_AT_MOST:
+            text += f"\n\n{len(found) - NEW_AT_MOST} more: {links.url('/alerts')}"
+        text = text or f"Your alerts found nothing new in the last 7 days. See or change them: {links.url('/alerts')}"
     await get_whatsapp_service().reply(phone, text)
 
 

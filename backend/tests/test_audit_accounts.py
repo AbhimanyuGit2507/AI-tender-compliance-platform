@@ -361,11 +361,11 @@ async def test_nobody_who_paid_is_told_nothing_was_charged(razorpay):
     await order(tenant, timedelta(days=3), user_id=uid, payment_id="pay_known")
     async with db_session() as db:
         user, t = await db.get(User, uid), await db.get(Tenant, tenant)
-        assert "abandoned_checkout" not in [k for k, *_ in (await _candidates(db, [(user, t)], datetime.utcnow(), False))[uid]]
+        assert "abandoned_checkout" not in [k for k, *_ in (await _candidates(db, [(user, t)], datetime.utcnow()))[uid]]
     await order(tenant, timedelta(days=3), user_id=uid)
     async with db_session() as db:
         user, t = await db.get(User, uid), await db.get(Tenant, tenant)
-        assert "abandoned_checkout" in [k for k, *_ in (await _candidates(db, [(user, t)], datetime.utcnow(), False))[uid]]
+        assert "abandoned_checkout" in [k for k, *_ in (await _candidates(db, [(user, t)], datetime.utcnow()))[uid]]
 
 
 async def test_an_invoice_carries_the_indian_date(razorpay):

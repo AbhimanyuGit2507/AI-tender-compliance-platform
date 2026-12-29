@@ -192,8 +192,10 @@ async def list_plans(languages: bool = Query(False), db: AsyncSession = Depends(
     else:
         out = list(PLANS)
     if languages:
-        return out + await _language_plans(db)
-    return [p for p in out if not p.language_pack]
+        out = out + await _language_plans(db)
+    else:
+        out = [p for p in out if not p.language_pack]
+    return [p.model_copy(update={"alerts": credits_svc.alerts_of_pack(p.tier_id, p.credits)}) for p in out]
 
 
 @router.get("/credits", response_model=CreditBalanceResponse)

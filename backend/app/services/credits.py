@@ -991,20 +991,80 @@ ITR_TRIAL_IMPORTS = 3
 ITR_TRIAL_OP = "itr_trial_import"
 
 
-def paid_tenant_ids():
-    """Tenants with a completed credit purchase that was not refunded in full. Signup bonus and admin grants do not count."""
+def _bought():
+    """Ledger rows of completed credit purchases that were not refunded in full. Signup bonus and admin grants do not count."""
     returned = select(func.coalesce(func.sum(PaymentReversal.amount_paise), 0)).where(
         PaymentReversal.payment_id == PaymentOrder.payment_id, PaymentReversal.status == "applied").scalar_subquery()
     refunded = select(PaymentOrder.id).where(
         CreditLedgerEntry.idempotency_key == "rzp-" + PaymentOrder.payment_id, returned >= PaymentOrder.amount_paise).exists()
-    return select(CreditLedgerEntry.tenant_id).where(
-        CreditLedgerEntry.operation_type.in_(TOPUP_OPS), CreditLedgerEntry.credits_delta > 0, ~refunded)
+    return CreditLedgerEntry.operation_type.in_(TOPUP_OPS), CreditLedgerEntry.credits_delta > 0, ~refunded
 
 
-def customer_tenant_ids():
-    """Paid tenants and the other companies of their owners (they are run on the same purchases)."""
+def paid_tenant_ids():
+    """Tenants that bought credits."""
+    return select(CreditLedgerEntry.tenant_id).where(*_bought())
+
+
+# ── What a purchase gives in tender alerts ──
+# One search (one alert in one state, run once) costs us Rs 0.59 with GST. At full use a year of alerts and messages
+# stays below what the pack earns; see "Cost against pack price" in docs/ROADMAP_STATUS.md before changing these.
+ALERT_RULES = ((1500, 4, 180), (500, 3, 90), (0, 2, 30))  # credits bought at least; searches; days of every morning
+ALERT_DAYS = 365  # after the last purchase the company is treated like one that never bought
+
+
+def _alert_rule(bought: int) -> tuple[int, int]:
+    return next((searches, days) for least, searches, days in ALERT_RULES if bought >= least)
+
+
+def alerts_of_pack(plan_id: str, bought: int) -> dict[str, int | None]:
+    """For the packs in Billing. None: every alert, every day."""
+    if PASS_ENTITLEMENTS.get(plan_id) == UNLIMITED_ALERTS:
+        return {"searches": None, "days": ALERT_DAYS}
+    searches, days = _alert_rule(bought)
+    return {"searches": searches, "days": days}
+
+
+@dataclass(frozen=True)
+class AlertPlan:
+    """What a company's alerts get. `pool`: companies of one owner share their searches."""
+    kind: str                        # pass | pack
+    pool: uuid.UUID
+    searches: int | None = None      # None: every alert runs
+    daily_until: datetime | None = None  # every morning until then, Mondays after it
+    until: datetime | None = None
+
+    def every_morning(self, now: datetime) -> bool:
+        return self.kind == "pass" or (self.daily_until is not None and now < self.daily_until)
+
+
+async def alert_plans(db: AsyncSession, tenant_id=None) -> dict[uuid.UUID, AlertPlan]:
+    """The companies with a running pack or pass; for `tenant_id`, only it and its owner's other companies."""
+    now = datetime.utcnow()
     scope = func.coalesce(Tenant.allowance_tenant_id, Tenant.id)
-    return select(Tenant.id).where(scope.in_(select(scope).where(Tenant.id.in_(paid_tenant_ids()))))
+    family = () if tenant_id is None else (scope == await allowance_scope(db, tenant_id),)
+    bought = (await db.execute(select(scope, Tenant.id, CreditLedgerEntry.credits_delta, CreditLedgerEntry.created_at)
+                               .join(Tenant, Tenant.id == CreditLedgerEntry.tenant_id)
+                               .where(*_bought(), CreditLedgerEntry.created_at > now - timedelta(days=ALERT_DAYS), *family)
+                               .order_by(CreditLedgerEntry.created_at))).all()
+    companies: dict[tuple, tuple[int, datetime, datetime]] = {}
+    for pool, company, amount, at in bought:
+        searches, days = _alert_rule(amount)
+        most, daily, _ = companies.get((pool, company), (0, at, at))
+        until = at + timedelta(days=ALERT_DAYS)
+        # A second purchase adds its days to the ones still left.
+        companies[pool, company] = (max(most, searches), min(max(daily, at) + timedelta(days=days), until), until)
+    pools: dict[uuid.UUID, AlertPlan] = {}
+    for (pool, _), (searches, daily, until) in companies.items():
+        p = pools.get(pool) or AlertPlan("pack", pool, 0, daily, until)
+        pools[pool] = AlertPlan("pack", pool, p.searches + searches, max(p.daily_until, daily), max(p.until, until))
+    out: dict[uuid.UUID, AlertPlan] = {}
+    if pools:
+        out = {t: pools[p] for t, p in (await db.execute(select(Tenant.id, scope).where(scope.in_(list(pools))))).all()}
+    passes = (await db.execute(select(Tenant.id, scope, func.max(TenantEntitlement.expires_at))
+                               .join(Tenant, Tenant.id == TenantEntitlement.tenant_id)
+                               .where(TenantEntitlement.kind == UNLIMITED_ALERTS, TenantEntitlement.revoked_at.is_(None),
+                                      TenantEntitlement.expires_at > now, *family).group_by(Tenant.id, scope))).all()
+    return out | {t: AlertPlan("pass", p, until=until) for t, p, until in passes}
 
 
 async def has_purchased(db: AsyncSession, tenant_id) -> bool:

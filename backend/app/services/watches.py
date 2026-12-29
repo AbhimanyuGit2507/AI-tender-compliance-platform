@@ -2,8 +2,9 @@
 "Remind me": tenders someone follows from the live list without buying anything. Reminders come in the daily
 reminders mail (services/reminders.py) on the days the person chose, and the day before a pre-bid meeting.
 
-Following is free. The listing is read again before a reminder, so an extended date moves the reminder; the daily
-number of such reads is capped (REFRESH_PER_DAY, shared by everyone; copies less than 12 hours old cost nothing).
+Following is free. The listing is read again before a reminder, so an extended date moves the reminder and the person
+is told. The daily number of such reads is capped (REFRESH_PER_DAY, shared by everyone; copies less than 12 hours old
+cost nothing).
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ logger = structlog.get_logger(__name__)
 
 MAX_WATCHES = 50  # per person and company
 REFRESH_BUCKET, REFRESH_PER_DAY = "tender-watches", 40
+OWN_DAYS = (3, 1)  # a company's own live tender is read again this many days before it closes
 
 
 def facts(t: dict[str, Any]) -> dict[str, Any]:
@@ -50,18 +52,29 @@ async def follow(db, user_id, tenant_id, irn: str, listing: dict[str, Any]) -> T
         TenderWatch.user_id == user_id, TenderWatch.tenant_id == tenant_id, TenderWatch.irn == irn))).scalar_one()
 
 
-async def refresh_due(db, today: date) -> None:
-    """Read again the listings of followed tenders whose reminder is due today or tomorrow."""
+async def refresh_due(db, today: date) -> list[dict[str, Any]]:
+    """
+    Read again the listings of followed tenders whose reminder is due today or tomorrow, and of the company's own
+    live tenders 3 days and 1 day before they close. Returns a reminder row for each closing date that moved; the
+    caller commits, so a moved date and its message are saved together.
+    """
     feed = get_tender_feed()
     if feed is None:
-        return
+        return []
+    moved: list[dict[str, Any]] = []
     soon = {today + timedelta(days=n) for n in (0, 1, 3, 7)}
     rows = (await db.execute(select(TenderWatch).join(Tenant, Tenant.id == TenderWatch.tenant_id).where(
         still_open(TenderWatch.closing_at), Tenant.is_active.is_(True)))).scalars().all()
-    due: dict[str, list[TenderWatch]] = {}
+    due: dict[str, list[TenderWatch | Tender]] = {}
+    for t in (await db.execute(select(Tender).join(Tenant, Tenant.id == Tender.tenant_id).where(
+            Tender.summary_jsonb["itr_irn"].astext.is_not(None), Tender.bid_stage.in_(("new", "reviewing", "preparing")),
+            still_open(Tender.closing_at), Tenant.is_active.is_(True)))).scalars():
+        if (t.closing_at.date() - today).days in OWN_DAYS:
+            due.setdefault(t.summary_jsonb["itr_irn"], []).append(t)
     for w in rows:
         if w.closing_at.date() in soon or (w.prebid_at and w.prebid_at.date() in soon):
             due.setdefault(w.irn, []).append(w)
+    own = {(t.tenant_id, irn) for irn, found in due.items() for t in found if isinstance(t, Tender)}
     for irn, watches in due.items():
         try:
             new = facts(await tender_library.get_tender(feed, irn, REFRESH_BUCKET, REFRESH_PER_DAY))
@@ -71,8 +84,21 @@ async def refresh_due(db, today: date) -> None:
                 break
             continue
         for w in watches:
-            w.closing_at, w.prebid_at = new["closing_at"] or w.closing_at, new["prebid_at"] or w.prebid_at
-    await db.commit()
+            at = new["closing_at"]
+            changed = at is not None and w.closing_at is not None and at.date() != w.closing_at.date()
+            if isinstance(w, Tender):  # theirs may have been put right by hand or by a corrigendum: we tell, and change nothing
+                if changed:
+                    moved.append(dict(tenant_id=w.tenant_id, user_id=None, kind="closing_changed", link=f"/tenders/{w.id}/changes",
+                                      dedupe_key=f"tender-moved:{w.id}:{at:%Y%m%d}", title=f"Closing date may have changed: {w.title[:200]}",
+                                      body=f"The live listing says {closing_text(at)}. Your tender here says {closing_text(w.closing_at)}. "
+                                           "Look for a corrigendum on the portal and add it here."))
+                continue
+            if changed and (w.tenant_id, irn) not in own:
+                moved.append(dict(tenant_id=w.tenant_id, user_id=w.user_id, kind="closing_changed", link=f"/find/{w.irn}",
+                                  dedupe_key=f"watch-moved:{w.user_id}:{w.irn}:{at:%Y%m%d}", title=f"Closing date changed: {w.title[:200]}",
+                                  body=f"It now closes {closing_text(at)}. Before, it was {closing_text(w.closing_at)}. You follow this tender."))
+            w.closing_at, w.prebid_at = at or w.closing_at, new["prebid_at"] or w.prebid_at
+    return moved
 
 
 async def due_reminders(db, today: date, threshold) -> list[dict[str, Any]]:

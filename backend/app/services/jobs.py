@@ -521,6 +521,11 @@ async def _run_guest_cleanup(payload: dict[str, Any], ctx: JobContext) -> None:
     await remove_old_work()
 
 
+async def _run_monthly_report(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.monthly_report import run_monthly_report
+    await run_monthly_report(payload, ctx)
+
+
 async def _run_weekly_summary(payload: dict[str, Any], ctx: JobContext) -> None:
     from app.services.weekly_summary import run_weekly_summary
     await run_weekly_summary(payload, ctx)
@@ -561,3 +566,4 @@ register(KIND_COMPANY_PAPER, _run_company_paper, _fail_company_paper)
 register("campaign_run", _run_campaign)
 register("verdict_refresh", _run_verdict_refresh)
 register("weekly_summary", _run_weekly_summary)
+register("monthly_report", _run_monthly_report)

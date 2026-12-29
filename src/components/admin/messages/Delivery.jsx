@@ -25,12 +25,12 @@ export function Delivery() {
   const { toast } = useToast();
   if (q.isLoading) return <SkeletonList rows={5} />;
   if (q.isError) return <ErrorState error={q.error} onRetry={q.refetch} />;
-  const { email, site, people } = q.data;
+  const { email, site, people, searches } = q.data;
   return (
     <div className="stack">
       <section className="panel panel-pad">
         <dl className="totals">
-          {[['Accounts', people.all], ['Want tender alerts', people.tender_alerts], ['Said yes to tips', people.tips], ['Newsletter', people.newsletter], ['WhatsApp on', people.whatsapp], ['WhatsApp proved', people.whatsapp_verified]]
+          {[['Accounts', people.all], ['Want tender alerts', people.tender_alerts], ['Said yes to tips', people.tips], ['Newsletter', people.newsletter], ['WhatsApp on', people.whatsapp], ['WhatsApp proved', people.whatsapp_verified], ...(searches ? [['Tender searches today', `${searches.today} of ${searches.cap}`]] : [])]
             .map(([l, n]) => <div key={l}><dt>{l}</dt><dd>{n}</dd></div>)}
         </dl>
       </section>
@@ -85,7 +85,8 @@ export function WhatsApp({ onOpenAutomatic }) {
           <Step ok={people.whatsapp_verified > 0} title="People connected">{people.whatsapp_verified} proved their number, {people.whatsapp} ticked yes. Offers go only to proved numbers.</Step>
         </ul>
       </section>
-      <section className="panel panel-pad"><dl className="totals"><div><dt>Spent this month</dt><dd>₹{wa.spent_inr}</dd></div><div><dt>Budget</dt><dd>₹{control.whatsapp_monthly_inr}</dd></div></dl></section>
+      <section className="panel panel-pad"><dl className="totals"><div><dt>Spent this month</dt><dd>₹{wa.spent_inr}</dd></div><div><dt>Budget</dt><dd>₹{control.whatsapp_monthly_inr}</dd></div></dl>
+        <p className="small muted">New tenders and offers stop at 80% of the budget. The rest is kept for deadlines.</p></section>
       <section className="panel">
         <div className="panel-head"><div className="stack-sm"><h2>Templates</h2><p className="small muted">Meta must approve each one, with this name, kind and text, before it can be sent.</p></div></div>
         <div className="table-wrap"><table className="table">

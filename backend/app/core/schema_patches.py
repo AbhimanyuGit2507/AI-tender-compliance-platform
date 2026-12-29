@@ -305,6 +305,8 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "CONSTRAINT uq_tender_watch UNIQUE (user_id, tenant_id, irn))",
     "CREATE INDEX IF NOT EXISTS ix_tender_watches_closing ON tender_watches (closing_at)",
     "CREATE INDEX IF NOT EXISTS ix_tender_watches_tenant ON tender_watches (tenant_id)",
+    # 0021_alert_matches
+    "ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS last_matches JSONB NULL",
 ]
 
 

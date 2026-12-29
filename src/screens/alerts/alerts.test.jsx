@@ -47,6 +47,41 @@ describe('alert filters', () => {
   });
 });
 
+describe('What a pack or pass runs', () => {
+  const plan = (p) => ({ ideas: [], running: null, plan: { kind: 'pack', searches: 2, daily_until: '2099-01-28T02:00:00Z', until: '2099-12-28T02:00:00Z', whatsapp_a_week: 2, running: ['a1'], ...p } });
+
+  it('says until when alerts are daily, and marks the ones that do not fit', async () => {
+    ideas = plan();
+    api.listSavedSearches.mockResolvedValue([ROADS, { ...ROADS, id: 'a2', name: 'Canals' }]);
+    renderWithProviders(<Alerts />, { route: '/alerts' });
+    expect(await screen.findByText(/Your pack runs 2 searches every morning until 28 Jan 2099, then on Mondays/)).toBeInTheDocument();
+    expect(screen.getByText(/do not fit in it/)).toBeInTheDocument();
+    expect(within(screen.getByText('Canals').closest('li')).getByText('Not running')).toBeInTheDocument();
+    expect(within(screen.getByText('Roads').closest('li')).queryByText('Not running')).toBeNull();
+  });
+
+  it('says Mondays once the daily days are over, and every day with the pass', async () => {
+    ideas = plan({ daily_until: '2020-01-01T00:00:00Z' });
+    const { unmount } = renderWithProviders(<Alerts />, { route: '/alerts' });
+    expect(await screen.findByText(/Your pack runs 2 searches on Mondays until 28 Dec 2099/)).toBeInTheDocument();
+    unmount();
+    ideas = plan({ kind: 'pass', searches: null, daily_until: null, whatsapp_a_week: null });
+    renderWithProviders(<Alerts />, { route: '/alerts' });
+    expect(await screen.findByText('Your annual pass runs all your alerts every day until 28 Dec 2099.')).toBeInTheDocument();
+  });
+
+  it('says the limit on WhatsApp and that afternoons need the pass', async () => {
+    ideas = plan();
+    api.getMessagePrefs.mockResolvedValue({ ...PREFS, whatsapp: { ...PREFS.whatsapp, on: true, verified: true, available: true } });
+    renderWithProviders(<Alerts />, { route: '/alerts?edit=a1' });
+    const box = await screen.findByRole('dialog', { name: 'Change this alert' });
+    await userEvent.click(within(box).getByLabelText('Morning and afternoon'));
+    await userEvent.click(within(box).getByLabelText('WhatsApp'));
+    expect(within(box).getByText(/at most 2 messages a week while your alerts are daily/)).toBeInTheDocument();
+    expect(within(box).getByText(/The afternoon run comes with the annual pass/)).toBeInTheDocument();
+  });
+});
+
 describe('Tender alerts', () => {
   it('turns a suggestion into an alert', async () => {
     const create = vi.spyOn(api, 'createSavedSearch').mockResolvedValue({ id: 'n' });

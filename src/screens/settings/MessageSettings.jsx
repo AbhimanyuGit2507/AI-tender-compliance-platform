@@ -8,9 +8,9 @@ import { msg, tx, txCount } from '../../lib/i18n';
 
 const STREAMS = [
   ['tender_alerts', msg('New tenders for my alerts'), msg('Only when something new matches.')],
-  ['deadlines', msg('Deadlines, papers and guarantees'), msg('Tenders about to close, pre-bid meetings, papers and guarantees expiring, EMD to ask back.')],
+  ['deadlines', msg('Deadlines, papers and guarantees'), msg('Tenders about to close, closing dates that change, pre-bid meetings, papers and guarantees expiring, EMD to ask back.')],
   ['updates', msg('Progress of my tenders'), msg('Tender read, corrigendum found, bid file ready, credits running low.')],
-  ['weekly_summary', msg('Week ahead'), msg('Mondays, for owners and admins.')],
+  ['weekly_summary', msg('Reports'), msg('Your week ahead on Mondays and your month in numbers on the 1st. For owners and admins.')],
   ['tips', msg('Tips and offers'), msg('How to use BidBharo better, new features, offers. A few a week at most.')],
   ['newsletter', msg('Newsletter'), msg('Now and then: procurement rules and portal changes.')],
 ];

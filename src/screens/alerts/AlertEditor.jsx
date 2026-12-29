@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Eye } from 'lucide-react';
 import { Button, Dialog, Field, Notice, VerdictStamp, useToast } from '../../ui';
-import { useAlertPreview, useMessagePrefs, useSaveAlert } from '../../data/messages';
+import { useAlertIdeas, useAlertPreview, useMessagePrefs, useSaveAlert } from '../../data/messages';
 import { FREQUENCIES, STATES, TYPES, describe, toFilters, toForm } from '../../lib/alerts';
 import { titleCaseSlug } from '../../lib/format';
 import { tx, txCount } from '../../lib/i18n';
@@ -14,6 +14,7 @@ export function AlertEditor({ alert, onClose }) {
   const save = useSaveAlert();
   const preview = useAlertPreview();
   const wa = useMessagePrefs().data?.whatsapp;
+  const plan = useAlertIdeas().data?.plan;
   const { toast } = useToast();
   const set = (k) => (e) => {
     setV((o) => ({ ...o, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
@@ -90,6 +91,7 @@ export function AlertEditor({ alert, onClose }) {
               <label key={k} className="chip-toggle"><input type="radio" name="frequency" value={k} checked={v.frequency === k} onChange={set('frequency')} />{tx(l)}</label>
             ))}
           </div>
+          {v.frequency === 'twice' && plan && plan.kind !== 'pass' && <p className="small muted mt-3">{tx('The afternoon run comes with the annual pass. Until then this alert runs in the morning.')}</p>}
         </fieldset>
         <fieldset className="plain-set">
           <legend className="field-label">{tx('Where')}</legend>
@@ -98,6 +100,9 @@ export function AlertEditor({ alert, onClose }) {
             {(wa?.available || v.whatsapp) && <label className="chip-toggle"><input type="checkbox" checked={v.whatsapp} onChange={set('whatsapp')} />WhatsApp</label>}
           </div>
           {v.whatsapp && wa && !(wa.on && wa.verified) && <p className="small muted mt-3">{tx('Connect your WhatsApp in {settings} first.', { settings: <Link to="/settings#messages">{tx('Settings')}</Link> })}</p>}
+          {v.whatsapp && plan && <p className="small muted mt-3">{plan.kind === 'pass' ? tx('On WhatsApp: at most one message a day.')
+            : plan.kind === 'pack' ? tx('On WhatsApp: at most {n} messages a week while your alerts are daily. Write NEW to us there to see the latest matches at any time.', { n: plan.whatsapp_a_week })
+              : tx('On WhatsApp: write NEW to us there to see your latest matches. Messages without asking come with a credit pack.')}</p>}
           {nowhere && <p className="small muted mt-3">{tx('You will see new matches only here in the app.')}</p>}
         </fieldset>
         <Field label={tx('Name')}>

@@ -17,6 +17,7 @@ from app.models import (CampaignMember, CompanyFact, ConsentEvent, CreditLedgerE
                         Notification, PaymentOrder, SavedSearch, SystemSetting, Tender, TenderWatch, User, WhatsAppLog)
 from app.services import alerts as alerts_svc
 from app.services import email_service, reminders, watches, whatsapp_service
+from app.services.credits import AlertPlan
 from app.services.email_service import EmailService, get_email_service
 from app.services.lifecycle_emails import run_lifecycle_emails
 from app.services.messages import campaigns, control, limits, links, prefs, stats
@@ -281,11 +282,21 @@ async def test_whatsapp_tips_need_their_own_yes_and_the_month_has_a_limit(monkey
     await set_user(uid, whatsapp_phone=phone, whatsapp_opt_in=True, whatsapp_verified_at=datetime.utcnow())
     u = await user_of(uid)
     assert prefs.wants_whatsapp(u, "deadlines") and not prefs.wants_whatsapp(u, "tips")
-    # Alerts cost the marketing price on WhatsApp: off until the admin switches them on.
+    assert (await whatsapp_service.notify_user_whatsapp(u, "tender_digest_alert", ["1", "x", "l"]))["success"]
+    async with db_session() as db:
+        await control.save_override(db, "tender_digest", {"whatsapp": False}, None)
     assert await whatsapp_service.notify_user_whatsapp(u, "tender_digest_alert", ["1", "x", "l"]) is None
     async with db_session() as db:
         await control.save_override(db, "tender_digest", {"whatsapp": True}, None)
-    assert (await whatsapp_service.notify_user_whatsapp(u, "tender_digest_alert", ["1", "x", "l"]))["success"]
+
+    # Near the end of the budget new tenders stop, and deadlines still go.
+    async def spent():
+        return 85.0
+    with monkeypatch.context() as m:
+        m.setattr(whatsapp_service, "spent_this_month", spent)
+        await set_control(whatsapp_monthly_inr=100)
+        assert (await whatsapp_service.notify_user_whatsapp(u, "tender_digest_alert", ["1", "x", "l"]))["status"] == "monthly_limit"
+        assert (await whatsapp_service.notify_user_whatsapp(u, "deadline_reminder", ["1", "x", "l"]))["success"]
     await set_control(whatsapp_monthly_inr=0)
     assert (await whatsapp_service.notify_user_whatsapp(u, "deadline_reminder", ["1", "x", "l"]))["status"] == "monthly_limit"
     assert (await whatsapp_service.get_whatsapp_service().send_template(phone, "otp_verification", ["123456"]))["success"]
@@ -380,16 +391,29 @@ async def test_companies_that_never_paid_share_a_small_daily_budget(monkeypatch,
 async def test_how_often_an_alert_runs(no_other_alerts):
     u = User(last_seen_at=datetime.utcnow())
     away = User(last_seen_at=datetime.utcnow() - timedelta(days=60))
-    due = lambda f, who, slot, monday: alerts_svc._due(SavedSearch(frequency=f), who, slot, monday)  # noqa: E731
+    now = datetime.utcnow()
+    a_pass = AlertPlan("pass", uuid.uuid4())
+    fresh = AlertPlan("pack", uuid.uuid4(), 2, now + timedelta(days=3), now + timedelta(days=300))
+    later = AlertPlan("pack", uuid.uuid4(), 2, now - timedelta(days=3), now + timedelta(days=300))
+    due = lambda f, who, slot, monday, plan=a_pass, **s: alerts_svc._due(SavedSearch(frequency=f, **s), who, slot, monday, plan)  # noqa: E731
     assert due("daily", u, "morning", False) and not due("daily", u, "afternoon", False) and due("twice", u, "afternoon", False)
     assert not due("weekly", u, "morning", False) and due("weekly", u, "morning", True)
     assert not due("daily", away, "morning", False) and due("daily", away, "morning", True)
+    # A pack: every morning for a time, Mondays after it, never the afternoon.
+    assert due("twice", u, "morning", False, fresh) and not due("twice", u, "afternoon", False, fresh)
+    assert not due("daily", u, "morning", False, later) and due("daily", u, "morning", True, later)
+    # Never bought: every morning for two weeks, then a week apart on any day.
+    old, day = {"created_at": now - timedelta(days=20)}, timedelta(days=1)
+    assert due("daily", u, "morning", False, None, created_at=now - 5 * day, last_run_at=now - day)
+    assert not due("daily", u, "morning", True, None, **old, last_run_at=now - 3 * day)
+    assert due("daily", u, "morning", False, None, **old, last_run_at=now - 7 * day) and not due("twice", u, "afternoon", False, None)
 
 
 async def test_ideas_come_from_their_own_papers():
     tenant_id, _, token = await company()
     async with client() as c:
-        assert (await c.get("/api/alerts/ideas", headers=auth(token))).json() == {"ideas": [], "running": 1}
+        assert (await c.get("/api/alerts/ideas", headers=auth(token))).json() == {"ideas": [], "running": 1, "plan": {
+            "kind": "free", "searches": 1, "daily_until": None, "until": None, "whatsapp_a_week": 0, "running": []}}
         async with db_session() as db:
             for cat, key, raw, num in (("project", "Construction of CC road at Sinnar", None, 5e6), ("registration", "gstin", "27ABCDE1234F1Z5", None),
                                        ("financial", "max_turnover_a", None, 3e7)):
@@ -461,16 +485,19 @@ async def test_following_a_listed_tender_is_free_and_moves_with_the_date(monkeyp
             r = await c.post(f"/api/alerts/watches/{irn}", headers=auth(token))
         assert r.status_code == 201 and r.json()["emd_inr"] == 5e4 and r.json()["closing_at"].endswith("T15:00:00+05:30")
         assert len((await c.get("/api/alerts/watches", headers=auth(token))).json()) == 1
-        # The date was extended: no reminder for the old one.
+        # The date was extended: they are told so, once, and get no reminder for the old one.
         listing["now"] = {**detail, "dates": {"bid_submission_end": f"{today + timedelta(days=20)}T15:00:00+05:30"}}
-        await reminders.run_daily_reminders({"date": today.isoformat()})
-        assert to(sent, email) == []
+        for _ in range(2):
+            await reminders.run_daily_reminders({"date": today.isoformat()})
+        moved, = to(sent, email)
+        assert moved["subject"] == "Closing date changed: Water supply at Akole"
+        assert f"It now closes {today + timedelta(days=20):%d %b %Y}, 15:00 IST. Before, it was {today + timedelta(days=1):%d %b %Y}" in moved["htmlContent"]
         async with db_session() as db:
             await db.execute(update(TenderWatch).where(TenderWatch.irn == irn).values(closing_at=now_india() + timedelta(days=3)))
             await db.commit()
         listing["now"] = {**detail, "dates": {"bid_submission_end": f"{today + timedelta(days=3)}T15:00:00+05:30"}}
         await reminders.run_daily_reminders({"date": today.isoformat()})
-        assert to(sent, email)[0]["subject"] == "Water supply at Akole closes in 3 days"
+        assert to(sent, email)[1]["subject"] == "Water supply at Akole closes in 3 days"
         # Another person of the company does not see somebody else's reminder.
         assert (await c.delete(f"/api/alerts/watches/{irn}", headers=auth(token))).status_code == 204
         assert (await c.get("/api/alerts/watches", headers=auth(token))).json() == []
@@ -654,7 +681,7 @@ async def test_admin_sees_and_changes_every_message(sent):
             assert (await c.get(f"/api/admin/comms/{path}", headers=h)).status_code == 200
         r = (await c.get("/api/admin/comms/messages", headers=h)).json()
         by = {m["key"]: m for m in r["messages"]}
-        assert by["tender_digest"]["email"] and by["tender_digest"]["whatsapp"] is False and by["weekly_summary"]["whatsapp"] is None
+        assert by["tender_digest"]["email"] and by["tender_digest"]["whatsapp"] is True and by["weekly_summary"]["whatsapp"] is None
         assert by["tender_digest"]["whatsapp_template"]["price_inr"] == 1.02 and by["reminders"]["whatsapp_template"]["price_inr"] == 0.14
         assert (await c.patch("/api/admin/comms/messages/otp", headers=h, json={"email": False})).status_code == 422
         assert (await c.patch("/api/admin/comms/messages/nope", headers=h, json={"email": False})).status_code == 404

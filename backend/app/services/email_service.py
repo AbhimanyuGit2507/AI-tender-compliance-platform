@@ -719,8 +719,10 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
 
     async def send_tender_digest(
         self, to_email: str, sections: list[dict[str, Any]], tenant_id: uuid.UUID | None = None, related_id: str | None = None,
+        note: str | None = None,
     ) -> dict[str, Any]:
         """
+        note: one line of ours under the matches.
         sections: [{name, edit_link, more, items: [{title, authority, state, value, emd, closing, verdict, basis, why, link, not_for_me}]}].
         Only name, items and the listing keys are required.
         """
@@ -742,6 +744,7 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         inner = (
             f'<h1 style="font-size:20px;margin:0 0 12px;">{total} new {"tender matches" if total == 1 else "tenders match"} your alerts</h1>'
             + "".join(blocks)
+            + (f'<p style="font-size:13px;">{_e(note)} <a href="{_e(self._url("/alerts"))}" style="color:#013D8D;">Your alerts</a></p>' if note else "")
             + '<p style="font-size:12px;color:#6b7280;">Whether you qualify is an estimate from the listing and standard CPWD norms. '
               "Check each tender's own conditions, dates and EMD on the portal before you bid.</p>"
         )
@@ -801,7 +804,24 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
     async def send_weekly_summary(
         self, to_email: str, companies: list[dict[str, Any]], related_id: str,
     ) -> dict[str, Any]:
-        """companies: [{company, lines}]. The link in the email switches off this email only."""
+        """companies: [{company, lines}]."""
+        return await self._send_company_report(
+            to_email, companies, "weekly_summary", related_id, subject="Your week ahead: deadlines, EMD and papers",
+            heading="Your week ahead", badge="Weekly summary", path="/today", button="Open BidBharo")
+
+    async def send_monthly_report(
+        self, to_email: str, title: str, companies: list[dict[str, Any]], related_id: str,
+    ) -> dict[str, Any]:
+        """companies: [{company, lines}]."""
+        return await self._send_company_report(
+            to_email, companies, "monthly_roi", related_id, subject=f"{title}: your tenders",
+            heading=title, badge="Monthly report", path="/tenders", button="Open my tenders")
+
+    async def _send_company_report(
+        self, to_email: str, companies: list[dict[str, Any]], template_type: str, related_id: str, *,
+        subject: str, heading: str, badge: str, path: str, button: str,
+    ) -> dict[str, Any]:
+        """The link in the email switches off the reports only."""
         from app.services.email.tokens import make_token
         off = self._url("/api/newsletter/weekly-summary/off?token=" + make_token(to_email.strip().lower(), "weekly_summary_off", ttl_days=180))
         blocks = "".join(
@@ -809,11 +829,11 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
             + "".join(f'<li style="margin:0 0 8px;">{_e(line)}</li>' for line in c["lines"]) + "</ul>"
             for c in companies
         )
-        inner = (f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">Your week ahead</h1>{blocks}'
-                 f"{self._button(self._url('/today'), 'Open BidBharo', accent=True)}")
+        inner = (f'<h1 style="font-size:20px;margin:0 0 12px;color:#013D8D;">{_e(heading)}</h1>{blocks}'
+                 f"{self._button(self._url(path), button, accent=True)}")
         return await self._send_brevo_email(
-            to_email=to_email, subject="Your week ahead: deadlines, EMD and papers", template_type="weekly_summary",
-            html_content=self._base_email_shell("Your week ahead", "Weekly summary", inner, unsubscribe_url=off),
+            to_email=to_email, subject=subject, template_type=template_type,
+            html_content=self._base_email_shell(heading, badge, inner, unsubscribe_url=off),
             related_id=related_id,
             extra_headers={"List-Unsubscribe": f"<{off}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"})
 

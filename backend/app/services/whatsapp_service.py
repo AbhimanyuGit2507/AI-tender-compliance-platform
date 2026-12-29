@@ -79,6 +79,7 @@ WHATSAPP_TEMPLATES: dict[str, dict[str, Any]] = {
 PARAM_MAX = 600  # what the campaign form allows; Meta takes 1024 letters for the whole message
 
 # Meta's price per delivered message in India from 1 Oct 2026 (INR rate card), with 18% GST.
+DEADLINES_KEEP = 0.2  # this share of the monthly budget is left for deadlines: new tenders and offers stop before it
 PRICE_INR = {"MARKETING": 0.8631 * 1.18, "UTILITY": 0.115 * 1.18, "AUTHENTICATION": 0.115 * 1.18}
 
 
@@ -220,7 +221,8 @@ class WhatsAppService:
 
         if WHATSAPP_TEMPLATES[template_name]["category"] != "AUTHENTICATION":
             limit = (await get_control()).whatsapp_monthly_inr
-            if await spent_this_month() >= limit:
+            share = 1 - DEADLINES_KEEP if WHATSAPP_TEMPLATES[template_name]["category"] == "MARKETING" else 1
+            if await spent_this_month() >= limit * share:
                 logger.warning("whatsapp_monthly_limit_reached", limit_inr=limit, template=template_name)
                 return {"success": False, "status": "monthly_limit", "error": f"This month's WhatsApp limit of Rs {limit} is used up"}
 

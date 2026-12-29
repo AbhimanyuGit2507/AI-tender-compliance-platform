@@ -27,6 +27,7 @@ from app.core.config import get_settings
 
 logger = structlog.get_logger(__name__)
 
+WARN_AT = 0.8  # of the day's cap: the admins are told
 MAX_FILE_BYTES = 50 * 1024 * 1024
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -188,6 +189,7 @@ class ITRClient:
         self._wallet: tuple[float, float | None] = (float("-inf"), None)  # (checked at monotonic, balance); never yet
         self.recall_today = False  # True: this process has yet to read what earlier ones spent today
         self._recall_lock = asyncio.Lock()
+        self._warned = ""  # the day the admins were told that the cap is near
 
     # ── spend guards: every billed call is Rs 0.50 of our money ──
 
@@ -286,6 +288,13 @@ class ITRClient:
             raise
         if not billed:
             self._release(tenant)  # a 202 "waiting" is not billed either
+        elif self.billed_today >= WARN_AT * self.global_daily_cap and self._warned != self._day:
+            self._warned = self._day
+            from app.services.ops import tell_admins
+            await tell_admins(
+                f"Tender searches: {self.billed_today} of today's {self.global_daily_cap} are used",
+                "When they run out, alerts and Find tenders stop until midnight. If more customers are the reason, raise "
+                "ITR_GLOBAL_DAILY_CALLS on the server. Each search costs Rs 0.50.", "/admin", f"searches:{self._day}")
         return data
 
     async def _send(self, method, path, params, key, cache, ttl) -> tuple[dict[str, Any], bool]:
