@@ -307,6 +307,10 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "CREATE INDEX IF NOT EXISTS ix_tender_watches_tenant ON tender_watches (tenant_id)",
     # 0021_alert_matches
     "ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS last_matches JSONB NULL",
+    # 0022_alert_uses
+    "CREATE TABLE IF NOT EXISTS alert_uses (id UUID PRIMARY KEY, tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, "
+    "searches INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now())",
+    "CREATE INDEX IF NOT EXISTS ix_alert_uses_tenant ON alert_uses (tenant_id)",
 ]
 
 

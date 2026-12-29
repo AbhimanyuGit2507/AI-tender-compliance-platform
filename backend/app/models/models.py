@@ -1141,6 +1141,19 @@ class ConsentEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
 
 
+class AlertUse(Base):
+    """Searches that the alerts of a company with a pack ran (services/credits.py: alert_plans)."""
+
+    __tablename__ = "alert_uses"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    searches: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+    __table_args__ = (Index("ix_alert_uses_tenant", "tenant_id"),)
+
+
 class TenderWatch(Base):
     """"Remind me": a listed tender someone follows without buying anything."""
 

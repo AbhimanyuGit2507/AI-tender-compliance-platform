@@ -158,7 +158,7 @@ function Packs({ plans, languages = false, costs, payingId, onPay, canBuy }) {
               <li><span className="strong num">{formatCredits(credits)}</span></li>
               <li>≈ {per(credits, costs.read)} {per(credits, costs.read) === 1 ? 'tender' : 'tenders'} read</li>
               {fullRun > 0 && <li>or ≈ {per(credits, fullRun)} from read to bid file</li>}
-              {p.alerts && <li>{p.alerts.days < 365 ? `Tender alerts: ${p.alerts.searches} searches, every morning for ${p.alerts.days} days, then Mondays` : `Tender alerts: ${p.alerts.searches} searches a day for a year`}</li>}
+              {p.alerts && <li>{p.alerts.a_day ? `Tender alerts: ${p.alerts.a_day} searches a day for a year` : `Tender alerts: ${p.alerts.searches} searches, to use within a year`}</li>}
               {p.validity_days ? <li>Valid for {p.validity_days} days</li> : null}
             </ul>
             {canBuy && <Button
@@ -516,6 +516,7 @@ export default function Billing() {
           <div className="section-title"><h2 id="bl-buy">Buy credits</h2></div>
           <Packs plans={plans} costs={costs} payingId={payingId} onPay={onPay} canBuy={canManage(user)} />
           {!canManage(user) && <Notice>Only an owner or admin of your company can buy credits. Ask them to add some.</Notice>}
+          <p className="xsmall faint">Tender alerts: an alert takes one search in each state every time it runs. Searching on Find tenders yourself does not use them.</p>
           <p className="xsmall faint">Pay with UPI, card or net banking through Razorpay. An invoice is made for every payment.</p>
         </section>
 

@@ -40,6 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    AlertUse,
     CreditLedgerEntry,
     Notification,
     PaymentOrder,
@@ -1006,58 +1007,70 @@ def paid_tenant_ids():
 
 
 # ── What a purchase gives in tender alerts ──
-# One search (one alert in one state, run once) costs us Rs 0.59 with GST. At full use a year of alerts and messages
-# stays below what the pack earns; see "Cost against pack price" in docs/ROADMAP_STATUS.md before changing these.
-ALERT_RULES = ((1500, 4, 180), (500, 3, 90), (0, 2, 30))  # credits bought at least; searches; days of every morning
+# One search (one alert in one state, run once) costs us Rs 0.59 with GST. A pack gives a number of them that costs about
+# 5% of its price; see "Cost against pack price" in docs/ROADMAP_STATUS.md before changing these.
+ALERT_RULES = ((1500, 100), (500, 50), (0, 10))  # credits bought at least; searches
 PASS_SEARCHES = 15  # a day; an alert that also runs in the afternoon takes two. Above about 17 the pass loses money
-ALERT_DAYS = 365  # after the last purchase the company is treated like one that never bought
+ALERT_DAYS = 365  # to use the searches of a purchase
 
 
-def _alert_rule(bought: int) -> tuple[int, int]:
-    return next((searches, days) for least, searches, days in ALERT_RULES if bought >= least)
+def _alert_rule(bought: int) -> int:
+    return next(searches for least, searches in ALERT_RULES if bought >= least)
 
 
 def alerts_of_pack(plan_id: str, bought: int) -> dict[str, int]:
-    """For the packs in Billing: searches, and the days they run every morning."""
+    """For the packs in Billing: searches in all, or a day with a pass, and the days to use them."""
     if PASS_ENTITLEMENTS.get(plan_id) == UNLIMITED_ALERTS:
-        return {"searches": PASS_SEARCHES, "days": ALERT_DAYS}
-    searches, days = _alert_rule(bought)
-    return {"searches": searches, "days": days}
+        return {"a_day": PASS_SEARCHES, "days": ALERT_DAYS}
+    return {"searches": _alert_rule(bought), "days": ALERT_DAYS}
 
 
 @dataclass(frozen=True)
 class AlertPlan:
     """What a company's alerts get. `pool`: companies of one owner share the searches of their packs; a pass is its company's own."""
-    kind: str                        # pass | pack
+    kind: str                     # pass | pack
     pool: uuid.UUID
-    searches: int
-    daily_until: datetime | None = None  # every morning until then, Mondays after it
+    searches: int                 # a pass: a day; a pack: left now, 0 when all are used
+    given: int = 0                # a pack: of how many, in the purchases that still count
     until: datetime | None = None
 
-    def every_morning(self, now: datetime) -> bool:
-        return self.kind == "pass" or (self.daily_until is not None and now < self.daily_until)
+
+def _searches_left(bought: list[tuple[int, datetime]], used: list[tuple[int, datetime]], now: datetime) -> int:
+    """What runs takes from the oldest purchase that was open on that day, so an old one never uses up a new one."""
+    lots = [[_alert_rule(amount), at, at + timedelta(days=ALERT_DAYS)] for amount, at in sorted(bought, key=lambda x: x[1])]
+    for n, at in used:
+        for lot in lots:
+            if lot[1] <= at < lot[2]:
+                take = min(n, lot[0])
+                lot[0] -= take
+                n -= take
+    return sum(left for left, _, until in lots if until > now)
 
 
 async def alert_plans(db: AsyncSession, tenant_id=None) -> dict[uuid.UUID, AlertPlan]:
-    """The companies with a running pack or pass; for `tenant_id`, only it and its owner's other companies."""
+    """The companies with a pack of the last year or a pass; for `tenant_id`, only it and its owner's other companies."""
     now = datetime.utcnow()
     scope = func.coalesce(Tenant.allowance_tenant_id, Tenant.id)
     family = () if tenant_id is None else (scope == await allowance_scope(db, tenant_id),)
-    bought = (await db.execute(select(scope, Tenant.id, CreditLedgerEntry.credits_delta, CreditLedgerEntry.created_at)
-                               .join(Tenant, Tenant.id == CreditLedgerEntry.tenant_id)
-                               .where(*_bought(), CreditLedgerEntry.created_at > now - timedelta(days=ALERT_DAYS), *family)
-                               .order_by(CreditLedgerEntry.created_at))).all()
-    companies: dict[tuple, tuple[int, datetime, datetime]] = {}
-    for pool, company, amount, at in bought:
-        searches, days = _alert_rule(amount)
-        most, daily, _ = companies.get((pool, company), (0, at, at))
-        until = at + timedelta(days=ALERT_DAYS)
-        # A second purchase adds its days to the ones still left.
-        companies[pool, company] = (max(most, searches), min(max(daily, at) + timedelta(days=days), until), until)
+    # Two years back: a run of the last year may have taken from a purchase that has ended since.
+    since = now - timedelta(days=2 * ALERT_DAYS)
+    bought: dict[uuid.UUID, list[tuple[int, datetime]]] = {}
+    for pool, amount, at in (await db.execute(
+            select(scope, CreditLedgerEntry.credits_delta, CreditLedgerEntry.created_at)
+            .join(Tenant, Tenant.id == CreditLedgerEntry.tenant_id)
+            .where(*_bought(), CreditLedgerEntry.created_at > since, *family))).all():
+        bought.setdefault(pool, []).append((amount, at))
+    used: dict[uuid.UUID, list[tuple[int, datetime]]] = {}
+    for pool, n, at in (await db.execute(
+            select(scope, AlertUse.searches, AlertUse.created_at).join(Tenant, Tenant.id == AlertUse.tenant_id)
+            .where(AlertUse.created_at > since, *family).order_by(AlertUse.created_at))).all():
+        used.setdefault(pool, []).append((n, at))
     pools: dict[uuid.UUID, AlertPlan] = {}
-    for (pool, _), (searches, daily, until) in companies.items():
-        p = pools.get(pool) or AlertPlan("pack", pool, 0, daily, until)
-        pools[pool] = AlertPlan("pack", pool, p.searches + searches, max(p.daily_until, daily), max(p.until, until))
+    for pool, lots in bought.items():
+        until = max(at for _, at in lots) + timedelta(days=ALERT_DAYS)
+        if until > now:
+            given = sum(_alert_rule(amount) for amount, at in lots if at + timedelta(days=ALERT_DAYS) > now)
+            pools[pool] = AlertPlan("pack", pool, _searches_left(lots, used.get(pool, []), now), given, until)
     out: dict[uuid.UUID, AlertPlan] = {}
     if pools:
         out = {t: pools[p] for t, p in (await db.execute(select(Tenant.id, scope).where(scope.in_(list(pools))))).all()}
@@ -1066,6 +1079,21 @@ async def alert_plans(db: AsyncSession, tenant_id=None) -> dict[uuid.UUID, Alert
                                .where(TenantEntitlement.kind == UNLIMITED_ALERTS, TenantEntitlement.revoked_at.is_(None),
                                       TenantEntitlement.expires_at > now, *family).group_by(Tenant.id))).all()
     return out | {t: AlertPlan("pass", t, PASS_SEARCHES, until=until) for t, until in passes}
+
+
+async def use_alert_searches(db: AsyncSession, tenant_id, n: int) -> int | None:
+    """Take the searches an alert just ran from the pack. What is left, or None for a pass or no pack. Commits."""
+    plan = (await alert_plans(db, tenant_id)).get(tenant_id)
+    if plan is None or plan.kind != "pack" or not plan.searches or not n:
+        return None
+    db.add(AlertUse(tenant_id=tenant_id, searches=n))
+    left = max(0, plan.searches - n)
+    if not left:
+        await notify(db, tenant_id, "alert_searches", "The tender searches of your pack are used",
+                     "Your first alert goes on free, about once a week. Any pack gives new searches for all your alerts.",
+                     "/alerts", f"alert-searches:{datetime.utcnow():%Y%m%d}")
+    await db.commit()
+    return left
 
 
 async def has_purchased(db: AsyncSession, tenant_id) -> bool:

@@ -48,29 +48,30 @@ describe('alert filters', () => {
 });
 
 describe('What a pack or pass runs', () => {
-  const plan = (p) => ({ ideas: [], running: null, plan: { kind: 'pack', searches: 2, daily_until: '2099-01-28T02:00:00Z', until: '2099-12-28T02:00:00Z', whatsapp_a_week: 2, running: ['a1'], ...p } });
+  const plan = (p) => ({ ideas: [], running: null, plan: { kind: 'pack', searches: 8, given: 10, until: '2099-12-28T02:00:00Z', whatsapp_a_week: 2, running: ['a1'], ...p } });
 
-  it('says until when alerts are daily, and marks the ones that do not fit', async () => {
+  it('says how many searches of the pack are left, and warns near the end', async () => {
     ideas = plan();
+    api.listSavedSearches.mockResolvedValue([ROADS]);
+    const { unmount } = renderWithProviders(<Alerts />, { route: '/alerts' });
+    expect(await screen.findByText(/Your pack has 8 of 10 tender searches left, to use until 28 Dec 2099/)).toBeInTheDocument();
+    expect(screen.queryByText('Not running')).toBeNull();
+    unmount();
+    ideas = { ideas: [], running: 1, plan: { kind: 'free', searches: 1, used: 10, until: null, whatsapp_a_week: 0, running: ['a1'] } };
     api.listSavedSearches.mockResolvedValue([ROADS, { ...ROADS, id: 'a2', name: 'Canals' }]);
     renderWithProviders(<Alerts />, { route: '/alerts' });
-    expect(await screen.findByText(/Your pack runs 2 searches every morning until 28 Jan 2099, then on Mondays/)).toBeInTheDocument();
-    expect(screen.getByText(/do not fit in it/)).toBeInTheDocument();
-    expect(within(screen.getByText('Canals').closest('li')).getByText('Not running')).toBeInTheDocument();
-    expect(within(screen.getByText('Roads').closest('li')).queryByText('Not running')).toBeNull();
+    expect(await screen.findByText(/The 10 tender searches of your pack are used\. Your first alert goes on free/)).toBeInTheDocument();
+    expect(within(screen.getByText('Canals').closest('li')).getByText('Waiting for a credit pack')).toBeInTheDocument();
   });
 
-  it('says Mondays once the daily days are over, and every day with the pass', async () => {
-    ideas = plan({ daily_until: '2020-01-01T00:00:00Z' });
-    const { unmount } = renderWithProviders(<Alerts />, { route: '/alerts' });
-    expect(await screen.findByText(/Your pack runs 2 searches on Mondays until 28 Dec 2099/)).toBeInTheDocument();
-    unmount();
-    ideas = plan({ kind: 'pass', searches: 15, daily_until: null, whatsapp_a_week: null });
+  it('says the searches a day of the pass, and marks the alerts that do not fit', async () => {
+    ideas = plan({ kind: 'pass', searches: 15, given: 0, whatsapp_a_week: null });
     api.listSavedSearches.mockResolvedValue([ROADS, { ...ROADS, id: 'a2', name: 'Canals' }]);
     renderWithProviders(<Alerts />, { route: '/alerts' });
     expect(await screen.findByText(/Your annual pass runs 15 searches a day until 28 Dec 2099/)).toBeInTheDocument();
     expect(screen.getByText(/delete one or use fewer states/)).toBeInTheDocument();
-    expect(screen.queryByText(/or get the annual pass/)).toBeNull();
+    expect(within(screen.getByText('Canals').closest('li')).getByText('Not running')).toBeInTheDocument();
+    expect(within(screen.getByText('Roads').closest('li')).queryByText('Not running')).toBeNull();
   });
 
   it('says the limit on WhatsApp and that afternoons need the pass', async () => {
@@ -78,9 +79,10 @@ describe('What a pack or pass runs', () => {
     api.getMessagePrefs.mockResolvedValue({ ...PREFS, whatsapp: { ...PREFS.whatsapp, on: true, verified: true, available: true } });
     renderWithProviders(<Alerts />, { route: '/alerts?edit=a1' });
     const box = await screen.findByRole('dialog', { name: 'Change this alert' });
+    expect(within(box).getByText(/Each run takes 1 of the 8 searches left/)).toBeInTheDocument();
     await userEvent.click(within(box).getByLabelText('Morning and afternoon'));
     await userEvent.click(within(box).getByLabelText('WhatsApp'));
-    expect(within(box).getByText(/at most 2 messages a week while your alerts are daily/)).toBeInTheDocument();
+    expect(within(box).getByText(/at most 2 messages a week while your pack has searches left/)).toBeInTheDocument();
     expect(within(box).getByText(/The afternoon run comes with the annual pass/)).toBeInTheDocument();
   });
 });

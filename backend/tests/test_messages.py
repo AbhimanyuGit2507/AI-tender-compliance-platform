@@ -393,15 +393,14 @@ async def test_how_often_an_alert_runs(no_other_alerts):
     away = User(last_seen_at=datetime.utcnow() - timedelta(days=60))
     now = datetime.utcnow()
     a_pass = AlertPlan("pass", uuid.uuid4(), 15)
-    fresh = AlertPlan("pack", uuid.uuid4(), 2, now + timedelta(days=3), now + timedelta(days=300))
-    later = AlertPlan("pack", uuid.uuid4(), 2, now - timedelta(days=3), now + timedelta(days=300))
+    pack = AlertPlan("pack", uuid.uuid4(), 2, 10, now + timedelta(days=300))
     due = lambda f, who, slot, monday, plan=a_pass, **s: alerts_svc._due(SavedSearch(frequency=f, **s), who, slot, monday, plan)  # noqa: E731
     assert due("daily", u, "morning", False) and not due("daily", u, "afternoon", False) and due("twice", u, "afternoon", False)
     assert not due("weekly", u, "morning", False) and due("weekly", u, "morning", True)
     assert not due("daily", away, "morning", False) and due("daily", away, "morning", True)
-    # A pack: every morning for a time, Mondays after it, never the afternoon.
-    assert due("twice", u, "morning", False, fresh) and not due("twice", u, "afternoon", False, fresh)
-    assert not due("daily", u, "morning", False, later) and due("daily", u, "morning", True, later)
+    # A pack: as often as the alert says while it has searches, never the afternoon.
+    assert due("twice", u, "morning", False, pack) and not due("twice", u, "afternoon", False, pack)
+    assert due("daily", u, "morning", False, pack) and not due("weekly", u, "morning", False, pack)
     # Never bought: every morning for two weeks, then a week apart on any day.
     old, day = {"created_at": now - timedelta(days=20)}, timedelta(days=1)
     assert due("daily", u, "morning", False, None, created_at=now - 5 * day, last_run_at=now - day)
@@ -413,7 +412,7 @@ async def test_ideas_come_from_their_own_papers():
     tenant_id, _, token = await company()
     async with client() as c:
         assert (await c.get("/api/alerts/ideas", headers=auth(token))).json() == {"ideas": [], "running": 1, "plan": {
-            "kind": "free", "searches": 1, "daily_until": None, "until": None, "whatsapp_a_week": 0, "running": []}}
+            "kind": "free", "searches": 1, "used": 0, "until": None, "whatsapp_a_week": 0, "running": []}}
         async with db_session() as db:
             for cat, key, raw, num in (("project", "Construction of CC road at Sinnar", None, 5e6), ("registration", "gstin", "27ABCDE1234F1Z5", None),
                                        ("financial", "max_turnover_a", None, 3e7)):

@@ -75,7 +75,9 @@ export default function Alerts() {
         )}
         {plan && plan.kind !== 'free' && items.length > 0 && <PlanNote plan={plan} waiting={items.some(waits)} />}
         {running === 0 && items.length > 0 && <Notice action={<Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>{tx('Alerts run once you have bought any credit pack.')}</Notice>}
-        {running === 1 && items.length > 0 && <Notice action={<Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>{tx('Your first alert runs free: every morning for two weeks, then about once a week. With a credit pack more alerts run every morning, for 30 to 180 days.')}</Notice>}
+        {running === 1 && items.length > 0 && <Notice action={<Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>{plan?.used
+          ? tx('The {n} tender searches of your pack are used. Your first alert goes on free, about once a week.', { n: plan.used })
+          : tx('Your first alert runs free: every morning for two weeks, then about once a week. A credit pack gives tender searches for all your alerts.')}</Notice>}
 
         <Followed />
         <p className="small muted">{tx('Choose what else we send you, and where, in {settings}.', { settings: <Link to="/settings#messages">{tx('Settings')}</Link> })}</p>
@@ -85,17 +87,19 @@ export default function Alerts() {
   );
 }
 
-/** How many searches run, how often and until when. */
+/** What is left of a pack, or how many searches a pass runs a day. */
 function PlanNote({ plan, waiting }) {
-  const daily = plan.kind === 'pass' || new Date(plan.daily_until) > new Date();
-  const text = plan.kind === 'pass'
-    ? tx('Your annual pass runs {n} searches a day until {date}. One alert in one state is one search, or two if it runs morning and afternoon.', { n: plan.searches, date: formatDate(plan.until) })
-    : daily
-      ? tx('Your pack runs {n} searches every morning until {date}, then on Mondays. One alert in one state is one search.', { n: plan.searches, date: formatDate(plan.daily_until) })
-      : tx('Your pack runs {n} searches on Mondays until {date}. One alert in one state is one search. A new pack makes them daily again.', { n: plan.searches, date: formatDate(plan.until) });
+  if (plan.kind === 'pack') {
+    return (
+      <Notice tone={plan.searches <= 3 ? 'warn' : undefined} action={<Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>
+        {tx('Your pack has {n} of {given} tender searches left, to use until {date}. An alert takes one search in each state every time it runs.', { n: plan.searches, given: plan.given, date: formatDate(plan.until) })}
+      </Notice>
+    );
+  }
   return (
-    <Notice tone={waiting ? 'warn' : undefined} action={plan.kind === 'pass' ? undefined : <Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>
-      {text}{waiting && <> {plan.kind === 'pass' ? tx('Alerts marked “Not running” do not fit in it: delete one or use fewer states.') : tx('Alerts marked “Not running” do not fit in it: delete one, use fewer states, or get the annual pass.')}</>}
+    <Notice tone={waiting ? 'warn' : undefined}>
+      {tx('Your annual pass runs {n} searches a day until {date}. One alert in one state is one search, or two if it runs morning and afternoon.', { n: plan.searches, date: formatDate(plan.until) })}
+      {waiting && <> {tx('Alerts marked “Not running” do not fit in it: delete one or use fewer states.')}</>}
     </Notice>
   );
 }

@@ -1,5 +1,6 @@
 """BidKaro models package."""
 from app.models.models import (
+    AlertUse,
     Tenant,
     User,
     ParsedArtifact,
@@ -51,6 +52,7 @@ from app.models.models import (
 )
 
 __all__ = [
+    "AlertUse",
     "Tenant",
     "User",
     "ParsedArtifact",

@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import delete, select, update
 
 from app.core.config import get_settings
-from app.models import (CreditLedgerEntry, EmailLog, Instrument, LLMCall, Notification, SavedSearch, Tenant, TenantEntitlement, Tender,
+from app.models import (AlertUse, CreditLedgerEntry, EmailLog, Instrument, LLMCall, Notification, SavedSearch, Tenant, TenantEntitlement, Tender,
                         User, WhatsAppLog)
 from app.services import alerts as alerts_svc
 from app.services import credits, monthly_report, reminders, scheduler, watches
@@ -53,31 +53,45 @@ async def plan_of(tenant_id) -> credits.AlertPlan | None:
     return one.get(tenant_id)
 
 
+async def use(tenant_id, n: int, days_ago: int = 0) -> None:
+    async with db_session() as db:
+        db.add(AlertUse(tenant_id=tenant_id, searches=n, created_at=datetime.utcnow() - timedelta(days=days_ago)))
+        await db.commit()
+
+
 def days_left(at: datetime) -> int:
     return round((at - datetime.utcnow()).total_seconds() / 86400)
 
 
-async def test_each_pack_gives_its_searches_and_days():
-    for amount, searches, days in ((100, 2, 30), (120, 2, 30), (500, 3, 90), (600, 3, 90), (1500, 4, 180), (1800, 4, 180)):
+async def test_each_pack_gives_a_number_of_searches_for_a_year():
+    for amount, searches in ((100, 10), (120, 10), (500, 50), (600, 50), (1500, 100), (1800, 100)):
         tenant_id, _, _ = await company()
         assert await plan_of(tenant_id) is None
         await bought(tenant_id, amount)
         p = await plan_of(tenant_id)
-        assert (p.kind, p.searches, days_left(p.daily_until), days_left(p.until)) == ("pack", searches, days, 365)
-    # A second pack adds its days to those left; a gap does not count; the days never outlive the credits.
-    tenant_id, _, _ = await company()
-    await bought(tenant_id, 100, days_ago=20)
+        assert (p.kind, p.searches, p.given, days_left(p.until)) == ("pack", searches, searches, 365)
+    # Packs add up; what is used is gone, and never goes below zero.
+    await bought(tenant_id, 100)
+    await use(tenant_id, 30)
+    p = await plan_of(tenant_id)
+    assert (p.searches, p.given) == (80, 110)
+    await use(tenant_id, 90)
+    assert (await plan_of(tenant_id)).searches == 0
+    # A new pack after that gives all of its searches.
     await bought(tenant_id, 500)
-    p = await plan_of(tenant_id)
-    assert (p.searches, days_left(p.daily_until)) == (3, 100)
+    assert (await plan_of(tenant_id)).searches == 50
+
+
+async def test_searches_of_a_year_ago_end_and_do_not_use_up_a_newer_pack():
     tenant_id, _, _ = await company()
-    await bought(tenant_id, 100, days_ago=100)
-    p = await plan_of(tenant_id)
-    assert days_left(p.daily_until) == -70 and not p.every_morning(datetime.utcnow()) and days_left(p.until) == 265
-    # A year later they are like a company that never bought.
-    tenant_id, _, _ = await company()
-    await bought(tenant_id, 1500, days_ago=366)
+    await bought(tenant_id, 500, days_ago=400)
     assert await plan_of(tenant_id) is None
+    await use(tenant_id, 45, days_ago=200)  # taken from the first pack, which was open then
+    await bought(tenant_id, 100, days_ago=100)
+    await use(tenant_id, 3, days_ago=50)    # still the first
+    await use(tenant_id, 4, days_ago=10)    # the first has ended
+    p = await plan_of(tenant_id)
+    assert (p.searches, p.given, days_left(p.until)) == (6, 10, 265)
 
 
 async def test_companies_of_one_owner_share_and_a_pass_is_its_own():
@@ -87,18 +101,16 @@ async def test_companies_of_one_owner_share_and_a_pass_is_its_own():
         db.add_all([Tenant(id=t, name="Other", credit_balance=0, allowance_tenant_id=first) for t in (second, third)])
         await db.commit()
     await bought(first, 100)
-    assert (await plan_of(second)).searches == 2  # not two more
+    assert (await plan_of(second)).searches == 10
     await bought(second, 500)
+    await use(second, 5)
     p = await plan_of(third)
-    assert p.searches == 5 and days_left(p.daily_until) == 90 and p.pool == first
+    assert (p.searches, p.given, p.pool) == (55, 60, first)
     await give_pass(third)
     assert (await plan_of(third)).kind == "pass" and (await plan_of(first)).kind == "pack"
-    rows = [(SavedSearch(id=uuid.uuid4(), tenant_id=t, filters=f, email_digest=True), User(tender_alerts_opt_in=True)) for t, f in (
-        (first, {}), (second, {"state": "goa", "more_states": "delhi, bihar, assam, kerala"}), (second, {"state": "goa", "more_states": "delhi"}),
-        (third, {}), (first, {}), (first, {}), (third, {"more_states": "goa"}))]
     async with db_session() as db:
-        ran = alerts_svc.covered(rows, await credits.alert_plans(db, first))
-    assert [s.id in ran for s, _ in rows] == [True, False, True, True, True, True, True]
+        assert await credits.use_alert_searches(db, third, 3) is None  # the pass takes nothing from the pack
+        assert await credits.use_alert_searches(db, first, 3) == 52
 
 
 async def test_a_pass_runs_fifteen_searches_a_day_and_each_company_has_its_own():
@@ -120,43 +132,69 @@ async def test_a_pass_runs_fifteen_searches_a_day_and_each_company_has_its_own()
     assert await ran(*[(first, "daily", "")] * 16) == [True] * 15 + [False]
     # The afternoon is a second search in each state: 2 x 3 states, twice, leave three.
     assert await ran(*[(first, "twice", "delhi, bihar")] * 3, *[(first, "daily", "")] * 4) == [True, True, False, True, True, True, False]
-    # The other company's pack is apart from the pass.
-    assert await ran(*[(first, "daily", "")] * 15, *[(second, "daily", "")] * 5)  == [True] * 15 + [True] * 4 + [False]
+    # The other company's pack is apart from the pass, and runs every alert while it has searches.
+    assert await ran(*[(first, "daily", "")] * 16, *[(second, "daily", "")] * 5) == [True] * 15 + [False] + [True] * 5
+    await use(second, 60)
+    assert await ran((second, "daily", "")) == [False]
 
 
-async def test_a_pack_runs_only_its_searches_and_the_page_says_which(monkeypatch, sent, no_other_alerts):  # noqa: F811
-    calls = []
-    monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: _feed([_listing("P1")], calls))
+async def test_a_pack_counts_down_says_so_and_then_goes_on_free(monkeypatch, sent, no_other_alerts):  # noqa: F811
+    calls, n = [], {"n": 0}
+    monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: _feed([_listing(f"P{n['n']}")], calls))
     tenant_id, uid, token = await company()
-    await bought(tenant_id, 100, days_ago=26)
-    ids = [str(await alert(tenant_id, uid, f"road{n}", n)) for n in range(3)]
+    email = (await user_of(uid)).email
+    await bought(tenant_id, 100)
+    await use(tenant_id, 4)
+    old = datetime.utcnow() - timedelta(days=30)
+    ids = [str(await alert(tenant_id, uid, "road", created_at=old, filters={"words": "road", "state": "goa", "more_states": "bihar"})),
+           str(await alert(tenant_id, uid, "canal", created_at=old + timedelta(seconds=1)))]
+
+    async def plan() -> dict:
+        async with client() as c:
+            return (await c.get("/api/alerts/ideas", headers=auth(token))).json()["plan"]
+    assert {k: v for k, v in (await plan()).items() if k != "until"} == {
+        "kind": "pack", "searches": 6, "given": 10, "whatsapp_a_week": 2, "running": ids}
     await alerts_svc.run_daily_digest({})
-    assert [c["q"] for c in calls] == ["road0", "road1"]
-    mail, = to(sent, (await user_of(uid)).email)
-    assert "Your alerts come every morning until" in mail["htmlContent"] and "then on Mondays" in mail["htmlContent"]
+    assert [c["q"] for c in calls] == ["road", "road", "canal"] and (await plan())["searches"] == 3
+    assert "Your pack has 3 tender searches left" in to(sent, email)[0]["htmlContent"]
+    n["n"] = 1
+    await alerts_svc.run_daily_digest({})
+    assert len(calls) == 6 and "left. After that" not in to(sent, email)[1]["htmlContent"]
+    p = await plan()  # used up: the first alert, like a company that never bought
+    assert (p["kind"], p["used"], p["running"]) == ("free", 10, ids[:1])
+    async with db_session() as db:
+        told = (await db.execute(select(Notification.title).where(Notification.tenant_id == tenant_id))).scalars().all()
+    assert told == ["The tender searches of your pack are used"]
+    n["n"] = 2
+    await alerts_svc.run_daily_digest({})
+    assert len(calls) == 6  # ran today already: the free pace is a week
+    await bought(tenant_id, 100)
+    await alerts_svc.run_daily_digest({})
+    assert len(calls) == 9 and (await plan())["searches"] == 7
+
+
+async def test_the_last_searches_go_to_the_oldest_alerts_and_a_failed_search_costs_nothing(monkeypatch, sent, no_other_alerts):  # noqa: F811
+    calls, broken = [], {"on": True}
+
+    def feed():
+        if broken["on"]:
+            return ITRClient(api_key="k", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+        return _feed([_listing("L1")], calls)
+    monkeypatch.setattr(alerts_svc, "get_tender_feed", feed)
+    tenant_id, uid, token = await company()
+    await bought(tenant_id, 100)
+    await use(tenant_id, 8)
+    for k in range(4):
+        await alert(tenant_id, uid, f"work{k}", k)
+    await alerts_svc.run_daily_digest({})
+    assert (await plan_of(tenant_id)).searches == 2
+    broken["on"] = False
+    await alerts_svc.run_daily_digest({})
+    assert [c["q"] for c in calls] == ["work0", "work1"] and (await plan_of(tenant_id)).searches == 0
     async with client() as c:
-        plan = (await c.get("/api/alerts/ideas", headers=auth(token))).json()["plan"]
-        assert (plan["kind"], plan["searches"], plan["whatsapp_a_week"], plan["running"]) == ("pack", 2, 2, ids[:2])
         await give_pass(tenant_id)
         body = (await c.get("/api/alerts/ideas", headers=auth(token))).json()
-        assert (body["running"], body["plan"]["kind"], body["plan"]["searches"], body["plan"]["running"]) == (None, "pass", 15, ids)
-
-
-async def test_after_its_days_a_pack_runs_on_mondays_and_a_pass_every_day(monkeypatch, sent, no_other_alerts):  # noqa: F811
-    calls = []
-    monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: _feed([_listing("M1")], calls))
-    pack, u1, _ = await company()
-    a_pass, u2, _ = await company()
-    await bought(pack, 100, days_ago=60)
-    await give_pass(a_pass)
-    await alert(pack, u1, "canal")
-    await alert(a_pass, u2, "bridge")
-    tuesday, monday = date(2026, 12, 29), date(2027, 1, 4)
-    await alerts_svc.run_daily_digest({"date": tuesday.isoformat()})
-    assert [c["q"] for c in calls] == ["bridge"]
-    calls.clear()
-    await alerts_svc.run_daily_digest({"date": monday.isoformat()})
-    assert sorted(c["q"] for c in calls) == ["bridge", "canal"]
+    assert (body["running"], body["plan"]["kind"], body["plan"]["searches"], len(body["plan"]["running"])) == (None, "pass", 15, 4)
 
 
 async def whatsapp_on(uid) -> str:
@@ -331,9 +369,9 @@ async def test_packs_say_what_alerts_they_give():
     async with client() as c:
         packs = {p["tier_id"]: p for p in (await c.get("/api/plans?languages=true")).json()}
     got = {k: p["alerts"] for k, p in packs.items()}
-    assert got["single_pack"] == {"searches": 2, "days": 30} == got["language_single"]
-    assert got["growth_pack"] == {"searches": 3, "days": 90} and got["pro_contractor"] == {"searches": 4, "days": 180}
-    assert got["annual_alerts"] == {"searches": 15, "days": 365}
+    assert got["single_pack"] == {"searches": 10, "days": 365} == got["language_single"]
+    assert got["growth_pack"]["searches"] == 50 and got["pro_contractor"]["searches"] == 100
+    assert got["annual_alerts"] == {"a_day": 15, "days": 365}
     assert packs["annual_alerts"]["features"][0] == "15 tender searches a day with Email & WhatsApp alerts for 12 months"
     assert "nlimited" not in str(packs)
     assert [packs[k]["price_inr"] for k in ("single_pack", "growth_pack", "pro_contractor", "annual_alerts")] == [199, 499, 999, 4999]

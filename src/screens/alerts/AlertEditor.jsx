@@ -91,6 +91,7 @@ export function AlertEditor({ alert, onClose }) {
               <label key={k} className="chip-toggle"><input type="radio" name="frequency" value={k} checked={v.frequency === k} onChange={set('frequency')} />{tx(l)}</label>
             ))}
           </div>
+          {v.frequency !== 'weekly' && plan?.kind === 'pack' && <p className="small muted mt-3">{tx('Each run takes {n} of the {left} searches left in your pack. Once a week makes them last longer.', { n: 1 + (v.state ? [v.also, v.also && v.third].filter(Boolean).length : 0), left: plan.searches })}</p>}
           {v.frequency === 'twice' && plan && <p className="small muted mt-3">{plan.kind === 'pass' ? tx('Morning and afternoon count as two searches.') : tx('The afternoon run comes with the annual pass. Until then this alert runs in the morning.')}</p>}
         </fieldset>
         <fieldset className="plain-set">
@@ -101,7 +102,7 @@ export function AlertEditor({ alert, onClose }) {
           </div>
           {v.whatsapp && wa && !(wa.on && wa.verified) && <p className="small muted mt-3">{tx('Connect your WhatsApp in {settings} first.', { settings: <Link to="/settings#messages">{tx('Settings')}</Link> })}</p>}
           {v.whatsapp && plan && <p className="small muted mt-3">{plan.kind === 'pass' ? tx('On WhatsApp: at most one message a day.')
-            : plan.kind === 'pack' ? tx('On WhatsApp: at most {n} messages a week while your alerts are daily. Write NEW to us there to see the latest matches at any time.', { n: plan.whatsapp_a_week })
+            : plan.kind === 'pack' ? tx('On WhatsApp: at most {n} messages a week while your pack has searches left. Write NEW to us there to see the latest matches at any time.', { n: plan.whatsapp_a_week })
               : tx('On WhatsApp: write NEW to us there to see your latest matches. Messages without asking come with a credit pack.')}</p>}
           {nowhere && <p className="small muted mt-3">{tx('You will see new matches only here in the app.')}</p>}
         </fieldset>

@@ -27,9 +27,9 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-28.
 | A person can own up to 25 companies. Added companies get no welcome credits and share the creator's free allowances | Otherwise free reads could be farmed by adding companies. |
 | Credits can move only between companies owned by the same person, keep their expiry date, and welcome credits don't move | Same reason. |
 | A payment that is refunded or disputed takes its credits back in proportion. If they were already used, the rest is recorded as credits owed and shown, not collected automatically | The balance never goes negative. |
-| Tender alerts by purchase (one search = one alert in one state). 100 credits: 2 searches, every morning for 30 days; 500: 3 for 90 days; 1,500: 4 for 180 days; then Mondays until 12 months after the last purchase. A second purchase adds its days. Annual pass: 15 searches a day all year (`credits.PASS_SEARCHES`), of its company alone; an alert that also runs in the afternoon takes two. Companies of one owner share their searches. Signup bonus and admin grants do not count (`credits.ALERT_RULES`) | A daily search costs Rs 17.70 a month with GST. Before 30 December 2026 one Rs 199 pack ran up to 10 alerts every day with no end. At full use a year of alerts and messages now stays below what each pack earns. |
-| A tenant that has never bought (or not for 12 months) gets its first alert: every morning for its first 14 days, then once a week, from a daily number of paid searches shared by all of them (10 by default, Rs 5.90 a day at most; Admin > Messages) | An alert is what brings a person back. The free ones have a fixed ceiling and those who waited longest go first. |
-| New tenders on WhatsApp: at most 2 a week with a pack while its alerts are daily, one a day with the pass, none unasked for free companies. Anyone with a proved number can write NEW and gets the matches of the last 7 days, without a paid search | Meta counts a saved-search alert as marketing: Rs 1.02 with GST against Rs 0.14 for a deadline or a reply. |
+| Tender alerts by purchase: a number of searches to use within 12 months. 100 credits: 10; 500: 50; 1,500: 100 (`credits.ALERT_RULES`). An alert takes one search in each state every time it runs; a search that fails takes none. Packs add up, the oldest is used first, and companies of one owner share. Annual pass: 15 searches a day all year (`credits.PASS_SEARCHES`), of its company alone; an alert that also runs in the afternoon takes two. When a pack is used up its owner is told and the first alert goes on at the free pace. Signup bonus and admin grants do not count. Searching on Find tenders has its own daily limit and does not use them | Decided 29 December 2026: the searches of a pack should cost about 5% of its price (Rs 0.59 each with GST). Before that a Rs 199 pack could cost Rs 92 in searches. |
+| A tenant that has never bought (or not for 12 months, or has used all its searches) gets its first alert: every morning for its first 14 days, then once a week, from a daily number of paid searches shared by all of them (10 by default, Rs 5.90 a day at most; Admin > Messages) | An alert is what brings a person back. The free ones have a fixed ceiling and those who waited longest go first. |
+| New tenders on WhatsApp: at most 2 a week with a pack while it has searches left, one a day with the pass, none unasked for free companies. Anyone with a proved number can write NEW and gets the matches of the last 7 days, without a paid search | Meta counts a saved-search alert as marketing: Rs 1.02 with GST against Rs 0.14 for a deadline or a reply. |
 | New tenders and offers on WhatsApp stop at 80% of the monthly budget | The rest is kept for deadlines. |
 | Tips, offers, campaigns and the newsletter go only to people who said yes, inside the sending hours, at most 2 a week per person. Alerts, deadlines and account mail are not held back by this. A person's choice per kind and channel always wins | Too many messages end in the spam folder, and then the deadline reminder is lost too. |
 | An offer goes by WhatsApp only to a number proved by a message from it (`START <code>`) | Nobody can sign up somebody else's phone. |
@@ -104,17 +104,16 @@ Tracks the plan in `docs/audit-2026-12/README.md` §10. Updated 2026-12-28.
 - Open, all outside the code: a sender domain with SPF, DKIM and DMARC; the Brevo webhook address from Admin > Messages > Delivery; a WhatsApp Business number, approved templates and billing in rupees.
 
 ### Cost against pack price (29 December 2026)
-Rupees for one customer over 12 months, every limit used in full: all searches, 2 WhatsApp messages a week while daily, reminders and emails. "Earned" is what is left of the pack after payment fee, AI and tender files.
+Rupees for one customer over 12 months, every limit used in full. "Earned" is what is left of the pack after payment fee, AI and tender files. WhatsApp is the worst case: one message for every search.
 
-| Pack | Alerts and messages | Earned now (no GST) | Earned once GST-registered |
-|---|---|---|---|
-| Rs 199 | 118 | 187 | 157 |
-| Rs 499 | 279 | 450 | 374 |
-| Rs 999 | 577 | 865 | 712 |
-| Annual pass Rs 4,999, 5 daily searches | 1,448 | 4,844 | 4,081 |
-| Annual pass, 15 daily searches | 3,601 | 4,844 | 4,081 |
+| Pack | Searches | Their cost | Share of price | WhatsApp | Reminders, emails | All | Earned now (no GST) | Earned once GST-registered |
+|---|---|---|---|---|---|---|---|---|
+| Rs 199 | 10 | 6 | 3% | 10 | 17 | 33 | 187 | 157 |
+| Rs 499 | 50 | 30 | 6% | 51 | 25 | 106 | 450 | 374 |
+| Rs 999 | 100 | 59 | 6% | 102 | 39 | 200 | 865 | 712 |
+| Annual pass Rs 4,999 | 15 a day | 3,230 | 65% | | | 3,601 | 4,844 | 4,081 |
 
-The pass would stop earning at about 17 searches a day after GST, so it runs 15 (decided 29 December 2026). The day's cap of 600 searches is reached at about 2,000 customers. A daily copy of all new tenders would cost about Rs 4,160 a month and needs the register's written licence first.
+The pass would stop earning at about 17 searches a day after GST. The day's cap of 600 searches is reached by 40 passes at full use. Not in the table: searching on Find tenders, up to 60 paid searches a day for a paying company (Rs 35 a day at most; results are shared for 15 minutes and tender details for 12 hours). A daily copy of all new tenders would cost about Rs 4,160 a month and needs the register's written licence first.
 
 ## End-to-end audit (27 December 2026)
 
