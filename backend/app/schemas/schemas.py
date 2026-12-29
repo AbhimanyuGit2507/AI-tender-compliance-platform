@@ -394,7 +394,7 @@ class PlanTier(BaseModel):
     is_popular: bool = False
     validity_days: int | None = None
     language_pack: bool = False  # sized for tenders in Indian languages, whose stages cost 20% more
-    alerts: dict[str, int | None] | None = None  # {searches (null: all), days of every morning}: services/credits.py
+    alerts: dict[str, int] | None = None  # {searches, days of every morning}: services/credits.py
     features: list[str]
 
 

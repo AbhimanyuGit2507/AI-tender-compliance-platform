@@ -65,9 +65,12 @@ describe('What a pack or pass runs', () => {
     const { unmount } = renderWithProviders(<Alerts />, { route: '/alerts' });
     expect(await screen.findByText(/Your pack runs 2 searches on Mondays until 28 Dec 2099/)).toBeInTheDocument();
     unmount();
-    ideas = plan({ kind: 'pass', searches: null, daily_until: null, whatsapp_a_week: null });
+    ideas = plan({ kind: 'pass', searches: 15, daily_until: null, whatsapp_a_week: null });
+    api.listSavedSearches.mockResolvedValue([ROADS, { ...ROADS, id: 'a2', name: 'Canals' }]);
     renderWithProviders(<Alerts />, { route: '/alerts' });
-    expect(await screen.findByText('Your annual pass runs all your alerts every day until 28 Dec 2099.')).toBeInTheDocument();
+    expect(await screen.findByText(/Your annual pass runs 15 searches a day until 28 Dec 2099/)).toBeInTheDocument();
+    expect(screen.getByText(/delete one or use fewer states/)).toBeInTheDocument();
+    expect(screen.queryByText(/or get the annual pass/)).toBeNull();
   });
 
   it('says the limit on WhatsApp and that afternoons need the pass', async () => {

@@ -89,13 +89,13 @@ export default function Alerts() {
 function PlanNote({ plan, waiting }) {
   const daily = plan.kind === 'pass' || new Date(plan.daily_until) > new Date();
   const text = plan.kind === 'pass'
-    ? tx('Your annual pass runs all your alerts every day until {date}.', { date: formatDate(plan.until) })
+    ? tx('Your annual pass runs {n} searches a day until {date}. One alert in one state is one search, or two if it runs morning and afternoon.', { n: plan.searches, date: formatDate(plan.until) })
     : daily
       ? tx('Your pack runs {n} searches every morning until {date}, then on Mondays. One alert in one state is one search.', { n: plan.searches, date: formatDate(plan.daily_until) })
       : tx('Your pack runs {n} searches on Mondays until {date}. One alert in one state is one search. A new pack makes them daily again.', { n: plan.searches, date: formatDate(plan.until) });
   return (
     <Notice tone={waiting ? 'warn' : undefined} action={plan.kind === 'pass' ? undefined : <Button as={Link} size="sm" to="/billing">{tx('See packs')}</Button>}>
-      {text}{waiting && <> {tx('Alerts marked “Not running” do not fit in it: delete one, use fewer states, or get the annual pass.')}</>}
+      {text}{waiting && <> {plan.kind === 'pass' ? tx('Alerts marked “Not running” do not fit in it: delete one or use fewer states.') : tx('Alerts marked “Not running” do not fit in it: delete one, use fewer states, or get the annual pass.')}</>}
     </Notice>
   );
 }

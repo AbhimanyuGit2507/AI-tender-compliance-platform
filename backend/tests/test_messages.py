@@ -392,7 +392,7 @@ async def test_how_often_an_alert_runs(no_other_alerts):
     u = User(last_seen_at=datetime.utcnow())
     away = User(last_seen_at=datetime.utcnow() - timedelta(days=60))
     now = datetime.utcnow()
-    a_pass = AlertPlan("pass", uuid.uuid4())
+    a_pass = AlertPlan("pass", uuid.uuid4(), 15)
     fresh = AlertPlan("pack", uuid.uuid4(), 2, now + timedelta(days=3), now + timedelta(days=300))
     later = AlertPlan("pack", uuid.uuid4(), 2, now - timedelta(days=3), now + timedelta(days=300))
     due = lambda f, who, slot, monday, plan=a_pass, **s: alerts_svc._due(SavedSearch(frequency=f, **s), who, slot, monday, plan)  # noqa: E731

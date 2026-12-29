@@ -91,7 +91,7 @@ export function AlertEditor({ alert, onClose }) {
               <label key={k} className="chip-toggle"><input type="radio" name="frequency" value={k} checked={v.frequency === k} onChange={set('frequency')} />{tx(l)}</label>
             ))}
           </div>
-          {v.frequency === 'twice' && plan && plan.kind !== 'pass' && <p className="small muted mt-3">{tx('The afternoon run comes with the annual pass. Until then this alert runs in the morning.')}</p>}
+          {v.frequency === 'twice' && plan && <p className="small muted mt-3">{plan.kind === 'pass' ? tx('Morning and afternoon count as two searches.') : tx('The afternoon run comes with the annual pass. Until then this alert runs in the morning.')}</p>}
         </fieldset>
         <fieldset className="plain-set">
           <legend className="field-label">{tx('Where')}</legend>

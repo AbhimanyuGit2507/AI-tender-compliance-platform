@@ -101,6 +101,29 @@ async def test_companies_of_one_owner_share_and_a_pass_is_its_own():
     assert [s.id in ran for s, _ in rows] == [True, False, True, True, True, True, True]
 
 
+async def test_a_pass_runs_fifteen_searches_a_day_and_each_company_has_its_own():
+    first, uid, _ = await company()
+    second = uuid.uuid4()
+    async with db_session() as db:
+        db.add(Tenant(id=second, name="Other", credit_balance=0, allowance_tenant_id=first))
+        await db.commit()
+    await bought(first, 100)
+    await give_pass(first)
+    await bought(second, 100)
+
+    async def ran(*alerts) -> list[bool]:
+        rows = [(SavedSearch(id=uuid.uuid4(), tenant_id=t, filters={"state": "goa", "more_states": more}, frequency=f, email_digest=True),
+                 User(tender_alerts_opt_in=True)) for t, f, more in alerts]
+        async with db_session() as db:
+            ids = alerts_svc.covered(rows, await credits.alert_plans(db, first))
+        return [s.id in ids for s, _ in rows]
+    assert await ran(*[(first, "daily", "")] * 16) == [True] * 15 + [False]
+    # The afternoon is a second search in each state: 2 x 3 states, twice, leave three.
+    assert await ran(*[(first, "twice", "delhi, bihar")] * 3, *[(first, "daily", "")] * 4) == [True, True, False, True, True, True, False]
+    # The other company's pack is apart from the pass.
+    assert await ran(*[(first, "daily", "")] * 15, *[(second, "daily", "")] * 5)  == [True] * 15 + [True] * 4 + [False]
+
+
 async def test_a_pack_runs_only_its_searches_and_the_page_says_which(monkeypatch, sent, no_other_alerts):  # noqa: F811
     calls = []
     monkeypatch.setattr(alerts_svc, "get_tender_feed", lambda: _feed([_listing("P1")], calls))
@@ -116,7 +139,7 @@ async def test_a_pack_runs_only_its_searches_and_the_page_says_which(monkeypatch
         assert (plan["kind"], plan["searches"], plan["whatsapp_a_week"], plan["running"]) == ("pack", 2, 2, ids[:2])
         await give_pass(tenant_id)
         body = (await c.get("/api/alerts/ideas", headers=auth(token))).json()
-        assert (body["running"], body["plan"]["kind"], body["plan"]["searches"], body["plan"]["running"]) == (None, "pass", None, ids)
+        assert (body["running"], body["plan"]["kind"], body["plan"]["searches"], body["plan"]["running"]) == (None, "pass", 15, ids)
 
 
 async def test_after_its_days_a_pack_runs_on_mondays_and_a_pass_every_day(monkeypatch, sent, no_other_alerts):  # noqa: F811
@@ -310,5 +333,5 @@ async def test_packs_say_what_alerts_they_give():
     got = {k: p["alerts"] for k, p in packs.items()}
     assert got["single_pack"] == {"searches": 2, "days": 30} == got["language_single"]
     assert got["growth_pack"] == {"searches": 3, "days": 90} and got["pro_contractor"] == {"searches": 4, "days": 180}
-    assert got["annual_alerts"] == {"searches": None, "days": 365}
+    assert got["annual_alerts"] == {"searches": 15, "days": 365}
     assert [packs[k]["price_inr"] for k in ("single_pack", "growth_pack", "pro_contractor", "annual_alerts")] == [199, 499, 999, 4999]

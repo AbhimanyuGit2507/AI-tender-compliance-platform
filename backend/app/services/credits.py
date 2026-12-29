@@ -1009,6 +1009,7 @@ def paid_tenant_ids():
 # One search (one alert in one state, run once) costs us Rs 0.59 with GST. At full use a year of alerts and messages
 # stays below what the pack earns; see "Cost against pack price" in docs/ROADMAP_STATUS.md before changing these.
 ALERT_RULES = ((1500, 4, 180), (500, 3, 90), (0, 2, 30))  # credits bought at least; searches; days of every morning
+PASS_SEARCHES = 15  # a day; an alert that also runs in the afternoon takes two. Above about 17 the pass loses money
 ALERT_DAYS = 365  # after the last purchase the company is treated like one that never bought
 
 
@@ -1016,20 +1017,20 @@ def _alert_rule(bought: int) -> tuple[int, int]:
     return next((searches, days) for least, searches, days in ALERT_RULES if bought >= least)
 
 
-def alerts_of_pack(plan_id: str, bought: int) -> dict[str, int | None]:
-    """For the packs in Billing. None: every alert, every day."""
+def alerts_of_pack(plan_id: str, bought: int) -> dict[str, int]:
+    """For the packs in Billing: searches, and the days they run every morning."""
     if PASS_ENTITLEMENTS.get(plan_id) == UNLIMITED_ALERTS:
-        return {"searches": None, "days": ALERT_DAYS}
+        return {"searches": PASS_SEARCHES, "days": ALERT_DAYS}
     searches, days = _alert_rule(bought)
     return {"searches": searches, "days": days}
 
 
 @dataclass(frozen=True)
 class AlertPlan:
-    """What a company's alerts get. `pool`: companies of one owner share their searches."""
+    """What a company's alerts get. `pool`: companies of one owner share the searches of their packs; a pass is its company's own."""
     kind: str                        # pass | pack
     pool: uuid.UUID
-    searches: int | None = None      # None: every alert runs
+    searches: int
     daily_until: datetime | None = None  # every morning until then, Mondays after it
     until: datetime | None = None
 
@@ -1060,11 +1061,11 @@ async def alert_plans(db: AsyncSession, tenant_id=None) -> dict[uuid.UUID, Alert
     out: dict[uuid.UUID, AlertPlan] = {}
     if pools:
         out = {t: pools[p] for t, p in (await db.execute(select(Tenant.id, scope).where(scope.in_(list(pools))))).all()}
-    passes = (await db.execute(select(Tenant.id, scope, func.max(TenantEntitlement.expires_at))
+    passes = (await db.execute(select(Tenant.id, func.max(TenantEntitlement.expires_at))
                                .join(Tenant, Tenant.id == TenantEntitlement.tenant_id)
                                .where(TenantEntitlement.kind == UNLIMITED_ALERTS, TenantEntitlement.revoked_at.is_(None),
-                                      TenantEntitlement.expires_at > now, *family).group_by(Tenant.id, scope))).all()
-    return out | {t: AlertPlan("pass", p, until=until) for t, p, until in passes}
+                                      TenantEntitlement.expires_at > now, *family).group_by(Tenant.id))).all()
+    return out | {t: AlertPlan("pass", t, PASS_SEARCHES, until=until) for t, until in passes}
 
 
 async def has_purchased(db: AsyncSession, tenant_id) -> bool:

@@ -158,7 +158,7 @@ function Packs({ plans, languages = false, costs, payingId, onPay, canBuy }) {
               <li><span className="strong num">{formatCredits(credits)}</span></li>
               <li>≈ {per(credits, costs.read)} {per(credits, costs.read) === 1 ? 'tender' : 'tenders'} read</li>
               {fullRun > 0 && <li>or ≈ {per(credits, fullRun)} from read to bid file</li>}
-              {p.alerts && <li>{p.alerts.searches ? `Tender alerts: ${p.alerts.searches} searches, every morning for ${p.alerts.days} days, then Mondays` : 'Tender alerts: all of them, every day for a year'}</li>}
+              {p.alerts && <li>{p.alerts.days < 365 ? `Tender alerts: ${p.alerts.searches} searches, every morning for ${p.alerts.days} days, then Mondays` : `Tender alerts: ${p.alerts.searches} searches a day for a year`}</li>}
               {p.validity_days ? <li>Valid for {p.validity_days} days</li> : null}
             </ul>
             {canBuy && <Button

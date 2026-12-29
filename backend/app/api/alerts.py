@@ -36,7 +36,7 @@ from app.services.messages.control import get_control
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
-MAX_SEARCHES_PER_TENANT = 10  # no limit while the annual alerts pass runs
+MAX_SEARCHES_PER_TENANT = 10  # more can be saved with the annual pass, which runs credits.PASS_SEARCHES a day
 NEW_COUNT_FRESH_FOR = timedelta(days=2)  # an older digest result (emails off, opted out) is not "new"
 
 
@@ -101,7 +101,7 @@ async def create_saved_search(body: SavedSearchCreate, db: AsyncSession = Depend
             db, user.tenant_id, credits_svc.UNLIMITED_ALERTS):
         raise HTTPException(status_code=422, detail={
             "code": "limit_reached",
-            "message": f"You can save up to {MAX_SEARCHES_PER_TENANT} searches. Delete one, or get the annual alerts pass for unlimited searches.",
+            "message": f"You can save up to {MAX_SEARCHES_PER_TENANT} searches. Delete one, or get the annual pass, which runs {credits_svc.PASS_SEARCHES} searches a day.",
             "limit": MAX_SEARCHES_PER_TENANT,
         })
     s = SavedSearch(tenant_id=user.tenant_id, user_id=user.user_id, name=body.name.strip(),

@@ -267,18 +267,17 @@ def alerts_query(*where):
 
 
 def covered(rows, plans: dict[uuid.UUID, credits_svc.AlertPlan]) -> set[uuid.UUID]:
-    """The alerts a pack or pass runs: with a pack, the oldest ones that fit in its searches."""
-    left = {p.pool: p.searches for p in plans.values() if p.kind == "pack"}
+    """The alerts a pack or pass runs: the oldest ones that fit in its searches."""
+    left = {(p.kind, p.pool): p.searches for p in plans.values()}
     out = set()
     for s, u in rows:
         plan = plans.get(s.tenant_id)
         if plan is None or not _wanted(s, u):
             continue
-        if plan.kind == "pack":
-            if calls(s) > left[plan.pool]:
-                continue
-            left[plan.pool] -= calls(s)
-        out.add(s.id)
+        need = calls(s) * (2 if plan.kind == "pass" and s.frequency == "twice" else 1)
+        if need <= left[plan.kind, plan.pool]:
+            left[plan.kind, plan.pool] -= need
+            out.add(s.id)
     return out
 
 
@@ -332,7 +331,7 @@ async def _run(payload: dict[str, Any] | None) -> dict[str, int]:
     """
     One email (and WhatsApp message) per person with the new matches of all their alerts, then mark them seen.
     Each alert is a billed feed call for each of its states. A pack runs a few searches, every morning for some months
-    and then on Mondays; a pass runs all of them every day (credits.alert_plans). The others get their first alert, from
+    and then on Mondays; a pass runs 15 a day all year (credits.alert_plans). The others get their first alert, from
     a small number of paid calls a day that the admin sets (messages.control: free_alert_calls); alerts with the same
     filters share one call, and who waited longest goes first.
     A job that starts again after a restart leaves out the alerts it already ran, and their calls stay counted.
