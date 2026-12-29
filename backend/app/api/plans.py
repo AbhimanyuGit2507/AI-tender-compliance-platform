@@ -120,7 +120,7 @@ PLANS: list[PlanTier] = [
         is_popular=False,
         validity_days=CREDIT_VALIDITY_DAYS,
         features=[
-            "Unlimited saved searches with Email & WhatsApp tender alerts for 12 months",
+            f"{credits_svc.PASS_SEARCHES} tender searches a day with Email & WhatsApp alerts for 12 months",
             "500 bonus AI tender credits included (about 5 tenders end to end)",
             VALIDITY_COPY,
         ],

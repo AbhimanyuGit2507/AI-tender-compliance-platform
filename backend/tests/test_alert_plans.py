@@ -334,4 +334,6 @@ async def test_packs_say_what_alerts_they_give():
     assert got["single_pack"] == {"searches": 2, "days": 30} == got["language_single"]
     assert got["growth_pack"] == {"searches": 3, "days": 90} and got["pro_contractor"] == {"searches": 4, "days": 180}
     assert got["annual_alerts"] == {"searches": 15, "days": 365}
+    assert packs["annual_alerts"]["features"][0] == "15 tender searches a day with Email & WhatsApp alerts for 12 months"
+    assert "nlimited" not in str(packs)
     assert [packs[k]["price_inr"] for k in ("single_pack", "growth_pack", "pro_contractor", "annual_alerts")] == [199, 499, 999, 4999]
