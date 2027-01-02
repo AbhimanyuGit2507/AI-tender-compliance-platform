@@ -29,6 +29,7 @@ import { useCredits, useTenders, useUploadTender } from '../data/hooks';
 import { costState } from '../lib/costState';
 import { TENDER_LANGUAGES, languageLabel } from '../lib/languages';
 import { APP_LANGUAGES, appLanguage, msg, tx, txCredits } from '../lib/i18n';
+import { useCan } from '../data/platform';
 import { LANGUAGE_COSTS } from '../data/tender';
 import { ShellCtx } from './shellContext';
 import { NotificationsBell } from './Notifications';
@@ -106,6 +107,7 @@ export function AppShell() {
   const { user, logout } = useAuth();
   const { theme, setTheme } = useTheme();
   const navigate = useNavigate();
+  const can = useCan();
   const credits = useCredits();
   const tenders = useTenders();
   const [addOpen, setAddOpen] = useState(false);
@@ -164,7 +166,7 @@ export function AppShell() {
             <TopbarTitle />
             <CurrentCompany />
             <div className="grow" />
-            <Button variant="primary" icon={Plus} onClick={openAddTender} aria-label={tx('Add tender')}><span className="hide-sm">{tx('Add tender')}</span></Button>
+            {can.edit && <Button variant="primary" icon={Plus} onClick={openAddTender} aria-label={tx('Add tender')}><span className="hide-sm">{tx('Add tender')}</span></Button>}
             <NotificationsBell />
             <Link
               to="/billing"
@@ -230,6 +232,7 @@ export function AppShell() {
 /* ── Add tender ───────────────────────────────────────── */
 const ACCEPT = '.pdf,.docx,.xlsx,.xls';
 const MAX_MB = 50;
+const MAX_FILES = 10;
 
 function titleFromFile(name) {
   return name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -241,6 +244,7 @@ export function AddTenderDialog({ open, onClose }) {
   const credits = useCredits();
   const upload = useUploadTender();
   const inputRef = useRef(null);
+  const sending = useRef(null); // stops the upload
   const [files, setFiles] = useState([]);
   const [title, setTitle] = useState('');
   const [language, setLanguage] = useState('auto');
@@ -250,13 +254,18 @@ export function AddTenderDialog({ open, onClose }) {
   const resetUpload = upload.reset;
   // Stable so the dialog's focus trap never re-runs while typing (belt and braces with useOverlay's ref).
   const close = useCallback(() => {
+    if (sending.current) {
+      sending.current.abort();
+      sending.current = null;
+      toast(tx('Upload cancelled. If all of it had already reached us, you will find it in My tenders.'));
+    }
     setFiles([]);
     setTitle('');
     setLanguage('auto');
     setError('');
     resetUpload();
     onClose();
-  }, [onClose, resetUpload]);
+  }, [onClose, resetUpload, toast]);
 
   const addFiles = (list) => {
     const incoming = [...list];
@@ -264,20 +273,28 @@ export function AddTenderDialog({ open, onClose }) {
     if (bad) return setError(tx('{name} can\'t be read. Use PDF, Word (.docx) or Excel (.xls, .xlsx).', { name: bad.name }));
     const big = incoming.find((f) => f.size > MAX_MB * 1024 * 1024);
     if (big) return setError(tx('{name} is larger than {MAX_MB} MB.', { name: big.name, MAX_MB }));
-    setError('');
-    const next = [...files, ...incoming].slice(0, 10);
+    const all = [...files, ...incoming];
+    const next = all.slice(0, MAX_FILES);
+    setError(all.length > MAX_FILES ? tx('{max} files fit in one upload, so {n} of them were left out. Add those on the tender page afterwards.', { max: MAX_FILES, n: all.length - MAX_FILES }) : '');
     setFiles(next);
     if (!title && next[0]) setTitle(titleFromFile(next[0].name));
   };
 
   const submit = async () => {
     if (!files.length) return setError(tx('Add the tender document (NIT) first.'));
+    const ctrl = new AbortController();
+    sending.current = ctrl;
+    setError('');
     try {
-      const res = await upload.mutateAsync({ files, title: title.trim() || titleFromFile(files[0].name), language });
+      const res = await upload.mutateAsync({ files, title: title.trim() || titleFromFile(files[0].name), language, signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
+      sending.current = null;
       toast(tx('Tender added. Reading it now.'));
       close();
       navigate(`/tenders/${res.tender_id}/overview`);
     } catch (e) {
+      if (ctrl.signal.aborted) return;
+      sending.current = null;
       if (e.status === 402) close();
       else setError(e.message);
     }
@@ -292,6 +309,7 @@ export function AddTenderDialog({ open, onClose }) {
     <Dialog
       open={open}
       onClose={close}
+      busy={upload.isPending}
       title={tx('Add a tender')}
       description={tx('Upload the tender document (NIT). Add the BOQ and any corrigenda too if you have them.')}
       footer={

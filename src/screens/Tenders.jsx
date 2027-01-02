@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Columns3, List, Plus, Search, FolderKanban } from 'lucide-react';
 import { Button, Countdown, EmptyState, ErrorState, Money, SkeletonList } from '../ui';
 import { BID_STAGES, useTenders } from '../data/hooks';
+import { useCan } from '../data/platform';
 import { closingInfo, formatDate } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import { useShell } from '../app/shellContext';
@@ -33,6 +34,7 @@ export default function Tenders() {
   useTitle(tx('My tenders'));
   const tenders = useTenders();
   const { openAddTender } = useShell();
+  const can = useCan();
   const [params, setParams] = useSearchParams();
   const view = params.get('view') || (typeof window !== 'undefined' && window.innerWidth < 768 ? 'list' : 'board');
   const [q, setQ] = useState('');
@@ -72,7 +74,7 @@ export default function Tenders() {
         <EmptyState
           icon={FolderKanban}
           title={tx('No tenders yet')}
-          actions={<><Button variant="primary" icon={Plus} onClick={openAddTender}>{tx('Upload a tender')}</Button><Button as={Link} to="/find" icon={Search}>{tx('Pick an open tender')}</Button></>}
+          actions={<>{can.edit && <Button variant="primary" icon={Plus} onClick={openAddTender}>{tx('Upload a tender')}</Button>}<Button as={Link} to="/find" icon={Search}>{tx('Pick an open tender')}</Button></>}
         >
           {tx('Upload the tender document (NIT) you are working on. We read it, list every eligibility clause with its page, and check it against your company papers.')}
         </EmptyState>

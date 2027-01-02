@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Button, Field, Notice, Term, useToast } from '../../ui';
 import { useUpdateVault } from '../../data/hooks';
+import { ForEditors } from '../shared/ForEditors';
 import { GSTIN_RE, PAN_RE, UDYAM_RE, gstinAddsUp, useServerForm, useUnsavedWarning } from './shared';
 
 const BUSINESS_TYPES = [
@@ -155,7 +156,7 @@ export default function Details({ vault }) {
   );
 
   return (
-    <form className="stack" onSubmit={onSubmit} noValidate>
+    <form className="stack" onSubmit={onSubmit} noValidate><ForEditors>
       <div className="panel">
         <div className="panel-head"><h2>Registration</h2></div>
         <div className="panel-body co-grid">
@@ -239,6 +240,6 @@ export default function Details({ vault }) {
         {dirty && <Button variant="ghost" onClick={() => { reset(); setTried(false); setTouched({}); }}>Discard changes</Button>}
         <span className="small faint">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
       </div>
-    </form>
+    </ForEditors></form>
   );
 }

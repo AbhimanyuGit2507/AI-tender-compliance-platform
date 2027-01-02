@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 
 from app.core.config import get_settings
+from app.core.log_privacy import configure_logging
 from app.api import (
     admin,
     admin_messages,
@@ -43,6 +44,7 @@ from app.api import (
     workspaces,
 )
 
+configure_logging()
 logger = structlog.get_logger(__name__)
 
 REFUSED_VALUES = {  # Postgres error -> what the sender is told
@@ -195,6 +197,8 @@ def create_app() -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         return response
 
     # ── 2. Sliding-Window Rate Limiter Middleware for Auth Endpoints ──
@@ -255,7 +259,7 @@ def create_app() -> FastAPI:
                             "X-RateLimit-Remaining": "0",
                         },
                     )
-            except Exception as e:
+            except Exception:
                 # No Redis (none is configured on the free host): count in this process instead of not limiting at all.
                 _note_redis_down()
                 current = _memory_hit(rate_limit_key, window_seconds)

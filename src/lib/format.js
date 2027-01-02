@@ -16,7 +16,7 @@ export function formatINRShort(value) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return null;
   const n = Number(value);
   const abs = Math.abs(n);
-  if (abs >= 1e7) return `₹${trim(n / 1e7)} Cr`;
+  if (abs >= 99.95e5) return `₹${trim(n / 1e7)} Cr`; // from here on lakhs would round to "100 L"
   if (abs >= 1e5) return `₹${trim(n / 1e5)} L`;
   return formatINR(n);
 }
@@ -108,7 +108,7 @@ export function closingInfo(value, now = Date.now()) {
   const end = dateOnly ? d.getTime() + DAY - 1000 : d.getTime(); // only a date: open the whole of that day
   const when = formatDateTime(value);
   if (end < now) {
-    const ago = Math.floor((now - end) / DAY);
+    const ago = indianDay(now) - indianDay(end);
     return { label: ago === 0 ? tx('Closed today') : tx('Closed {days} ago', { days: txCount(ago, 'day') }), tone: 'closed', days: -ago, when };
   }
   const days = indianDay(end) - indianDay(now);

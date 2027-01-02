@@ -6,8 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { packKey, useDeletePackFile, useUpdatePack, useUploadPackFile } from '../../../data/bidpack';
 import { itemStatus, needsText } from '../../../lib/bidpack';
 import { formatDate } from '../../../lib/format';
-import { canManage } from '../../../data/platform';
-import { useAuth } from '../../../context/AuthContext';
+import { useCan } from '../../../data/platform';
 import api from '../../../services/api';
 import { BlankForm } from './BlankForm';
 import { Source } from './Source';
@@ -53,7 +52,7 @@ export function PackItem({ tenderId, item, onPreview }) {
   const [edit, setEdit] = useState(false);
   const update = useUpdatePack(tenderId);
   const remove = useDeletePackFile(tenderId); // the server lets only owners and admins delete
-  const { user } = useAuth();
+  const can = useCan();
   const { toast } = useToast();
   const id = useId();
   const st = itemStatus(item);
@@ -62,7 +61,7 @@ export function PackItem({ tenderId, item, onPreview }) {
   const out = item.state === 'left_out';
   const after = item.state === 'after_award';
   const unsure = item.state === 'check_need';
-  const canSign = item.has_document && !item.files.length && !item.blank_count && !out && !after && !unsure;
+  const canSign = can.edit && item.has_document && !item.files.length && !item.blank_count && !out && !after && !unsure;
 
   return (
     <li className="pack-item">
@@ -89,27 +88,27 @@ export function PackItem({ tenderId, item, onPreview }) {
             <ul className="pack-files">
               {item.files.map((f) => (
                 <li key={f.id}><FileCheck2 aria-hidden="true" /><span>{f.filename}</span>
-                  {canManage(user) && <IconButton label={tx('Remove {filename}', { filename: f.filename })} icon={X} onClick={() => remove.mutate(f.id, fail)} />}
+                  {can.manage && <IconButton label={tx('Remove {filename}', { filename: f.filename })} icon={X} onClick={() => remove.mutate(f.id, fail)} />}
                 </li>
               ))}
             </ul>
           )}
 
-          {!out && !after && !unsure && !item.files.length && <BlankForm key={String(edit)} tenderId={tenderId} item={item} all={edit} onSaved={() => setEdit(false)} />}
+          {can.edit && !out && !after && !unsure && !item.files.length && <BlankForm key={String(edit)} tenderId={tenderId} item={item} all={edit} onSaved={() => setEdit(false)} />}
 
           <div className="pack-actions">
-            {out ? (
+            {out ? can.edit && (
               <Button size="sm" icon={Undo2} loading={update.isPending} onClick={() => update.mutate({ left_out: { [item.id]: null } }, fail)}>{tx('Put it back')}</Button>
             ) : (
               <>
-                {unsure && <Button size="sm" loading={update.isPending} onClick={() => update.mutate({ needed: { [item.id]: true } }, fail)}>{tx('It is needed')}</Button>}
-                {unsure && <Button size="sm" variant="ghost" loading={update.isPending} onClick={() => update.mutate({ left_out: { [item.id]: '' } }, fail)}>{tx('Not needed')}</Button>}
+                {can.edit && unsure && <Button size="sm" loading={update.isPending} onClick={() => update.mutate({ needed: { [item.id]: true } }, fail)}>{tx('It is needed')}</Button>}
+                {can.edit && unsure && <Button size="sm" variant="ghost" loading={update.isPending} onClick={() => update.mutate({ left_out: { [item.id]: '' } }, fail)}>{tx('Not needed')}</Button>}
                 {item.has_document && <Button size="sm" icon={Eye} onClick={() => onPreview(item)}>{tx('Preview')}</Button>}
                 {item.has_document && <Button size="sm" icon={Download} onClick={() => download('docx')}>{tx('Word')}</Button>}
-                {!after && item.kind !== 'extra' && item.kind !== 'price' && (
+                {can.edit && !after && item.kind !== 'extra' && item.kind !== 'price' && (
                   <UploadButton tenderId={tenderId} itemId={item.id} label={item.files.length ? tx('Add another file') : item.has_document ? tx('Upload signed copy') : tx('Upload')} />
                 )}
-                {item.kind === 'price' && item.state !== 'ready' && <Button as={Link} to={`/tenders/${tenderId}/boq`} size="sm" variant="primary">{tx('Enter your price')}</Button>}
+                {can.edit && item.kind === 'price' && item.state !== 'ready' && <Button as={Link} to={`/tenders/${tenderId}/boq`} size="sm" variant="primary">{tx('Enter your price')}</Button>}
                 {item.id === 'emd' && item.state !== 'ready' && <Button as={Link} to="/instruments" size="sm" variant="ghost">{tx('Open EMD tracker')}</Button>}
                 {canSign && (
                   <Button size="sm" variant="ghost" icon={item.signed_off ? Undo2 : FileCheck2} loading={update.isPending}
@@ -117,11 +116,11 @@ export function PackItem({ tenderId, item, onPreview }) {
                     {item.signed_off ? tx('Not signed yet') : tx('I have signed it')}
                   </Button>
                 )}
-                {item.kind !== 'extra' && (
+                {item.kind !== 'extra' && (can.edit || item.has_document) && (
                   <Menu label={tx('More for {title}', { title: item.title })} trigger={(p) => <button type="button" className="icon-btn" aria-label={tx('More for {title}', { title: item.title })} {...p}><MoreHorizontal aria-hidden="true" /></button>}>
                     {item.has_document && <MenuItem icon={Download} onClick={() => download('pdf')}>{tx('Download PDF')}</MenuItem>}
-                    {item.fields.some((f) => !f.blank) && !item.files.length && !after && !unsure && <MenuItem icon={Pencil} onClick={() => setEdit(!edit)}>{edit ? tx('Show only blanks') : tx('Change filled details')}</MenuItem>}
-                    {!after && !unsure && <MenuItem icon={Trash2} onClick={() => update.mutate({ left_out: { [item.id]: '' } }, fail)}>{tx('Not needed for my bid')}</MenuItem>}
+                    {can.edit && item.fields.some((f) => !f.blank) && !item.files.length && !after && !unsure && <MenuItem icon={Pencil} onClick={() => setEdit(!edit)}>{edit ? tx('Show only blanks') : tx('Change filled details')}</MenuItem>}
+                    {can.edit && !after && !unsure && <MenuItem icon={Trash2} onClick={() => update.mutate({ left_out: { [item.id]: '' } }, fail)}>{tx('Not needed for my bid')}</MenuItem>}
                   </Menu>
                 )}
               </>

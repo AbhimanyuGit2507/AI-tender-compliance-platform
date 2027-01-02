@@ -1071,5 +1071,16 @@
  "The {n} tender searches of your pack are used. Your first alert goes on free, about once a week.": "તમારા પેકની {n} ટેન્ડર શોધ વપરાઈ ગઈ છે. તમારું પહેલું અલર્ટ મફત ચાલુ રહેશે, લગભગ અઠવાડિયે એક વાર.",
  "Your first alert runs free: every morning for two weeks, then about once a week. A credit pack gives tender searches for all your alerts.": "પહેલું અલર્ટ મફત ચાલે છે: બે અઠવાડિયાં દરરોજ સવારે, પછી લગભગ અઠવાડિયે એક વાર. ક્રેડિટ પેકથી તમારાં બધાં અલર્ટ માટે ટેન્ડર શોધ મળે છે.",
  "Each run takes {n} of the {left} searches left in your pack. Once a week makes them last longer.": "દર વખતે ચાલે ત્યારે તમારા પેકની બાકી {left} શોધમાંથી {n} વપરાય છે. અઠવાડિયે એક વાર ચલાવો તો તે વધુ દિવસ ચાલે છે.",
- "On WhatsApp: at most {n} messages a week while your pack has searches left. Write NEW to us there to see the latest matches at any time.": "WhatsApp પર: તમારા પેકમાં શોધ બાકી હોય ત્યાં સુધી અઠવાડિયે વધુમાં વધુ {n} મેસેજ. નવાં મળતાં ટેન્ડર ગમે ત્યારે જોવા ત્યાં અમને NEW લખો."
+ "On WhatsApp: at most {n} messages a week while your pack has searches left. Write NEW to us there to see the latest matches at any time.": "WhatsApp પર: તમારા પેકમાં શોધ બાકી હોય ત્યાં સુધી અઠવાડિયે વધુમાં વધુ {n} મેસેજ. નવાં મળતાં ટેન્ડર ગમે ત્યારે જોવા ત્યાં અમને NEW લખો.",
+ "We can’t reach the server.": "અમે સર્વર સુધી પહોંચી શકતા નથી.",
+ "You are still signed in. We keep trying by ourselves.": "તમે સાઇન ઇન જ છો. અમે જાતે ફરી પ્રયત્ન કરતા રહીશું.",
+ "Upload cancelled. If all of it had already reached us, you will find it in My tenders.": "અપલોડ રોકી દીધું. આખી ફાઇલ પહેલેથી અમારા સુધી પહોંચી ગઈ હોય, તો તે “મારાં ટેન્ડર” માં મળશે.",
+ "{max} files fit in one upload, so {n} of them were left out. Add those on the tender page afterwards.": "એક વખતમાં {max} ફાઇલો જ અપલોડ થાય છે, તેથી {n} ફાઇલો છોડી દીધી. તે પછીથી ટેન્ડરના પેજ પર ઉમેરો.",
+ "Only the owner, admins and members can change this.": "આ ફક્ત માલિક, એડમિન અને સભ્યો બદલી શકે છે.",
+ "e.g. 1.42 cr": "જેમ કે 1.42 cr",
+ "For L2 write 2, for L3 write 3": "L2 માટે 2, L3 માટે 3 લખો",
+ "Edit result": "પરિણામ બદલો",
+ "We couldn’t find this alert. It was deleted, or it belongs to another of your companies.": "આ અલર્ટ મળ્યું નહીં. તે કાઢી નાખ્યું છે, અથવા તે તમારી બીજી કોઈ કંપનીનું છે.",
+ "Open WhatsApp": "WhatsApp ખોલો",
+ "You have changes that are not saved. Leave without saving?": "તમારા કેટલાક ફેરફારો સાચવ્યા નથી. સાચવ્યા વિના જવું છે?"
 }

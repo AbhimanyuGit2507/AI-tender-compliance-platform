@@ -6,6 +6,7 @@ import { formatINRShort, parseINR } from '../../lib/format';
 import {
   amountError, amountPreview, amountText, currentFyEnd, followServer, fyLabel, same, useServerForm, useUnsavedWarning,
 } from './shared';
+import { ForEditors } from '../shared/ForEditors';
 import { MoneyField } from './MoneyField';
 
 const MIN_ROWS = 3;
@@ -133,7 +134,7 @@ export default function Finances({ vault }) {
   };
 
   return (
-    <form className="stack" onSubmit={onSubmit} noValidate>
+    <form className="stack" onSubmit={onSubmit} noValidate><ForEditors>
       <div className="panel">
         <div className="panel-head">
           <h2><Term k="turnover">Turnover</Term> by financial year</h2>
@@ -285,6 +286,6 @@ export default function Finances({ vault }) {
         {dirty && <Button variant="ghost" onClick={() => { reset(); setTried(false); }}>Discard changes</Button>}
         <span className="small faint">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
       </div>
-    </form>
+    </ForEditors></form>
   );
 }

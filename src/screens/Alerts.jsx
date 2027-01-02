@@ -4,6 +4,7 @@ import { BellPlus, BellRing, Mail, MessageCircle, Pencil, Search, Trash2 } from 
 import { Badge, Button, Countdown, Dialog, EmptyState, ErrorState, IconButton, Notice, SkeletonList, useToast } from '../ui';
 import { useDeleteSearch, useSavedSearches } from '../data/phase2';
 import { useAlertIdeas, useFollow, useMessagePrefs, useWatches } from '../data/messages';
+import { useCan } from '../data/platform';
 import { FREQUENCIES, describe, toFind } from '../lib/alerts';
 import { formatDate, formatINRShort, formatRelative } from '../lib/format';
 import { msg, tx, txCount } from '../lib/i18n';
@@ -26,6 +27,7 @@ export default function Alerts() {
   const searches = useSavedSearches();
   const ideas = useAlertIdeas();
   const prefs = useMessagePrefs().data;
+  const can = useCan();
   const [params, setParams] = useSearchParams();
   const [draft, setDraft] = useState(null); // {} for a new one, or an idea
   const items = searches.data || [];
@@ -35,16 +37,18 @@ export default function Alerts() {
   const plan = ideas.data?.plan; // what the pack or pass gives; an older server does not send it
   const running = ideas.data?.running; // null: a pack or pass; 1: the first alert only
   const waits = (s, i) => (plan ? !plan.running.includes(s.id) : running !== null && running !== undefined && i >= running);
-  const suggested = ideas.data?.ideas || [];
+  const suggested = (can.edit && ideas.data?.ideas) || [];
+  const unknown = wanted && !editing && searches.isSuccess && !searches.isFetching;
   const off = prefs && !prefs.streams.tender_alerts.email && !(prefs.streams.tender_alerts.whatsapp && prefs.whatsapp.on);
 
   return (
     <div className="page page-narrow">
       <div className="page-head">
         <p className="grow">{tx('Say what you do once. New tenders that match come to you, with a free estimate of whether you qualify.')}</p>
-        <Button variant="primary" icon={BellPlus} onClick={() => setDraft({})}>{tx('New alert')}</Button>
+        {can.edit && <Button variant="primary" icon={BellPlus} onClick={() => setDraft({})}>{tx('New alert')}</Button>}
       </div>
       <div className="stack">
+        {unknown && <Notice tone="warn" action={<Button size="sm" onClick={close}>{tx('Close')}</Button>}>{tx('We couldn’t find this alert. It was deleted, or it belongs to another of your companies.')}</Notice>}
         {prefs?.email_problem && <Notice tone="warn">{tx(PROBLEM[prefs.email_problem] || PROBLEM.bounced, { email: prefs.email })}</Notice>}
         {off && items.length > 0 && <Notice tone="warn" action={<Button as={Link} size="sm" to="/settings#messages">{tx('Open Settings')}</Button>}>{tx('Tender alerts are switched off in Settings, so nothing is sent.')}</Notice>}
 
@@ -64,13 +68,13 @@ export default function Alerts() {
         )}
 
         {searches.isLoading ? <SkeletonList rows={3} /> : searches.isError ? <ErrorState error={searches.error} onRetry={searches.refetch} /> : items.length === 0 ? (
-          <EmptyState icon={BellRing} title={tx('No alerts yet')} actions={<Button variant="primary" onClick={() => setDraft({})}>{tx('Set your first alert')}</Button>}>
+          <EmptyState icon={BellRing} title={tx('No alerts yet')} actions={can.edit && <Button variant="primary" onClick={() => setDraft({})}>{tx('Set your first alert')}</Button>}>
             {running === 0 ? tx('Alerts run once you have bought any credit pack.') : tx('Your first alert is free. We write only when something new matches.')}
           </EmptyState>
         ) : (
           <section className="panel" aria-labelledby="al-mine">
             <div className="panel-head"><h2 id="al-mine">{tx('Your alerts')}</h2></div>
-            <ul className="line-list">{items.map((s, i) => <AlertRow key={s.id} s={s} waits={waits(s, i)} plan={plan} onEdit={() => setParams({ edit: s.id }, { replace: true })} />)}</ul>
+            <ul className="line-list">{items.map((s, i) => <AlertRow key={s.id} s={s} waits={waits(s, i)} plan={plan} onEdit={can.edit ? () => setParams({ edit: s.id }, { replace: true }) : null} />)}</ul>
           </section>
         )}
         {plan && plan.kind !== 'free' && items.length > 0 && <PlanNote plan={plan} waiting={items.some(waits)} />}
@@ -82,7 +86,7 @@ export default function Alerts() {
         <Followed />
         <p className="small muted">{tx('Choose what else we send you, and where, in {settings}.', { settings: <Link to="/settings#messages">{tx('Settings')}</Link> })}</p>
       </div>
-      {editing && <AlertEditor key={editing.id || editing.name || 'new'} alert={editing} onClose={close} />}
+      {editing && can.edit && <AlertEditor key={editing.id || editing.name || 'new'} alert={editing} onClose={close} />}
     </div>
   );
 }
@@ -125,8 +129,8 @@ function AlertRow({ s, waits, plan, onEdit }) {
         </span>
       </div>
       <Button size="sm" as={Link} to={`/find?${find}`} icon={Search}>{tx('See tenders')}</Button>
-      <IconButton label={tx('Change {name}', { name: s.name })} icon={Pencil} onClick={onEdit} />
-      <IconButton label={tx('Delete {name}', { name: s.name })} icon={Trash2} onClick={() => setAsk(true)} />
+      {onEdit && <IconButton label={tx('Change {name}', { name: s.name })} icon={Pencil} onClick={onEdit} />}
+      {onEdit && <IconButton label={tx('Delete {name}', { name: s.name })} icon={Trash2} onClick={() => setAsk(true)} />}
       <Dialog open={ask} onClose={() => setAsk(false)} title={tx('Delete this alert?')} footer={(
         <>
           <Button variant="ghost" onClick={() => setAsk(false)}>{tx('Keep it')}</Button>
@@ -142,6 +146,8 @@ function AlertRow({ s, waits, plan, onEdit }) {
 function Followed() {
   const q = useWatches();
   const follow = useFollow();
+  const can = useCan();
+  const { toast } = useToast();
   if (!q.data?.length) return null;
   return (
     <section className="panel" aria-labelledby="al-follow">
@@ -152,7 +158,7 @@ function Followed() {
             <span className="grow"><Link className="strong" to={`/find/${encodeURIComponent(w.irn)}`}>{w.title}</Link>
               <span className="block xsmall muted">{[w.buyer, w.value_inr && formatINRShort(w.value_inr), w.emd_inr && `EMD ${formatINRShort(w.emd_inr)}`].filter(Boolean).join(' · ')}</span></span>
             <Countdown at={w.closing_at} />
-            <Button size="sm" variant="ghost" disabled={follow.isPending} onClick={() => follow.mutate({ irn: w.irn, on: false })}>{tx('Stop following')}</Button>
+            {can.edit && <Button size="sm" variant="ghost" disabled={follow.isPending} onClick={() => follow.mutate({ irn: w.irn, on: false }, { onError: (e) => toast(e.message, 'error') })}>{tx('Stop following')}</Button>}
           </li>
         ))}
       </ul>

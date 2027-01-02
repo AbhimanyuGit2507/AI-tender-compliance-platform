@@ -91,6 +91,11 @@ def limit_of(model: str) -> int | None:
     return _get(model).limit
 
 
+def never_fits(status: int, body: str) -> bool:
+    """Some models also limit the text sent, or written, a minute. A request above one of those is refused however long we wait."""
+    return status == 429 and "Request too large" in body and bool(re.search(r"[IO]TPM", body))
+
+
 def is_small(model: str) -> bool:
     return bool((limit := limit_of(model)) and limit < SMALL_LIMIT)
 
@@ -173,7 +178,7 @@ def learn(model: str, status: int, headers: Mapping[str, str], body: str = "") -
         m.refill()
         said_free = float(left) - m.waiting
         m.level = said_free if m.in_flight <= 1 else min(m.level, said_free)  # others may have been sent since
-    if status == 429:
+    if status == 429 and not never_fits(status, body):
         seconds = float(_number(headers.get("retry-after")) or 0)
         daily = bool(re.search(r"per day|\bTPD\b|\bRPD\b", body))
         if daily or seconds > _LONG_WAIT:

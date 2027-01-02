@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { ImageUp, Wand2, X } from 'lucide-react';
 import { Button, ErrorState, Field, Notice, SkeletonList, useToast } from '../../ui';
 import { useLetterhead, useSaveLetterhead, useUploadLetterheadImage } from '../../data/company';
+import { ForEditors } from '../shared/ForEditors';
 import { useServerForm, useUnsavedWarning } from './shared';
 
 const MAX_MB = 5;
@@ -158,7 +159,7 @@ function LetterheadForm({ data, vault }) {
   return (
     <form className="co-lh" onSubmit={onSubmit} noValidate>
       <input ref={input} type="file" accept=".png,.jpg,.jpeg,.webp,.pdf" className="visually-hidden" tabIndex={-1} aria-hidden="true" onChange={onFile} />
-      <div className="stack">
+      <div className="stack"><ForEditors>
         <div className="panel">
           <div className="panel-body stack">
             <label className="check">
@@ -225,7 +226,7 @@ function LetterheadForm({ data, vault }) {
           {dirty && <Button variant="ghost" onClick={reset}>Discard changes</Button>}
           <span className="small faint">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
         </div>
-      </div>
+      </ForEditors></div>
 
       <div className="co-lh-side">
         <h2 className="visually-hidden">Preview</h2>

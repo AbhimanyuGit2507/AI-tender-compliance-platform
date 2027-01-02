@@ -92,6 +92,7 @@ export function WhatsAppSettings() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState(null);
   const [opened, setOpened] = useState(false);
+  const [link, setLink] = useState(null); // shown when the browser did not let us open WhatsApp
 
   useEffect(() => {
     let active = true;
@@ -126,11 +127,16 @@ export function WhatsAppSettings() {
   const connect = async () => {
     setBusy('link');
     setError(null);
+    // Opened on the click itself: after waiting for the server the browser takes it for a pop-up and blocks it.
+    const tab = window.open('', '_blank');
+    if (tab) tab.opener = null;
     try {
       const { url } = await api.getWhatsAppLink();
       setOpened(true);
-      window.open(url, '_blank', 'noopener');
+      if (tab) tab.location.href = url;
+      else setLink(url);
     } catch (err) {
+      tab?.close();
       setError(err.message);
     } finally {
       setBusy('');
@@ -151,6 +157,7 @@ export function WhatsAppSettings() {
             <p className="small">{tx('Send us the ready message from your phone. It proves the number is yours, and nobody else can sign it up.')}</p>
             <div className="row">
               <Button variant="primary" icon={MessageCircle} loading={busy === 'link'} onClick={connect}>{tx('Connect WhatsApp')}</Button>
+              {link && <a className="small" href={link} target="_blank" rel="noreferrer">{tx('Open WhatsApp')}</a>}
               {opened && <button type="button" className="link-btn small" onClick={refresh}>{tx('I sent it')}</button>}
             </div>
           </div>

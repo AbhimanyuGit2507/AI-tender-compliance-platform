@@ -47,6 +47,9 @@ MAINTENANCE_SECONDS = 30
 FINISH_RETRY_SECONDS = (1, 5, 15)  # the heartbeat keeps the lock for STALE_RUNNING_SECONDS meanwhile
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_RETRY_WAIT_SECONDS = 900
+MAX_RUN_SECONDS = 3600  # a job that hangs must not hold its worker for ever; a long read on a small AI account stays well below
+BACKGROUND_KINDS = ("daily_digest", "daily_reminders", "daily_lifecycle", "ledger_reconcile", "guest_cleanup", "verdict_refresh",
+                    "weekly_summary", "monthly_report", "campaign_run", "open_orders")  # nobody is waiting for these
 
 
 class JobYield(Exception):
@@ -184,7 +187,7 @@ UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_at = now(), 
 WHERE id = (
     SELECT id FROM jobs
     WHERE status = 'queued' AND run_after <= now() {extra}
-    ORDER BY CASE WHEN payload->>'language' = 'true' THEN 1 WHEN kind IN ('daily_digest', 'daily_reminders', 'ledger_reconcile', 'guest_cleanup', 'verdict_refresh', 'weekly_summary') THEN 1 ELSE 0 END,
+    ORDER BY CASE WHEN payload->>'language' = 'true' THEN 1 WHEN kind = ANY(:background) THEN 1 ELSE 0 END,
              run_after, created_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -193,6 +196,7 @@ RETURNING id, kind, payload, attempts, max_attempts
 """
 
 
+_active: dict[uuid.UUID, str] = {}  # jobs running in this process -> their kind
 _gates: dict[tuple[int, str], asyncio.Semaphore] = {}
 _claim_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 
@@ -214,7 +218,7 @@ def _session():
 
 
 async def _claim(worker_id: str, tender_id: uuid.UUID | None = None, kinds: tuple[str, ...] | None = None):
-    extra, params = "", {"worker": worker_id}
+    extra, params = "", {"worker": worker_id, "background": list(BACKGROUND_KINDS)}
     if tender_id is not None:
         extra, params["tid"] = "AND payload->>'tender_id' = :tid", str(tender_id)
     if kinds:
@@ -223,6 +227,8 @@ async def _claim(worker_id: str, tender_id: uuid.UUID | None = None, kinds: tupl
     for limited in (KIND_INGEST_DOCUMENT, KIND_COMPANY_PAPER):
         if _gate(limited).locked():  # one more would only hold a worker while it waits its turn; other work can use it
             extra += f" AND kind <> '{limited}'"
+    if any(kind in BACKGROUND_KINDS for kind in _active.values()):  # one at a time, so the other worker is free for users
+        extra += " AND NOT kind = ANY(:background)"
     async with _session() as db:
         row = (await db.execute(text(_CLAIM_SQL.format(extra=extra)), params)).first()
         await db.commit()
@@ -281,11 +287,13 @@ async def run_one(worker_id: str = "inline", tender_id: uuid.UUID | None = None,
         row = await _claim(worker_id, tender_id, kinds)
         if row is None:
             return False
+        _active[row[0]] = row[1]
         gate = _gate(row[1])
         await gate.__aenter__()
     try:
         return await _run_claimed(worker_id, row)
     finally:
+        _active.pop(row[0], None)
         await gate.__aexit__(None, None, None)
 
 
@@ -298,7 +306,7 @@ async def _run_claimed(worker_id: str, row) -> bool:
     try:
         if handler is None:
             raise RuntimeError(f"No handler registered for job kind '{kind}'")
-        await handler.run(payload, ctx)
+        await asyncio.wait_for(handler.run(payload, ctx), MAX_RUN_SECONDS)
     except asyncio.CancelledError:
         # Shutdown mid-run: hand the job back without spending the attempt.
         await asyncio.shield(_finish(
@@ -352,15 +360,16 @@ async def drain(tender_id: uuid.UUID | None = None, max_jobs: int = 200) -> int:
 
 
 async def recover_stale_jobs() -> int:
-    """Re-queue jobs whose worker died (lock older than STALE_RUNNING_SECONDS); fail those out of attempts."""
+    """Re-queue jobs whose worker died (lock older than STALE_RUNNING_SECONDS); fail those out of attempts.
+    One that runs in this process may only have missed a heartbeat, so it is left alone."""
     async with _session() as db:
         rows = (await db.execute(text(
             "UPDATE jobs SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END, "
             "last_error = COALESCE(last_error || ' | ', '') || 'worker stopped while running (restart)', "
             "locked_at = NULL, locked_by = NULL, run_after = now(), updated_at = now() "
-            "WHERE status = 'running' AND locked_at < now() - make_interval(secs => :secs) "
+            "WHERE status = 'running' AND locked_at < now() - make_interval(secs => :secs) AND NOT id = ANY(:mine) "
             "RETURNING id, kind, payload, status"
-        ), {"secs": STALE_RUNNING_SECONDS})).all()
+        ), {"secs": STALE_RUNNING_SECONDS, "mine": list(_active)})).all()
         await db.commit()
     for job_id, kind, payload, new_status in rows:
         logger.warning("job_recovered", job_id=str(job_id), kind=kind, status=new_status)

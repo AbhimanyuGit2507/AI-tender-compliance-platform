@@ -125,6 +125,21 @@ describe('invite', () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith('/today'));
     expect(sent('POST /api/team/invites/accept')[0].body).toEqual({ token: 'abc' });
   });
+  it('confirms the email first when the server asks for it, then joins', async () => {
+    let confirmed = false;
+    serve({
+      'POST /api/team/invites/preview': { company_name: 'Sai Works', role: 'member', invited_by: 'Ravi', expires_at: '2027-01-01' },
+      'POST /api/team/invites/accept': () => (confirmed ? session : [403, { code: 'email_not_verified', message: 'Confirm your email first. Then join the company.' }]),
+      'POST /api/auth/email/send-code': { email: 'a@b.in' },
+      'POST /api/auth/email/confirm': () => { confirmed = true; return { credits_added: 0 }; },
+    });
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Accept and open' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Send code' }));
+    await userEvent.type(await screen.findByLabelText('Code'), '654321{Enter}');
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/today'));
+    expect(sent('POST /api/team/invites/accept')).toHaveLength(2);
+  });
   it('explains an invite meant for another email', async () => {
     serve({ 'POST /api/team/invites/preview': [403, { code: 'invite_other_email', message: 'It was sent to another address.' }] });
     open();

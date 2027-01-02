@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../test/render';
@@ -34,4 +34,19 @@ it('shows a tender once when it slides onto the next page', async () => {
   await userEvent.click(await screen.findByRole('button', { name: 'Show more tenders' }));
   await screen.findByText('Road T3');
   expect(within(document.body).getAllByRole('article')).toHaveLength(3);
+});
+
+it('keeps what is being typed and the filter chosen meanwhile', async () => {
+  serve([[tender('T1')]]);
+  renderWithProviders(<Find />, { route: '/find' });
+  const box = screen.getByRole('searchbox');
+  await userEvent.type(box, 'road ');
+  await userEvent.selectOptions(screen.getByLabelText('State'), 'goa');
+  const asked = () => new URL(String(fetch.mock.calls.filter(([u]) => String(u).includes('/discovery/feed')).at(-1)[0]), 'http://x').searchParams;
+  await waitFor(() => expect(asked().get('q')).toBe('road'));
+  expect(asked().get('state')).toBe('goa');
+  expect(box).toHaveValue('road ');
+  await userEvent.type(box, 'work');
+  await waitFor(() => expect(asked().get('q')).toBe('road work'));
+  expect(box).toHaveValue('road work');
 });

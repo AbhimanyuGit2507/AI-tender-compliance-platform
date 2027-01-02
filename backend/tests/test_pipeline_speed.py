@@ -46,7 +46,7 @@ async def test_scanned_pages_are_read_four_at_a_time(monkeypatch):
     class FakeLLM:
         async def ocr_page(self, img, prompt="", **kw):
             running["now"] += 1; running["peak"] = max(running["peak"], running["now"])
-            await asyncio.sleep(0.05); running["now"] -= 1
+            await asyncio.sleep(0.4); running["now"] -= 1  # an answer takes longer than drawing a page, which is done one at a time
             return "text read from the page"
 
     engine = IngestionEngine.__new__(IngestionEngine)

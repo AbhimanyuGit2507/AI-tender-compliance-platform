@@ -14,7 +14,6 @@ clause-level check runs after import, on the tender's own documents.
 """
 from __future__ import annotations
 
-import asyncio
 import os
 import tempfile
 import uuid
@@ -36,7 +35,7 @@ from app.core.config import get_settings
 from app.core.deadlines import closes, now_india, parse_closing
 from app.core.database import get_db, get_session_factory
 from app.core.security import CurrentUser, get_registered_user
-from app.models import CompanyFact, FeedTender, Tenant, Tender, TenderDocument
+from app.models import CompanyFact, FeedTender, Tender, TenderDocument
 from app.services.procurement_math import Project, check_msme_exemption, check_similar_work
 from app.services.storage import get_storage_backend, make_storage_key
 from app.services.compliance_rules import UNCONFIRMED
@@ -134,8 +133,7 @@ async def _browse_budget(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, An
     allowance and shares it with the other free companies of the same person, as it does its other free allowances.
     """
     settings = get_settings()
-    tier = (await db.execute(select(Tenant.plan_tier).where(Tenant.id == tenant_id))).scalar_one_or_none()
-    if tier and tier != "free":
+    if await credits_svc.has_purchased(db, tenant_id):
         return {"tenant": str(tenant_id), "tenant_cap": settings.itr_tenant_daily_calls}
     return {"tenant": f"free:{await allowance_scope(db, tenant_id)}", "tenant_cap": settings.itr_free_tenant_daily_calls}
 

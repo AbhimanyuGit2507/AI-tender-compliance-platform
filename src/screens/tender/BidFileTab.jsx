@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Download, FileStack, RefreshCw } from 'lucide-react';
 import { Button, ErrorState, Meter, Notice, SkeletonList, Working, useToast } from '../../ui';
-import { useCompileBid, useGeneratedDocs, useWork } from '../../data/hooks';
+import { useCompileBid, useGeneratedDocs, useMaking } from '../../data/hooks';
+import { useCan } from '../../data/platform';
 import { useBidPack, useUpdatePack } from '../../data/bidpack';
 import { formatStamp } from '../../lib/format';
 import { LETTER_LANGUAGES } from '../../lib/languages';
@@ -9,6 +10,7 @@ import { NOT_IN_FILE } from '../../lib/bidpack';
 import { costState } from '../../lib/costState';
 import { bidFileLabel } from '../../lib/waiting';
 import api from '../../services/api';
+import { EditorsOnly } from '../shared/ForEditors';
 import { Paywall } from './Paywall';
 import { PackItem, PreviewSheet, UploadButton } from './bidfile/PackItem';
 import { LinesPanel } from './bidfile/LinesPanel';
@@ -23,7 +25,8 @@ export function BidFileTab({ t }) {
   const unlocked = t.unlocked.includes('bid_file');
   const compile = useCompileBid(t.id);
   const pack = useBidPack(t.id, unlocked);
-  const live = useWork(t.id, compile.isPending).data?.bid_file;
+  const { running, live } = useMaking(t.id, 'bid_file');
+  const can = useCan();
   const working = { kind: 'bid_file', label: bidFileLabel(live), progress: live };
   const { toast } = useToast();
   const make = (withoutPapers) => compile.mutateAsync(withoutPapers).then((r) => toast(
@@ -48,7 +51,7 @@ export function BidFileTab({ t }) {
           costKey="bid_file"
           label={tx('Make bid file')}
           anyway={tx('Make it anyway')}
-          pending={compile.isPending}
+          pending={running}
           working={working}
           action={make}
         />
@@ -66,14 +69,14 @@ export function BidFileTab({ t }) {
         <section className="panel panel-pad paywall">
           <h2>{tx('Make your bid file')}</h2>
           <p className="muted">{tx('You have already paid for this tender’s bid file. Make it in the new layout: one checklist per cover, with every blank marked.')}</p>
-          <p className="mt-4"><Button variant="primary" icon={FileStack} cost={costState('bid_file', { unlocked: t.unlocked })} loading={compile.isPending} busyLabel={tx('Making bid file…')} onClick={onMake}>{tx('Make bid file')}</Button></p>
-          {compile.isPending && <div className="mt-4"><Working {...working} /></div>}
+          {!can.edit ? <EditorsOnly /> : <p className="mt-4"><Button variant="primary" icon={FileStack} cost={costState('bid_file', { unlocked: t.unlocked })} loading={running} busyLabel={tx('Making bid file…')} onClick={onMake}>{tx('Make bid file')}</Button></p>}
+          {running && <div className="mt-4"><Working {...working} /></div>}
         </section>
         <EarlierVersions t={t} />
       </div>
     );
   }
-  return <Pack t={t} pack={pack.data} onMake={onMake} making={compile.isPending} working={working} />;
+  return <Pack t={t} pack={pack.data} onMake={onMake} making={running} working={working} />;
 }
 
 function Pack({ t, pack, onMake, making, working }) {
@@ -81,6 +84,7 @@ function Pack({ t, pack, onMake, making, working }) {
   const [busy, setBusy] = useState(null);
   const { toast } = useToast();
   const update = useUpdatePack(t.id);
+  const can = useCan();
 
   const download = async (what, opts, name) => {
     setBusy(what);
@@ -98,7 +102,7 @@ function Pack({ t, pack, onMake, making, working }) {
     <div className="stack">
       {making && <section className="panel panel-pad"><Working {...working} note={tx('Your answers and uploads stay.')} /></section>}
       {pack.stale.length > 0 && !making && (
-        <Notice tone="warn" action={<Button size="sm" loading={making} onClick={onMake}>{tx('Update free')}</Button>}>
+        <Notice tone="warn" action={can.edit && <Button size="sm" loading={making} onClick={onMake}>{tx('Update free')}</Button>}>
           {tx('{join}. Update the bid file so it matches. Your answers and uploads stay.', { join: pack.stale.join('. ') })}
         </Notice>
       )}
@@ -111,14 +115,14 @@ function Pack({ t, pack, onMake, making, working }) {
         </div>
         <div className="pack-buttons">
           <Button variant="primary" icon={Download} loading={busy === 'zip'} busyLabel={tx('Packing the files…')} onClick={() => download('zip', { format: 'zip' }, `${fileName(t)}.zip`)}>{tx('Download bid file')}</Button>
-          <Button icon={RefreshCw} loading={making} busyLabel={tx('Updating…')} onClick={onMake}>{tx('Update free')}</Button>
+          {can.edit && <Button icon={RefreshCw} loading={making} busyLabel={tx('Updating…')} onClick={onMake}>{tx('Update free')}</Button>}
         </div>
         <div className="pack-options">
-          <label className="check"><input type="checkbox" checked={pack.options.jv} disabled={update.isPending} onChange={(e) => setOption('jv', e.target.checked)} />{tx('We bid as a joint venture')}</label>
-          <label className="check"><input type="checkbox" checked={pack.options.mse_claim} disabled={update.isPending} onChange={(e) => setOption('mse_claim', e.target.checked)} />{tx('We claim the MSE fee and EMD exemption')}</label>
+          <label className="check"><input type="checkbox" checked={pack.options.jv} disabled={!can.edit || update.isPending} onChange={(e) => setOption('jv', e.target.checked)} />{tx('We bid as a joint venture')}</label>
+          <label className="check"><input type="checkbox" checked={pack.options.mse_claim} disabled={!can.edit || update.isPending} onChange={(e) => setOption('mse_claim', e.target.checked)} />{tx('We claim the MSE fee and EMD exemption')}</label>
           <label className="check" title={tx('Covering letter and our declarations. The tender’s own forms keep their words.')}>
             {tx('Our letters in')}
-            <select className="select stage-select" value={pack.options.letter_language || 'en'} disabled={update.isPending} onChange={(e) => setOption('letter_language', e.target.value)}>
+            <select className="select stage-select" value={pack.options.letter_language || 'en'} disabled={!can.edit || update.isPending} onChange={(e) => setOption('letter_language', e.target.value)}>
               {LETTER_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
             </select>
           </label>
@@ -146,7 +150,7 @@ function Pack({ t, pack, onMake, making, working }) {
             </div>
             {items.length === 0 ? <p className="panel-body small muted">{tx('Nothing found for this cover. Add what the portal asks for.')}</p>
               : <ul className="pack-list">{items.map((x) => <PackItem key={x.id} tenderId={t.id} item={x} onPreview={setPreview} />)}</ul>}
-            <div className="pack-add"><UploadButton tenderId={t.id} cover={c.no} label={tx('Add another paper')} variant="ghost" /></div>
+            {can.edit && <div className="pack-add"><UploadButton tenderId={t.id} cover={c.no} label={tx('Add another paper')} variant="ghost" /></div>}
           </section>
         );
       })}

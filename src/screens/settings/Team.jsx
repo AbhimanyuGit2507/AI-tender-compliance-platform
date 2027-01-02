@@ -7,7 +7,7 @@ import {
 } from '../../data/platform';
 import { formatDate } from '../../lib/format';
 import api from '../../services/api';
-import { ConfirmDialog } from '../billing/WelcomeCredits';
+import { ConfirmFirst } from '../billing/WelcomeCredits';
 import '../screens.css';
 import '../platform.css';
 
@@ -103,20 +103,6 @@ function InviteForm({ onSent }) {
       {invite.isError && !unconfirmed && <Notice tone="fail">{invite.error.message}</Notice>}
     </form>
     {unconfirmed && <ConfirmFirst message={invite.error.message} onConfirmed={invite.reset} />}
-    </>
-  );
-}
-
-function ConfirmFirst({ message, onConfirmed }) {
-  const [sentTo, setSentTo] = useState(null);
-  const send = useMutation({ mutationFn: () => api.sendConfirmCode(), onSuccess: (r) => setSentTo(r.email) });
-  return (
-    <>
-      <Notice tone="warn" action={<Button size="sm" loading={send.isPending} onClick={() => send.mutate()}>Send code</Button>}>
-        {message}
-        {send.isError && <span className="field-error" role="alert"> {send.error.message}</span>}
-      </Notice>
-      {sentTo && <ConfirmDialog email={sentTo} onConfirmed={onConfirmed} onClose={() => setSentTo(null)} />}
     </>
   );
 }

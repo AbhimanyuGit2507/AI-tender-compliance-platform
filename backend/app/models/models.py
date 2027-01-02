@@ -13,10 +13,8 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
-    Column,
     Date,
     DateTime,
-    Enum,
     Float,
     ForeignKey,
     Index,
@@ -302,6 +300,7 @@ class TenderRequirement(Base):
 
     __table_args__ = (
         Index("ix_req_tender", "tender_id"),
+        Index("ix_tender_requirements_doc", "source_doc_id"),
         Index("ix_req_tenant", "tenant_id"),
         Index("ix_req_clause", "clause_ref", postgresql_using="gin",
               postgresql_ops={"clause_ref": "gin_trgm_ops"}),
@@ -403,6 +402,7 @@ class KnowledgeChunk(Base):
 
     __table_args__ = (
         Index("ix_chunks_tender", "tender_id"),
+        Index("ix_knowledge_chunks_doc", "doc_id"),
         Index("ix_chunks_tenant", "tenant_id"),
         # GIN index on tsvector for full-text search
         Index("ix_chunks_fts", "search_vector", postgresql_using="gin"),
@@ -496,6 +496,7 @@ class ComplianceResult(Base):
 
     __table_args__ = (
         Index("ix_compliance_tender", "tender_id"),
+        Index("ix_compliance_results_requirement", "requirement_id"),
         Index("ix_compliance_tenant_req", "tenant_id", "requirement_id"),
     )
 

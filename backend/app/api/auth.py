@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,22 +50,28 @@ from app.services.company_facts import valid_gstin
 from app.services.audit_service import get_tenant_audit_logs, log_audit_event
 from app.services.email_service import generate_otp_code, get_email_service
 from app.services.messages import consent
-from app.core.rate_limiter import get_client_ip, rate_limiter
+from app.core.rate_limiter import check_rate_limit, get_client_ip, rate_limiter
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
+LOGINS_PER_ACCOUNT = 20  # with a password, in 15 minutes
 
 
-def _drop_unverified_credentials(user: User) -> None:
+async def _hand_to_mailbox_owner(db: AsyncSession, user: User) -> None:
     """First proof of mailbox control on an account that was created unverified.
 
     Whoever registered it may not own the mailbox (pre-hijack: attacker registers a victim's email with their
-    own password). Drop that password and revoke every token issued before now; the owner signs in again
-    with the code or Google, and can set a new password through "forgot password".
+    own password). Drop that password, revoke every token issued before now, and undo what was linked to the
+    account: other companies (the owner would upload papers into a stranger's company) and a WhatsApp number.
+    The owner signs in again with the code or Google, and can set a new password through "forgot password".
     """
     user.password_hash = None
     user.token_version = (user.token_version or 0) + 1
+    user.last_tenant_id = None
+    user.whatsapp_phone, user.whatsapp_opt_in, user.whatsapp_verified_at = None, False, None
+    user.message_prefs = {k: v for k, v in (user.message_prefs or {}).items() if k != "wa_code"}
+    await db.execute(delete(TenantMembership).where(TenantMembership.user_id == user.id, TenantMembership.tenant_id != user.tenant_id))
 
 
 class RegisterRequest(BaseModel):
@@ -305,6 +311,11 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
 )
 async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     clean_email = body.email.strip().lower()
+    # Per account too, for guesses spread over many addresses. The emailed code and Google still work meanwhile.
+    allowed, _, wait = await check_rate_limit(f"login_account:{clean_email}", LOGINS_PER_ACCOUNT, 900)
+    if not allowed:
+        raise HTTPException(status_code=429, headers={"Retry-After": str(wait)}, detail={
+            "code": "too_many_tries", "message": "Too many tries for this account. Sign in with a code to your email, or try again in 15 minutes."})
     result = await db.execute(select(User).where(func.lower(User.email) == clean_email))
     user = result.scalar_one_or_none()
 
@@ -312,8 +323,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
         await log_audit_event(
             action="auth.login_failed",
             details={"email": clean_email, "reason": "user_not_found"},
-            request=request,
-            db=db,
+            request=request,  # without db: the refusal below undoes what this request wrote
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -349,7 +359,6 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             action="auth.login_failed",
             details={"email": clean_email, "reason": "invalid_password"},
             request=request,
-            db=db,
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -428,7 +437,7 @@ async def google_login(body: GoogleAuthRequest, request: Request, db: AsyncSessi
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                 detail="This email is linked to a different Google account.")
         if google_user.email_verified and not user.email_verified:
-            _drop_unverified_credentials(user)
+            await _hand_to_mailbox_owner(db, user)
             user.email_verified = True
             await credits_svc.grant_signup_bonus(db, user.tenant_id)
         await db.flush()
@@ -561,7 +570,6 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
             action="auth.otp_verify_failed",
             details={"email": body.email, "reason": msg},
             request=request,
-            db=db,
         )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -625,7 +633,7 @@ async def verify_otp(body: OtpVerifyRequest, request: Request, db: AsyncSession 
 
         logger.info("otp_user_provisioned", user_id=str(user.id), tenant_id=str(tenant.id), email=clean_email)
     elif not user.email_verified:
-        _drop_unverified_credentials(user)
+        await _hand_to_mailbox_owner(db, user)
         user.email_verified = True  # OTP proves control of the mailbox
         await credits_svc.grant_signup_bonus(db, user.tenant_id)
         await db.flush()
@@ -888,10 +896,11 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
             detail="User account not found.",
         )
 
-    user.password_hash = hash_password(body.new_password)
     if not user.email_verified and not user.is_anonymous:
+        await _hand_to_mailbox_owner(db, user)
         user.email_verified = True  # the reset code proves control of the mailbox
         await credits_svc.grant_signup_bonus(db, user.tenant_id)
+    user.password_hash = hash_password(body.new_password)
     # Revoke every token issued before the reset (all devices must sign in again).
     user.token_version = (user.token_version or 0) + 1
     await db.flush()

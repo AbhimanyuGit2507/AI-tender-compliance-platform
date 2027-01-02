@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { tx } from '../../lib/i18n';
 import { formatINR, formatINRShort, parseINR } from '../../lib/format';
 
 export const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
@@ -38,7 +39,7 @@ export function useServerForm(server, merge = followServer) {
   return { form, setForm, dirty, reset: () => setForm(server) };
 }
 
-/** Warn before closing or reloading the tab with unsaved changes. */
+/** Warn before closing or reloading the page, or following a link in the app, with unsaved changes. */
 export function useUnsavedWarning(dirty) {
   useEffect(() => {
     if (!dirty) return undefined;
@@ -46,8 +47,21 @@ export function useUnsavedWarning(dirty) {
       e.preventDefault();
       e.returnValue = '';
     };
+    // The app's router has no way to hold a page change, so the click is asked about before the router sees it.
+    const onClick = (e) => {
+      const a = e.target.closest?.('a[href]');
+      if (!a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || a.hasAttribute('download')) return;
+      if ((a.target && a.target !== '_self') || a.origin !== window.location.origin || a.pathname === window.location.pathname) return;
+      if (window.confirm(tx('You have changes that are not saved. Leave without saving?'))) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('click', onClick, true);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('click', onClick, true);
+    };
   }, [dirty]);
 }
 

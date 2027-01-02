@@ -2115,7 +2115,7 @@ _WITH_MEDIUM_RE = re.compile(r"\bmsmes?\b|\bmedium\b", re.I)
 
 
 def _keeps_nobody_out(s: str) -> bool:
-    return bool(_OPEN_TO_ALL_RE.search(s) or _BENEFIT_KEPT_RE.search(s)) and not re.search(rf"\bonly\b[^.;]{{0,80}}\b(?:participate|bid|quote|apply)\b|\b(?:tender|bid|procurement|participation|work|contract|nit)\s+(?:is|are|shall\s+be|will\s+be)\s+(?:reserved|restricted|limited|set\s+aside|earmarked|meant)\b", s, re.I)
+    return bool(_OPEN_TO_ALL_RE.search(s) or _BENEFIT_KEPT_RE.search(s)) and not re.search(r"\bonly\b[^.;]{0,80}\b(?:participate|bid|quote|apply)\b|\b(?:tender|bid|procurement|participation|work|contract|nit)\s+(?:is|are|shall\s+be|will\s+be)\s+(?:reserved|restricted|limited|set\s+aside|earmarked|meant)\b", s, re.I)
 
 
 def reserved_for_mse(text: str) -> str | None:

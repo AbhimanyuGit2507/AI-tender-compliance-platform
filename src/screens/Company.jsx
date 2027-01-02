@@ -2,6 +2,7 @@ import { Link, Navigate, useParams } from 'react-router-dom';
 import { Button, ErrorState, Meter, Notice, SkeletonList, TabList } from '../ui';
 import { useVault } from '../data/hooks';
 import { usePendingFacts } from '../data/verdict';
+import { useCan } from '../data/platform';
 import { pluralize } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import Details from './company/Details';
@@ -75,6 +76,7 @@ function ToConfirm() {
 export default function Company() {
   const { section } = useParams();
   const vault = useVault();
+  const can = useCan();
   const current = SECTIONS.find((s) => s.id === section);
   useTitle(current ? `Company · ${current.label}` : 'Company');
 
@@ -113,8 +115,8 @@ export default function Company() {
             ))}
           </TabList>
           <section id="co-panel" role="tabpanel" aria-labelledby={`co-tab-${current.id}`} className="stack">
-            {(current.id === 'details' || current.id === 'documents') && <PapersDrop />}
-            {current.id === 'details' ? <ConfirmList /> : <ToConfirm />}
+            {can.edit && (current.id === 'details' || current.id === 'documents') && <PapersDrop />}
+            {can.edit && (current.id === 'details' ? <ConfirmList /> : <ToConfirm />)}
             <Component vault={vault.data || {}} />
           </section>
         </div>

@@ -9,7 +9,6 @@ import os
 import time
 
 import asyncio
-from typing import List
 
 import structlog
 

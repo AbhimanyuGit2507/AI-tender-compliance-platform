@@ -1,6 +1,7 @@
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { MailX, Users } from 'lucide-react';
 import { Button, EmptyState, ErrorState, Notice, SkeletonList } from '../ui';
+import { ConfirmFirst } from './billing/WelcomeCredits';
 import { ROLE, useAcceptInvite, useInvitePreview } from '../data/platform';
 import { useAuth } from '../context/AuthContext';
 import { useTitle } from '../lib/useTitle';
@@ -39,7 +40,8 @@ export default function AcceptInvite() {
         <h2 id="inv-title">Join {company}</h2>
         <p>{by ? `${by} invited you` : 'You are invited'} to work on tenders for {company} as {ROLE[role]?.label.toLowerCase() || role}. {ROLE[role]?.what}</p>
         <p className="small muted">Your own company stays as it is. Switch between them from the account menu.</p>
-        {accept.isError && <Notice tone="fail">{accept.error.message}</Notice>}
+        {accept.error?.code === 'email_not_verified' ? <ConfirmFirst message={accept.error.message} onConfirmed={() => accept.mutate(token)} />
+          : accept.isError && <Notice tone="fail">{accept.error.message}</Notice>}
         <div className="row">
           <Button variant="primary" loading={accept.isPending || accept.isSuccess} onClick={() => accept.mutate(token)}>Accept and open</Button>
           <Button as={Link} to="/today" variant="ghost">Not now</Button>

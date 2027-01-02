@@ -43,89 +43,6 @@ export function loadRazorpaySDK() {
   return sdkPromise;
 }
 
-export const preloadRazorpaySDK = loadRazorpaySDK;
-
-export const FALLBACK_PACKS = [
-  {
-    id: 'single_pack',
-    title: 'Single Tender Pass',
-    badge: '1 Full Tender',
-    popular: false,
-    credits: 100,
-    priceInr: 199,
-    effective: '₹199 / tender',
-    features: [
-      'Complete 1 full tender lifecycle from NIT screening to .DOCX bundle',
-      'Stage 1: NIT & Commercial Red Flags Screening (15 credits)',
-      'Stage 2: Detailed Eligibility & Risk Audit (+25 credits)',
-      'Stage 3: Technical Proposal, Undertakings & Priced BOQ (+60 credits)',
-      '1 Corrigendum Impact Sync included',
-    ],
-  },
-  {
-    id: 'growth_pack',
-    title: 'Active Bidder 5-Tender Pack',
-    badge: 'Most Popular · 50% Off',
-    popular: true,
-    credits: 500,
-    priceInr: 499,
-    effective: '₹99.8 / tender',
-    features: [
-      'Complete 5 full tender lifecycles (₹99.8/tender effective)',
-      'Unlimited Corrigendum Side-by-Side Clause Diffs',
-      'Priority OCR for Scanned/State PWD Annexures',
-      '1-Click Pre-Bid Relaxation Request Generator',
-      'Direct .DOCX & .XLSX Export Bundles with 0 Blockers',
-    ],
-  },
-  {
-    id: 'pro_contractor',
-    title: 'Enterprise EPC 15-Tender Pack',
-    badge: 'Best Value · 67% Off',
-    popular: false,
-    credits: 1500,
-    priceInr: 999,
-    effective: '₹66.6 / tender',
-    features: [
-      'Complete 15 full tenders (₹66.6/tender effective)',
-      'Shared Multi-User Company Qualification Vault',
-      'Custom Joint Venture (JV) Partner Split Calculator',
-      'Two-Layer Final Bid Audit & Clause Verification',
-      'Direct Priority EPC Support Line',
-    ],
-  },
-];
-
-/**
- * Fetch admin-managed plans from backend /api/plans with normalized credits,
- * falling back cleanly to FALLBACK_PACKS when offline or unseeded.
- */
-export async function fetchNormalizedPacks() {
-  try {
-    const serverPlans = await api.listPlans();
-    if (!Array.isArray(serverPlans) || serverPlans.length === 0) {
-      return FALLBACK_PACKS;
-    }
-    return serverPlans.map((p, idx) => {
-      const credits = p.credits && p.credits >= 100 ? p.credits : (p.tender_credits || 1) * 100;
-      const tendersCount = Math.max(1, Math.round(credits / 100));
-      const perTender = p.effective_per_tender || Math.round((p.price_inr || 199) / tendersCount);
-      return {
-        id: normalizePlanId(p.tier_id || p.id),
-        title: p.name,
-        badge: p.badge || (tendersCount === 5 ? 'Most Popular' : `${tendersCount} Full Tenders`),
-        popular: Boolean(p.is_popular ?? idx === 1),
-        credits,
-        priceInr: Number(p.price_inr || 199),
-        effective: `₹${perTender} / tender`,
-        features: Array.isArray(p.features) && p.features.length > 0 ? p.features : FALLBACK_PACKS[idx % 3].features,
-      };
-    });
-  } catch (_) {
-    return FALLBACK_PACKS;
-  }
-}
-
 /**
  * Normalizes input plan identifier into canonical backend tier ID.
  */
@@ -320,11 +237,3 @@ export async function startRazorpayCheckout({
     }
   }
 }
-
-export default {
-  loadRazorpaySDK,
-  preloadRazorpaySDK,
-  startRazorpayCheckout,
-  normalizePlanId,
-};
-

@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.safe_input import draw_page, open_picture
 from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import CompanyDocument, CompanyFact, CreditLedgerEntry, Tenant
 from app.schemas.schemas import CompanyFactCreate, CompanyFactRead
@@ -818,9 +819,9 @@ async def create_or_update_fact(
             CompanyFact.tenant_id == user.tenant_id,
             CompanyFact.fact_category == body.fact_category,
             CompanyFact.fact_key == body.fact_key,
-        )
+        ).order_by(CompanyFact.created_at.desc())  # papers can give the same detail twice; the newest is corrected
     )
-    fact = existing_res.scalar_one_or_none()
+    fact = existing_res.scalars().first()
 
     if fact:
         fact.raw_value = body.raw_value
@@ -856,7 +857,7 @@ async def create_or_update_fact(
 async def upload_old_bid_to_autofill(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(get_registered_user),
 ):
     """'Drop Old Bid to Auto-Fill Profile': AI auto-extraction from past bids."""
     content = await file.read()
@@ -1178,7 +1179,7 @@ async def upload_letterhead_image(
     file: UploadFile = File(...),
     position: str = Form(default="header"),  # "header" | "footer"
     db: AsyncSession = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(get_registered_user),
 ):
     """
     Upload top header or bottom footer letterhead image (PNG/JPG/WebP/PDF first page).
@@ -1188,7 +1189,7 @@ async def upload_letterhead_image(
     if position not in ("header", "footer"):
         raise HTTPException(status_code=400, detail="position must be 'header' or 'footer'")
 
-    content = await file.read()
+    content = await file.read(5 * 1024 * 1024 + 1)
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Letterhead image exceeds 5MB limit")
 
@@ -1206,8 +1207,7 @@ async def upload_letterhead_image(
                 import fitz
             doc = fitz.open(stream=content, filetype="pdf")
             page = doc[0]
-            pix = page.get_pixmap(dpi=150, alpha=False)
-            img_bytes = pix.tobytes("png")
+            img_bytes = draw_page(page).tobytes("png")
             out_mime = "image/png"
             doc.close()
         except Exception as e:
@@ -1215,8 +1215,8 @@ async def upload_letterhead_image(
 
     # Compress/resize large images safely with Pillow so DB JSONB stays snappy
     try:
-        from PIL import Image, ImageOps
-        im = ImageOps.exif_transpose(Image.open(io.BytesIO(img_bytes)))  # phones store the turn beside the picture
+        from PIL import Image
+        im = open_picture(img_bytes)
         if im.mode not in ("RGB", "RGBA"):
             im = im.convert("RGBA" if im.has_transparency_data else "RGB")  # else a clear background prints black
         max_w = 1400

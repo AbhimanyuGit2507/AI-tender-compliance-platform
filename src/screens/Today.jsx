@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Check, AlertCircle, AlertTriangle, FileWarning, Gift, Languages, Plus, Search, Building2, MapPin, Landmark } from 'lucide-react';
 import { Button, Countdown, EmptyState, ErrorState, Money, SkeletonList } from '../ui';
 import { useCredits, useDiscoveryFeed, useTenders, useUpdateVault, useVault } from '../data/hooks';
+import { useCan } from '../data/platform';
 import { closingInfo, formatDate, formatINRShort, titleCaseSlug } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
 import { useInstrumentSummary, useSavedSearches } from '../data/phase2';
@@ -19,16 +20,16 @@ const ACTIVE = ['new', 'reviewing', 'preparing'];
 /** The shortest way to a first answer: a tender, then the papers it is checked against. */
 function setupSteps(vault, tenders, alerts) {
   const v = vault || {};
+  // What we could not load is left out, so the list never asks for something that is done.
   const byHand = [
     { label: tx('Add company details (name, GSTIN, PAN)'), done: Boolean(v.company_name && v.gstin && v.pan), to: '/company/details' },
     { label: tx('Add turnover for the last 3 years'), done: (v.turnovers || []).length >= 3, to: '/company/finances' },
     { label: tx('Add at least one completed work'), done: (v.projects || []).length >= 1, to: '/company/works' },
   ].filter((p) => !p.done);
   return [
-    ...(v.company_name ? [] : [{ key: 'name', label: tx('Tell us your company name'), done: false }]),
+    ...(!vault || v.company_name ? [] : [{ key: 'name', label: tx('Tell us your company name'), done: false }]),
     { label: tx('Add your first tender'), done: (tenders || []).length >= 1, to: null },
-    { key: 'papers', label: tx('Add your company papers'), done: !byHand.length, byHand },
-    // Left out while unknown, so the list never asks for something that is done.
+    ...(vault ? [{ key: 'papers', label: tx('Add your company papers'), done: !byHand.length, byHand }] : []),
     ...(alerts ? [{ label: tx('Set a tender alert'), done: alerts.length >= 1, to: '/alerts' }] : []),
   ];
 }
@@ -41,6 +42,7 @@ export default function Today() {
   const alerts = useSavedSearches();
   const instruments = useInstrumentSummary();
   const { openAddTender } = useShell();
+  const can = useCan();
 
   if (tenders.isLoading || vault.isLoading) {
     return (
@@ -131,7 +133,7 @@ export default function Today() {
   const readCost = credits.data?.costs.read || 15;
 
   // What to act on comes first. Setup leads only until the first tender is added.
-  const setup = doneCount < steps.length && (
+  const setup = can.edit && doneCount < steps.length && (
     <section className="panel" aria-labelledby="setup-h">
       <div className="panel-head">
         <h2 id="setup-h">{tx('Get ready to check eligibility')}</h2>
@@ -201,7 +203,7 @@ export default function Today() {
               <div className="panel-body">
                 <EmptyState
                   title={tx('No open tenders yet')}
-                  actions={<><Button variant="primary" icon={Plus} onClick={openAddTender}>{tx('Upload a tender')}</Button><Button as={Link} to="/find" icon={Search}>{tx('Pick an open tender')}</Button></>}
+                  actions={<>{can.edit && <Button variant="primary" icon={Plus} onClick={openAddTender}>{tx('Upload a tender')}</Button>}<Button as={Link} to="/find" icon={Search}>{tx('Pick an open tender')}</Button></>}
                 >
                   {tx('Add the tender document (NIT) you are working on, or pick one from today’s open tenders.')}
                 </EmptyState>

@@ -143,8 +143,14 @@ class LegacyHeaderFacts(BaseModel):
             if not text:
                 continue
             parsed = 0 if text.strip().lower() in _ZERO_MONEY else parse_inr(text)
-            if parsed is not None:
+            if parsed is not None and not _broken_figure(text, getattr(self, inr_field), parsed):
                 setattr(self, inr_field, parsed)
+
+
+def _broken_figure(text: str, said: int | None, parsed: int) -> bool:
+    """"Rs. 2 40 000" parses as 2, while the model read 2,40,000 from the same digits: then its number is the right one."""
+    from app.services.money_parse import digits_of
+    return bool(said and parsed < said and said >= 1000 and re.search(rf"(?<!\d){said}(?!\d)", digits_of(text)))
 
 
 _CATEGORY_MAP = {
@@ -232,7 +238,7 @@ class LegacyRequirement(BaseModel):
         if self.amount_text:
             from app.services.money_parse import parse_inr
             parsed = parse_inr(self.amount_text)
-            if parsed is not None:
+            if parsed is not None and not _broken_figure(self.amount_text, self.numeric_value_inr, parsed):
                 self.numeric_value_inr = parsed
 
 

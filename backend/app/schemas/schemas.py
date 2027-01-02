@@ -402,7 +402,6 @@ class CreditBalanceResponse(BaseModel):
     tenant_id: uuid.UUID
     plan_tier: str
     available_credits: int
-    total_ai_spend_inr: float
     costs: dict[str, int] = {}
     daily_free_available: bool = False
     company_doc_reads_used: int = 0

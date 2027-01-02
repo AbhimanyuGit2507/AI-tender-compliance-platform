@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, FileDown, ShieldCheck, Check, X, CircleHelp, Minus, Upload, RefreshCw } from 'lucide-react';
 import { Badge, Button, CostNote, EmptyState, ErrorState, Notice, SkeletonList, useToast } from '../../ui';
-import { useCompliance, useRunEligibility } from '../../data/hooks';
-import { formatINRShort } from '../../lib/format';
+import { useCompliance, useMaking, useRunEligibility } from '../../data/hooks';
+import { useCan } from '../../data/platform';
+import { formatINR, formatINRShort } from '../../lib/format';
 import { costState } from '../../lib/costState';
 import { BUCKETS, groupItems, isDisqualifier, shortfallInr } from '../../lib/eligibility';
 import { withoutPath } from '../../lib/verdict';
@@ -44,7 +45,7 @@ function required(item) {
   if (!req) return '—';
   if (req.numeric_value != null) {
     const v = /inr|rs|₹|rupee/i.test(req.unit || '') || req.numeric_value >= 100000
-      ? formatINRShort(req.numeric_value)
+      ? (/\b(emd|earnest|fee|security deposit|performance security)\b/i.test(req.title || '') ? formatINR : formatINRShort)(req.numeric_value) // what has to be paid, to the rupee
       : `${req.numeric_value}${req.unit ? ` ${req.unit}` : ''}`;
     return `${req.comparator && req.comparator !== '>=' ? `${req.comparator} ` : ''}${v}`;
   }
@@ -54,6 +55,8 @@ function required(item) {
 export function EligibilityTab({ t }) {
   const unlocked = t.unlocked.includes('eligibility');
   const run = useRunEligibility(t.id);
+  const { running, live } = useMaking(t.id, 'eligibility');
+  const can = useCan();
   const matrix = useCompliance(t.id, unlocked);
   const { toast } = useToast();
   const groups = useMemo(() => withoutPath(groupItems(matrix.data?.items || []), matrix.data?.path), [matrix.data]);
@@ -66,12 +69,12 @@ export function EligibilityTab({ t }) {
   // What is on screen is always worked out from today's papers. This also saves it, once, for the tender list. Free.
   const saved = useRef(false);
   const stale = unlocked && Boolean(matrix.data?.needs_recheck);
-  const { mutate, isPending } = run;
+  const { mutate } = run;
   useEffect(() => {
-    if (!stale || saved.current || isPending) return;
+    if (!stale || saved.current || running || !can.edit) return;
     saved.current = true;
     mutate();
-  }, [stale, isPending, mutate]);
+  }, [stale, running, can.edit, mutate]);
 
   if (t.noConditions) {
     return (
@@ -97,8 +100,8 @@ export function EligibilityTab({ t }) {
         costKey="eligibility"
         label={tx('Check eligibility')}
         anyway={tx('Check anyway')}
-        pending={run.isPending}
-        working={{ kind: 'eligibility', label: tx('Checking every clause against your company papers') }}
+        pending={running}
+        working={{ kind: 'eligibility', label: tx('Checking every clause against your company papers'), progress: live || undefined }}
         action={(withoutPapers) => run.mutateAsync(withoutPapers)}
       />
     );
@@ -110,14 +113,14 @@ export function EligibilityTab({ t }) {
   const total = (m.items || []).length;
   if (!total) {
     return (
-      <EmptyState title={tx('No eligibility clauses found')} actions={<Button loading={run.isPending} busyLabel={tx('Checking again…')} cost={rerun} onClick={recheck}>{tx('Check again')}</Button>}>
+      <EmptyState title={tx('No eligibility clauses found')} actions={can.edit && <Button loading={running} busyLabel={tx('Checking again…')} cost={rerun} onClick={recheck}>{tx('Check again')}</Button>}>
         {tx('We didn’t find eligibility conditions in this tender. Read the NIT’s eligibility section yourself before you bid.')}
       </EmptyState>
     );
   }
 
-  const recheckBtn = (size) => (
-    <Button size={size} icon={RefreshCw} loading={run.isPending} busyLabel={tx('Checking again…')} cost={rerun} onClick={recheck}>{tx('Re-check')}</Button>
+  const recheckBtn = (size) => can.edit && (
+    <Button size={size} icon={RefreshCw} loading={running} busyLabel={tx('Checking again…')} cost={rerun} onClick={recheck}>{tx('Re-check')}</Button>
   );
 
   const sig = JSON.stringify([m.decision?.headline, m.items.map((i) => [i.requirement?.title, i.rationale, i.details?.how_to_fix]), m.path?.map((p) => p.reading?.check)]);
@@ -174,9 +177,9 @@ export function EligibilityTab({ t }) {
                 <h2 id={`bk-${b.id}`}>{tx(b.title)} <span className="muted small">({list.length})</span></h2>
                 <p className="xsmall muted">{tx(b.hint)}</p>
               </div>
-              {b.id === 'missing' && (
+              {b.id === 'missing' && can.edit && (
                 <span className="cta-stack">
-                  <Button size="sm" variant="primary" icon={RefreshCw} loading={run.isPending} busyLabel={tx('Checking again…')} cost={rerun} costNote={false} onClick={recheck}>{tx('Re-check')}</Button>
+                  <Button size="sm" variant="primary" icon={RefreshCw} loading={running} busyLabel={tx('Checking again…')} cost={rerun} costNote={false} onClick={recheck}>{tx('Re-check')}</Button>
                   <CostNote cost={rerun} />
                 </span>
               )}

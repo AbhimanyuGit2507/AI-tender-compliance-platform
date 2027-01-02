@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CompanyDocument
+from app.core.safe_input import open_picture
 from app.services import company_facts, document_classifier, page_reader
 from app.services.company_profile import PENDING
 from app.services.llm_router import LLMTier, get_llm_router, with_less_text
@@ -72,8 +73,7 @@ def _pictures(content: bytes) -> list[bytes]:
         import pymupdf
         with pymupdf.open(stream=content, filetype="pdf") as doc:
             return [page_reader.picture(page) for page in list(doc)[:PICTURE_PAGES]]
-    from PIL import Image, ImageOps
-    im = ImageOps.exif_transpose(Image.open(io.BytesIO(content))).convert("L")  # phones store the turn beside the picture
+    im = open_picture(content).convert("L")
     im.thumbnail((3000, 3000))
     out = io.BytesIO()
     im.save(out, "PNG")

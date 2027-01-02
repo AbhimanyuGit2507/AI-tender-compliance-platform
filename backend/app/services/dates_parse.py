@@ -28,6 +28,7 @@ _TIME_RE = re.compile(
     r"|(?<![\d./-])(?P<mil>[01]\d[0-5]\d|2[0-3][0-5]\d)\s*(?:hrs?\b|hours\b)"
     r"|(?<![\d./-])(?:(?P<pre2>पूर्वाह्न|अपराह्न|अपराह्न|सायं|प्रातः|दोपहर)\s*)?(?P<h2>\d{1,2})\s*(?:(?P<ap2>a\.?\s?m\b\.?|p\.?\s?m\b\.?|noon)|(?P<baje>बजे))", re.I)
 _OTHER_EVENT = re.compile(r"\b(?:open|start|commenc|meeting|pre-?bid)|खुल|खोल|बैठक|[.;।]\s+[A-Z]", re.I)
+_MORNING = re.compile(r"a\.?\s?m\b|पूर्वाह्न|प्रातः", re.I)
 _PM_WORDS = ("अपराह्न", "अपराह्न", "सायं", "दोपहर")
 
 
@@ -37,6 +38,7 @@ class When:
     has_time: bool
     start: int
     end: int
+    afternoon: bool = False  # "3:00" with neither am nor pm: no bid closes or opens at three in the night
 
 
 def _hour(h: int, minute: int, ap: str | None, pre: str | None) -> tuple[int, int] | None:
@@ -109,11 +111,13 @@ def find_dates(text: str | None) -> list[When]:
             continue
         if not 2000 <= value.year <= 2060:
             continue
-        near = _time_near(t, m.start(), m.end())
+        near, afternoon = _time_near(t, m.start(), m.end()), False
         start, end = m.start(), m.end()
         if near:
             (h, mi), ts, te = near
-            value = value.replace(hour=h, minute=mi)
+            # a date written 2027-03-15 comes from a computer, whose clock has 24 hours
+            afternoon = 1 <= h <= 6 and i != "1" and not _MORNING.search(t[ts:te])
+            value = value.replace(hour=h + 12 if afternoon else h, minute=mi)
             start, end = min(start, ts), max(end, te)
-        out.append(When(value, near is not None, start, end))
+        out.append(When(value, near is not None, start, end, afternoon))
     return out

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deadlines import closing_iso
 from app.core.database import get_db
+from app.core.safe_input import draw_page
 from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import ComplianceResult, GeneratedDocument, ParsedArtifact, Tender, TenderDocument, TenderRequirement
 from app.schemas.schemas import coerce_evidence
@@ -43,6 +44,8 @@ router = APIRouter(prefix="/api/tenders", tags=["tenders"])
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls"}
 MAX_UPLOAD_SIZE_MB = 50
+MAX_FILES = 10  # at a time, as on the upload page
+MAX_TOGETHER_MB = 100
 MAX_FILE_NAME = 200
 MAX_LISTED = 500
 BID_STAGES = ("new", "reviewing", "preparing", "submitted", "won", "lost", "dropped", "cancelled")
@@ -112,6 +115,10 @@ async def _read_and_validate(files: list[UploadFile]) -> list[tuple[UploadFile, 
 
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded")
+    if len(files) > MAX_FILES:
+        raise HTTPException(status_code=400, detail=f"Add at most {MAX_FILES} files at a time.")
+    if sum(f.size or 0 for f in files) > MAX_TOGETHER_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"These files are more than {MAX_TOGETHER_MB} MB together. Add them in two parts.")
     payloads: list[tuple[UploadFile, bytes, str]] = []
     for file in files:
         ext = Path(file.filename or "").suffix.lower()
@@ -576,6 +583,32 @@ async def get_tender(
     }
 
 
+def _page_picture(pdf_bytes: bytes, page_number: int, clause: str | None, quote: str | None) -> bytes:
+    """One page as PNG, with the cited clause number or words marked. 404 when the file has no such page."""
+    import pymupdf
+    wanted: list[str] = []
+    if clause:
+        wanted.append(clause)
+        number = re.sub(r"[^\d.]", "", clause).strip()
+        if number and number != clause:
+            wanted.append(number)
+    if quote and len(words := re.sub(r"\s+", " ", quote).strip()) > 8:
+        wanted.append(words[:40])
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            if page_number > len(doc):
+                raise HTTPException(status_code=404, detail=f"Page {page_number} exceeds document page count {len(doc)}")
+            page = doc.load_page(page_number - 1)
+            marks = next((found for term in wanted if len(term) >= 2 and (found := page.search_for(term))), [])
+            for quad in marks:
+                annot = page.add_highlight_annot(quad)
+                annot.set_colors(stroke=(1.0, 0.65, 0.05))
+                annot.update()
+            return draw_page(page).tobytes("png")
+    finally:
+        pymupdf.TOOLS.store_shrink(100)  # otherwise every picture drawn stays in memory
+
+
 @router.get("/{tender_id}/pages/{page_number}/image")
 async def get_tender_page_image(
     tender_id: uuid.UUID,
@@ -613,42 +646,7 @@ async def get_tender_page_image(
         raise HTTPException(status_code=404, detail="Document file not found in storage")
 
     try:
-        import fitz
-        pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-        if page_number > len(pdf_doc):
-            raise HTTPException(status_code=404, detail=f"Page {page_number} exceeds document page count {len(pdf_doc)}")
-        page = pdf_doc.load_page(page_number - 1)
-
-        # Highlight clause or text if requested
-        if highlight_clause or highlight_text:
-            search_terms = []
-            if highlight_clause:
-                search_terms.append(highlight_clause.strip())
-                # If clause is "Clause 22.9", also search for "22.9"
-                clean_num = re.sub(r"[^\d.]", "", highlight_clause).strip()
-                if clean_num and clean_num != highlight_clause:
-                    search_terms.append(clean_num)
-            if highlight_text:
-                # Add snippet prefix
-                clean_snippet = re.sub(r"\s+", " ", highlight_text).strip()
-                if len(clean_snippet) > 8:
-                    search_terms.append(clean_snippet[:40])
-
-            highlight_applied = False
-            for term in search_terms:
-                if len(term) < 2:
-                    continue
-                quads = page.search_for(term)
-                if quads:
-                    for quad in quads:
-                        annot = page.add_highlight_annot(quad)
-                        annot.set_colors(stroke=(1.0, 0.65, 0.05))  # Electric Amber
-                        annot.update()
-                    highlight_applied = True
-                    break
-
-        pix = page.get_pixmap(dpi=150)
-        png_bytes = pix.tobytes("png")
+        png_bytes = await asyncio.to_thread(_page_picture, pdf_bytes, page_number, highlight_clause, highlight_text)
         return Response(
             content=png_bytes,
             media_type="image/png",
@@ -699,7 +697,8 @@ async def tender_status_sse(
 async def work_in_progress(tender_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Live progress of long work on this tender, for a page that waits for it. A part is null when it is not running."""
     await _owned_tender(db, tender_id, user)
-    return {"read": progress.snapshot("read", tender_id), "bid_file": progress.snapshot("bid_file", tender_id)}
+    return {"read": progress.snapshot("read", tender_id), "bid_file": progress.snapshot("bid_file", tender_id),
+            "eligibility": progress.snapshot("eligibility", tender_id)}
 
 
 @router.post("/{tender_id}/process")

@@ -5,6 +5,7 @@ import { useCompanyDocuments, useCredits } from '../../data/hooks';
 import { Certificates } from './Certificates';
 import { useChangeDocKind, useDeleteCompanyDoc, useUploadCompanyDoc } from '../../data/company';
 import { usePendingFacts } from '../../data/verdict';
+import { useCan } from '../../data/platform';
 import { closingInfo, formatDate, pluralize } from '../../lib/format';
 import { paperKind } from './PapersDrop';
 
@@ -86,6 +87,7 @@ function ReadResult({ doc }) {
 function DocFile({ doc, busy, onReplace, onDelete }) {
   const exp = expiryState(doc);
   const kind = useChangeDocKind();
+  const can = useCan();
   const reading = doc.analysis_status === 'processing';
   return (
     <li className="co-file">
@@ -107,7 +109,7 @@ function DocFile({ doc, busy, onReplace, onDelete }) {
         {!reading && (
           <label className="row xsmall muted co-kind">
             Kind of paper
-            <select className="select" value={KINDS.includes(doc.doc_type) ? doc.doc_type : 'custom'} disabled={busy || kind.isPending}
+            <select className="select" value={KINDS.includes(doc.doc_type) ? doc.doc_type : 'custom'} disabled={!can.edit || busy || kind.isPending}
               onChange={(e) => kind.mutate({ id: doc.id, docType: e.target.value })}>
               {KINDS.map((k) => <option key={k} value={k}>{paperKind(k)}</option>)}
             </select>
@@ -116,8 +118,8 @@ function DocFile({ doc, busy, onReplace, onDelete }) {
         {kind.isError && <span className="field-error" role="alert">{kind.error.message}</span>}
       </div>
       <div className="row co-file-actions">
-        <Button size="sm" icon={RefreshCw} onClick={onReplace} disabled={busy}>Replace</Button>
-        <Button size="sm" variant="ghost" icon={Trash2} onClick={onDelete} disabled={busy}>Delete</Button>
+        {can.edit && <Button size="sm" icon={RefreshCw} onClick={onReplace} disabled={busy}>Replace</Button>}
+        {can.manage && <Button size="sm" variant="ghost" icon={Trash2} onClick={onDelete} disabled={busy}>Delete</Button>}
       </div>
     </li>
   );
@@ -136,6 +138,7 @@ export default function Documents({ vault }) {
   const docsQ = useCompanyDocuments();
   const upload = useUploadCompanyDoc();
   const credits = useCredits();
+  const can = useCan();
   const { toast } = useToast();
   const input = useRef(null);
   const target = useRef(null);
@@ -197,7 +200,7 @@ export default function Documents({ vault }) {
         <EmptyState
           icon={FileText}
           title="No documents yet"
-          actions={<Button variant="primary" icon={Upload} onClick={() => pick({ category: 'other', docType: 'custom' })}>Upload a document</Button>}
+          actions={can.edit && <Button variant="primary" icon={Upload} onClick={() => pick({ category: 'other', docType: 'custom' })}>Upload a document</Button>}
         >
           Upload your GST certificate, PAN, turnover certificate and completion certificates.
         </EmptyState>
@@ -227,7 +230,7 @@ export default function Documents({ vault }) {
                       <div className="row co-docrow-side">
                         {mandatory && !files.length && <span className="xsmall faint">Usually required</span>}
                         <RowStatus docs={files} mandatory={mandatory} />
-                        <Button
+                        {can.edit && <Button
                           size="sm"
                           icon={Upload}
                           loading={busy && !upload.variables?.replaceId}
@@ -235,7 +238,7 @@ export default function Documents({ vault }) {
                           onClick={() => pick({ category: cat.category, docType: item.doc_type })}
                         >
                           {files.length ? 'Add another' : 'Upload'}
-                        </Button>
+                        </Button>}
                       </div>
                     </div>
                     {files.length > 0 && (
@@ -263,9 +266,9 @@ export default function Documents({ vault }) {
         <section className="panel" aria-labelledby="cat-other">
           <div className="panel-head">
             <h2 id="cat-other">Other documents</h2>
-            <Button size="sm" icon={Upload} disabled={upload.isPending} onClick={() => pick({ category: 'other', docType: 'custom' })}>
+            {can.edit && <Button size="sm" icon={Upload} disabled={upload.isPending} onClick={() => pick({ category: 'other', docType: 'custom' })}>
               Upload other
-            </Button>
+            </Button>}
           </div>
           {others.length === 0 ? (
             <p className="panel-body small faint">Anything else tenders ask for, like a power of attorney or an affidavit.</p>

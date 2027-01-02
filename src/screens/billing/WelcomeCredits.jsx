@@ -56,3 +56,18 @@ export function ConfirmDialog({ email, onClose, onConfirmed }) {
     </Dialog>
   );
 }
+
+/** A step that needs a confirmed email: says so, sends the code and carries on once it is confirmed. */
+export function ConfirmFirst({ message, onConfirmed }) {
+  const [sentTo, setSentTo] = useState(null);
+  const send = useMutation({ mutationFn: () => api.sendConfirmCode(), onSuccess: (r) => setSentTo(r.email) });
+  return (
+    <>
+      <Notice tone="warn" action={<Button size="sm" loading={send.isPending} onClick={() => send.mutate()}>Send code</Button>}>
+        {message}
+        {send.isError && <span className="field-error" role="alert"> {send.error.message}</span>}
+      </Notice>
+      {sentTo && <ConfirmDialog email={sentTo} onConfirmed={onConfirmed} onClose={() => setSentTo(null)} />}
+    </>
+  );
+}

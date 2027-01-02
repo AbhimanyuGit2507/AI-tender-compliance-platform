@@ -142,8 +142,14 @@ async def preview_invite(body: InviteToken, db: AsyncSession = Depends(get_db), 
 
 @router.post("/invites/accept")
 async def accept_invite(body: InviteToken, db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(get_registered_user)):
-    """Join the company and get a session for it."""
-    email = (await db.execute(select(User.email).where(User.id == user.user_id))).scalar_one()
+    """
+    Join the company and get a session for it. Only with a confirmed email: the inviter also gets the link, so the link
+    alone does not prove that this is the invited person.
+    """
+    email, confirmed = (await db.execute(select(User.email, User.email_verified).where(User.id == user.user_id))).one()
+    if not confirmed:
+        raise HTTPException(status_code=403, detail={"code": "email_not_verified",
+                                                     "message": "Confirm your email first. Then join the company."})
     invite = await memberships.open_invite(db, body.token, email)
     invite.accepted_at = datetime.utcnow()
     if await memberships.role_in(db, user.user_id, invite.tenant_id) is None:

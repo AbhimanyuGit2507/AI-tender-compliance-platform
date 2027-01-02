@@ -3,6 +3,7 @@ import { Check, FileDiff } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Field, Notice, SkeletonList, useToast } from '../../ui';
 import { useCorrigenda } from '../../data/hooks';
 import { useApplyCorrigendum } from '../../data/verdict';
+import { useCan } from '../../data/platform';
 import { formatDate, parseINR } from '../../lib/format';
 import { amountError } from '../company/shared';
 import { MoneyField } from '../company/MoneyField';
@@ -63,7 +64,7 @@ function Change({ c, tenderId, onDone }) {
   const { toast } = useToast();
   const [label, tone] = IMPACT[c.impact_type] || IMPACT.minor;
   const value = c.needs_value ? typedValue(c.field_kind, typed) : null;
-  const pending = c.status === 'pending';
+  const pending = useCan().edit && c.status === 'pending';
   const send = (body) => apply.mutate(body, { onSuccess: (res) => { toast(tx('Saved')); onDone(after(res)); } });
 
   return (
@@ -116,6 +117,7 @@ function Change({ c, tenderId, onDone }) {
 export function ChangesTab({ t }) {
   const changes = useCorrigenda(t.id);
   const all = useApplyCorrigendum(t.id);
+  const can = useCan();
   const [result, setResult] = useState(null);
   const upload = <AddFilesButton tenderId={t.id} unlocked={t.unlocked} category="corrigendum" accept=".pdf,.docx" label={tx('Upload corrigendum')} variant="primary" />;
 
@@ -151,7 +153,7 @@ export function ChangesTab({ t }) {
       {waiting.length > 0 && (
         <Notice
           tone="warn"
-          action={ready.length > 1 && (
+          action={can.edit && ready.length > 1 && (
             <Button
               size="sm"
               loading={all.isPending}

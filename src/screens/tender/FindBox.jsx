@@ -4,6 +4,7 @@ import { MessageSquareText, Search, X } from 'lucide-react';
 import { Button, IconButton } from '../../ui';
 import { useCredits } from '../../data/hooks';
 import { useAskSuggestions, useFindInTender } from '../../data/ask';
+import { useCan } from '../../data/platform';
 import { costState } from '../../lib/costState';
 import { tx, txCount } from '../../lib/i18n';
 import { PageChip } from './OverviewTab';
@@ -21,6 +22,7 @@ export function FindBox({ t }) {
   const [find, setFind] = useState('');
   const navigate = useNavigate();
   const credits = useCredits();
+  const can = useCan(); // a question costs a credit; looking for words is free for everyone
   const suggestions = useAskSuggestions(t.id);
   const found = useFindInTender(t.id, find);
   const q = text.trim();
@@ -30,7 +32,7 @@ export function FindBox({ t }) {
   return (
     <section className="panel panel-pad findbox" aria-labelledby="findbox-h">
       <h2 id="findbox-h">{tx('Ask or search this tender')}</h2>
-      <form onSubmit={(e) => { e.preventDefault(); if (q.length >= 3) ask(q); }}>
+      <form onSubmit={(e) => { e.preventDefault(); if (can.edit && q.length >= 3) ask(q); else if (!can.edit && q.length >= 2) setFind(q.slice(0, 120)); }}>
         <input
           className="input"
           value={text}
@@ -39,11 +41,11 @@ export function FindBox({ t }) {
           placeholder={tx('Your question, or words to find')}
           onChange={(e) => setText(e.target.value)}
         />
-        <Button type="submit" variant="primary" icon={MessageSquareText} disabled={q.length < 3} cost={costState('question', { costs: credits.data?.costs })} costNote={false} title={tx('An answer with the pages it comes from. Free if the tender doesn’t say.')}>{tx('Ask')}</Button>
+        {can.edit && <Button type="submit" variant="primary" icon={MessageSquareText} disabled={q.length < 3} cost={costState('question', { costs: credits.data?.costs })} costNote={false} title={tx('An answer with the pages it comes from. Free if the tender doesn’t say.')}>{tx('Ask')}</Button>}
         <Button icon={Search} cost={0} disabled={q.length < 2} loading={found.isFetching} onClick={() => setFind(q.slice(0, 120))}>{tx('Find in pages')}</Button>
       </form>
 
-      {!find && suggestions.data?.length > 0 && (
+      {can.edit && !find && suggestions.data?.length > 0 && (
         <div className="findbox-chips" aria-label={tx('Questions to start with')}>
           {suggestions.data.slice(0, 4).map((s) => <button key={s} type="button" className="followup" onClick={() => setText(s)}>{s}</button>)}
         </div>

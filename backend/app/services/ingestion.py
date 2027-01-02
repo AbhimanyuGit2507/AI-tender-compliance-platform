@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.safe_input import draw_page
 from app.services.boq_parse import boq_key, parse_workbook, read_workbook, same_boq, typed_rates
 from app.services.citations import RELOCATED, VERIFIED, PageIndex, normalize, verify, verify_fact_citations
 from app.services.clause_split import ClauseTracker, norm_ref, split_page
@@ -48,6 +49,7 @@ from app.services.layout_model import tables_model
 from app.services.lexical_sieve import score_page, sieve_pages
 from app.services.office_files import OfficeFileTooLarge
 from app.services.money_parse import format_inr
+from app.services.dates_parse import find_dates
 from app.services.nit_facts import Fact, NitFacts, amount_on_pages, date_on_pages, date_uses, find_facts, labels_of_amount, pages_worth_tables, same_amount
 from app.services.search_text import tsvector
 from app.services.extraction.schemas import ExtractionSchemaError, parse_header, parse_requirements
@@ -122,8 +124,12 @@ CORRIGENDUM_PENDING_MSG = "We are looking for what this corrigendum changes."  #
 BOQ_EMPTY_MSG = "No bill of quantities was found in this file. Check that it is the BOQ sheet from the tender portal."
 # Only these categories describe the tender itself; BOQ/corrigendum/annexure files are never
 # run through the "is this a tender?" classifier (it would mark the whole tender invalid).
+BOQ_SHORT_MSG = "Items were read from pages 1 to {read} of {total} only, so the total is short. Upload the remaining pages, or the Excel file, as another BOQ."
 PRIMARY_DOC_CATEGORIES = ("nit", "tender", "technical", "financial")
 BOQ_NAME = re.compile(r"boq|bill", re.I)
+TABLE_SECONDS = 180        # looking for tables in one notice; the text is read either way
+BOQ_TABLE_SECONDS = 600    # a bill of quantities is nothing but tables
+MAX_DRAWN_LINES = 5_000    # lines on one page
 AI_UNAVAILABLE_MSG = "AI service unavailable while analysing this document. Your credits were refunded; please retry later."
 AI_BUSY_MSG = ("Our AI service has reached its limit for the moment, so this tender could not be read. "
                "Your credits were refunded. Press Read again in a while: we continue from where it stopped.")
@@ -733,7 +739,7 @@ class IngestionEngine:
             if self.language:
                 await asyncio.to_thread(language_read.settle, tender_facts, page_texts, self.language, language_pages.doubtful_figures(page_irs))
             else:
-                self.reconcile_facts(tender_facts, page_texts, [[t.get("rows") or [] for t in p.tables] for p in page_irs])
+                await asyncio.to_thread(self.reconcile_facts, tender_facts, page_texts, [[t.get("rows") or [] for t in p.tables] for p in page_irs])
         elif not cached:
             _, page_scores = sieve_pages(page_texts)
 
@@ -783,12 +789,17 @@ class IngestionEngine:
                     chunks=chunk_count)
         if chunk_count == 0:
             raise IngestionUserError(NO_READABLE_TEXT_MSG)
+        file_note: str | None = None
         if doc_category == "boq" or (wants_facts and BOQ_NAME.search(filename)):  # a BOQ sent as a PDF or Word file, or inside the notice
-            page_tables = [p.tables for p in page_irs]
+            page_tables, pages_total = [p.tables for p in page_irs], len(page_irs)
             if sniff_format(file_content, filename) == "pdf":  # reading the text looked for tables on a few pages only
-                page_tables = await asyncio.to_thread(self._pdf_tables, file_content)
+                page_tables, pages_total = await asyncio.to_thread(self._pdf_tables, file_content)
             tables = [(f"Page {n}", t.get("rows") or []) for n, found in enumerate(page_tables, start=1) for t in found]
-            await self._store_boq(parse_workbook(tables), tenant_id, tender_id, doc_id, replace=replace_boq)
+            found = await self._store_boq(parse_workbook(tables), tenant_id, tender_id, doc_id, replace=replace_boq)
+            if len(page_tables) < pages_total:  # a total that is short must say so
+                file_note = BOQ_SHORT_MSG.format(read=len(page_tables), total=pages_total)
+            elif doc_category == "boq" and not found:
+                file_note = BOQ_EMPTY_MSG
 
         # ── Step 10: Persist requirements ────────────────────────────
         req_count = 0
@@ -802,7 +813,7 @@ class IngestionEngine:
             )
 
         elapsed = int((time.monotonic() - t_start) * 1000)
-        await self._update_doc_status(doc_id, "done")
+        await self._update_doc_status(doc_id, "done", file_note)
         await self._drop_checkpoint(file_sha256)
         if self.language:
             await self._drop_checkpoint(read_key)
@@ -1113,8 +1124,12 @@ class IngestionEngine:
         self._plan(scans=sum(p.needs_ocr for p in pages))
         self._enter("tables", len(wanted))
         if wanted:
+            stop_at = time.monotonic() + TABLE_SECONDS
             with tables_model():
                 for i in wanted:
+                    if time.monotonic() > stop_at:
+                        logger.warning("tables_out_of_time", pages=len(wanted), left_from=i + 1)
+                        break
                     pages[i].tables = self._tables_of(doc[i])
                     fitz.TOOLS.store_shrink(100)
                     self._did("tables")
@@ -1130,17 +1145,24 @@ class IngestionEngine:
     @staticmethod
     def _tables_of(page) -> list[dict]:
         try:
+            if len(page.get_cdrawings()) > MAX_DRAWN_LINES:  # a plan or a map: looking for a table in it takes minutes
+                return []
             return [{"rows": [[clean_text(c) if c else None for c in row] for row in t.extract()]} for t in page.find_tables()]
         except Exception:
             return []
 
-    def _pdf_tables(self, content: bytes) -> list[list[dict]]:
-        """Every table of a bill of quantities sent as a PDF."""
+    def _pdf_tables(self, content: bytes) -> tuple[list[list[dict]], int]:
+        """The tables of a bill of quantities sent as a PDF, page by page, and how many pages the file has."""
         import pymupdf
+        out: list[list[dict]] = []
+        stop_at = time.monotonic() + BOQ_TABLE_SECONDS
         with pymupdf.open(stream=content, filetype="pdf") as doc, tables_model():
-            limit = self._table_pages(len(doc))
-            return [self._tables_of(page) if page.number < limit else [] for page in doc]
-
+            for page in doc:
+                if time.monotonic() > stop_at:
+                    break
+                out.append(self._tables_of(page))
+                pymupdf.TOOLS.store_shrink(100)
+            return out, len(doc)
 
     # ── DOCX extraction ───────────────────────────────────────────────
 
@@ -1254,24 +1276,39 @@ class IngestionEngine:
         import fitz
         doc = fitz.open(stream=raw_pdf_bytes, filetype="pdf")
 
+        get_embedding_service().release()  # pictures of pages need the memory; the model loads again when the pages are indexed
         gate = asyncio.Semaphore(4)  # four pages at a time: faster, and only four images in memory at once
+        drawing = asyncio.Lock()     # the PDF reader serves one thread at a time
+
+        def picture(pn: int) -> bytes:
+            drawn = draw_page(doc[pn - 1]).tobytes("png")
+            fitz.TOOLS.store_shrink(100)  # it keeps every scan it has opened otherwise
+            return drawn
+
+        done = 0
 
         async def read_page(idx: int, pn: int) -> None:
+            nonlocal done
             async with gate:
                 try:
-                    page = doc[pn - 1]
-                    # Render page to PNG at 150 DPI
-                    mat = fitz.Matrix(150 / 72, 150 / 72)
-                    pix = page.get_pixmap(matrix=mat, alpha=False)
-                    img_bytes = pix.tobytes("png")
-
-                    extracted = await self.llm.ocr_page(
-                        img_bytes,
-                        prompt="Extract all text from this tender document page. Preserve table structure with | separators.",
-                        tenant_id=tenant_id,
-                        tender_id=tender_id,
-                        ocr_page_index=idx,
-                    )
+                    saved = (self._answers or {}).get(f"ocr:{pn}")  # read before the server was restarted
+                    if saved:
+                        extracted = saved[0]
+                    else:
+                        async with drawing:
+                            img_bytes = await asyncio.to_thread(picture, pn)
+                        extracted = await self.llm.ocr_page(
+                            img_bytes,
+                            prompt="Extract all text from this tender document page. Preserve table structure with | separators.",
+                            tenant_id=tenant_id,
+                            tender_id=tender_id,
+                            ocr_page_index=idx,
+                        )
+                        if self._answers is not None and extracted and extracted.strip():
+                            self._answers[f"ocr:{pn}"] = [extracted, "stop"]
+                            done += 1
+                            if done % 4 == 0:
+                                await self._save_answers()
                     if extracted and extracted.strip():
                         page_irs[pn - 1] = PageIR(
                             page_number=pn,
@@ -1473,6 +1510,8 @@ class IngestionEngine:
         facts.closing_at = kept_at.isoformat() if kept_at else None
         if kept_at and found.closing_at and kept_at.date() == found.closing_at.value.date() and "closing" in found.chosen:
             facts.fact_notes.setdefault("closing_at", found.chosen["closing"])
+        if kept_at and isinstance(cited := cites.get("closing_at"), dict) and any(d.afternoon and d.value == kept_at for d in find_dates(cited.get("source_snippet"))):
+            facts.fact_notes.setdefault("closing_at", f"The notice does not say am or pm. We took {kept_at:%I:%M} PM. Check it.")
         IngestionEngine._say_unreadable(facts, "closing_at", "last date to submit the bid", kept_at, found)
         if not facts.pre_bid_meeting_date and found.pre_bid_at:
             facts.pre_bid_meeting_date = found.pre_bid_at.value.strftime("%d %b %Y, %H:%M" if found.pre_bid_at.value.hour else "%d %b %Y")

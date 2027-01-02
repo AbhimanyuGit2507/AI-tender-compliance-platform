@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { Upload } from 'lucide-react';
 import { Button, useToast } from '../../ui';
 import { useAddTenderDocuments, useCredits } from '../../data/hooks';
+import { useCan } from '../../data/platform';
 import { costState, costText } from '../../lib/costState';
 import { tx } from '../../lib/i18n';
 
@@ -10,9 +11,11 @@ export function AddFilesButton({ tenderId, unlocked = [], category, accept, labe
   const ref = useRef(null);
   const add = useAddTenderDocuments(tenderId);
   const { toast } = useToast();
+  const can = useCan();
   const credits = useCredits();
   // Adding files re-reads the tender: free while its read is paid, otherwise a normal read.
   const cost = costState('read', { costs: credits.data?.costs, unlocked, dailyFree: credits.data?.dailyFreeAvailable });
+  if (!can.edit) return null;
   return (
     <>
       <Button variant={variant} icon={Upload} loading={add.isPending} busyLabel={tx('Uploading…')} cost={cost} costNote={false} title={costText(cost)} onClick={() => ref.current?.click()}>{label}</Button>

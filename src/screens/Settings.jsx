@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
 import { LogOut } from 'lucide-react';
 import { Button, Field, Notice, useToast } from '../ui';
 import { useAuth } from '../context/AuthContext';
@@ -118,13 +117,11 @@ export default function Settings() {
   useTitle('Settings');
   const { user, logout, refreshUser } = useAuth();
   const navigate = useNavigate();
-  const qc = useQueryClient();
 
   const [everywhere, setEverywhere] = useState(false);
 
   const onSignOut = () => {
     logout();
-    qc.clear();
     navigate('/login');
   };
 
@@ -134,7 +131,6 @@ export default function Settings() {
       await api.logoutEverywhere();
     } catch { /* still signed out locally */ }
     logout();
-    qc.clear();
     navigate('/login');
   };
 

@@ -27,9 +27,13 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  api:
+  api-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]  # the whole suite in three jobs, each with its own database
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -65,5 +69,12 @@ jobs:
       - name: Page reader for scans in Indian languages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-osd tesseract-ocr-hin tesseract-ocr-guj
       - name: Undefined names and shadowed imports
-        run: ruff check app --select E9,F821,F823,F811
-      - run: pytest tests/ -q
+        run: ruff check app --select E9,F
+      - run: pytest -q $(ls tests/test_*.py | awk -v n=${{ matrix.part }} 'NR%3==n')
+
+  api:  # one answer for the three parts; releases wait for it
+    runs-on: ubuntu-latest
+    needs: api-tests
+    if: always()
+    steps:
+      - run: test "${{ needs.api-tests.result }}" = success

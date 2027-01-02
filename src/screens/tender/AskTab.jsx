@@ -4,12 +4,14 @@ import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, FileText, M
 import { Button, Dialog, ErrorState, IconButton, Skeleton, SkeletonList, useToast, Thinking } from '../../ui';
 import { useCredits } from '../../data/hooks';
 import { useAskMessages, useAskStream, useAskSuggestions, useClearAsk } from '../../data/ask';
+import { useCan } from '../../data/platform';
 import { costState, creditsText } from '../../lib/costState';
 import { usePageImage } from './PdfSheet';
 import { useOpenPage } from './pdfContext';
 import { readResultsLanguage } from './Localized';
 import { SHOWN_IN } from '../../lib/languages';
 import { useDictation, useReadAloud } from '../../lib/speech';
+import { EditorsOnly } from '../shared/ForEditors';
 import { RichAnswer } from './RichAnswer';
 import { msg, tx } from '../../lib/i18n';
 import './ask.css';
@@ -32,6 +34,7 @@ export function AskTab({ t }) {
   const [source, setSource] = useState(null);
   const openPage = useOpenPage();
   const { toast } = useToast();
+  const can = useCan();
   const navigate = useNavigate();
   const [lang, setLang] = useState(() => localStorage.getItem(LANG_KEY) || readResultsLanguage());
   const [draft, setDraft] = useState('');
@@ -61,7 +64,7 @@ export function AskTab({ t }) {
 
   const send = (text) => {
     const question = text.trim();
-    if (question.length < 3 || busy) return;
+    if (question.length < 3 || busy || !can.edit) return;
     pinned.current = true;
     setDraft('');
     ask(question, lang);
@@ -100,18 +103,18 @@ export function AskTab({ t }) {
   return (
     <div className={`ask${source ? ' has-source' : ''}`}>
       <section className="ask-main" aria-label={tx('Questions about this tender')}>
-        {empty ? <Starters t={t} onPick={send} /> : (
+        {empty ? <Starters t={t} onPick={can.edit ? send : null} /> : (
           <>
             <div className="ask-tools">
               <span className="small muted">{tx('Answers come from this tender. Open the cited page before you rely on one.')}</span>
-              <Button size="sm" variant="ghost" icon={Trash2} disabled={busy || !msgs.length} onClick={() => setConfirmClear(true)}>{tx('Clear')}</Button>
+              {can.manage && <Button size="sm" variant="ghost" icon={Trash2} disabled={busy || !msgs.length} onClick={() => setConfirmClear(true)}>{tx('Clear')}</Button>}
             </div>
             <ol className="thread" aria-live="polite" aria-busy={busy}>
               {msgs.map((m) => (
                 <li key={m.id} className={m.role === 'user' ? 'turn-q' : 'turn-a'}>
                   {m.role === 'user' ? m.text : (
                     <Answer m={m} active={source} onSource={showSource}>
-                      {m === lastAnswer && !live && m.followups?.length > 0 && (
+                      {can.edit && m === lastAnswer && !live && m.followups?.length > 0 && (
                         <div className="followups" aria-label={tx('Ask next')}>
                           {m.followups.map((f) => <button key={f} type="button" className="followup" onClick={() => send(f)}>{f}</button>)}
                         </div>
@@ -141,7 +144,7 @@ export function AskTab({ t }) {
           </>
         )}
         <div ref={endRef} className="ask-end" />
-        <Composer
+        {!can.edit ? <EditorsOnly /> : <Composer
           value={draft}
           onChange={setDraft}
           onSend={() => send(draft)}
@@ -151,7 +154,7 @@ export function AskTab({ t }) {
           onLang={pickLang}
           onProblem={problem}
           jump={showJump && !empty ? () => endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) : null}
-        />
+        />}
       </section>
 
       {source && <SourcePane key={citeKey(source)} t={t} cite={source} onClose={() => setSource(null)} />}
@@ -189,7 +192,7 @@ function Starters({ t, onPick }) {
       <h2>{tx('Ask this tender anything')}</h2>
       <p className="muted">{tx('Every answer shows the page it came from. If the tender doesn’t say, we tell you so and don’t charge.')}</p>
       {q.isLoading && <Skeleton h={120} />}
-      {q.data?.length > 0 && (
+      {onPick && q.data?.length > 0 && (
         <ul className="starters">
           {q.data.map((s) => <li key={s}><button type="button" onClick={() => onPick(s)}>{s}</button></li>)}
         </ul>

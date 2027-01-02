@@ -3,6 +3,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, ShieldCheck, Undo2 } from 'lu
 import { Badge, Button, Notice, Working, useToast } from '../../../ui';
 import { useFinalCheck } from '../../../data/hooks';
 import { useUpdatePack } from '../../../data/bidpack';
+import { useCan } from '../../../data/platform';
 import { packStatus } from '../../../lib/bidpack';
 import { Source } from './Source';
 import { msg, tx, txCount } from '../../../lib/i18n';
@@ -34,6 +35,7 @@ export function ShieldPanel({ tenderId, pack }) {
   const [all, setAll] = useState(false);
   const deep = useFinalCheck(tenderId);
   const { toast } = useToast();
+  const can = useCan();
   const extra = (deep.data?.checks || []).filter((c) => c.id.startsWith('suggestion.'));
   const settled = pack.checks.filter((c) => c.settled);
   const rows = pack.checks.filter((c) => !c.settled);
@@ -44,7 +46,7 @@ export function ShieldPanel({ tenderId, pack }) {
   const save = (patch) => update.mutate(patch, { onError: (e) => toast(e.message, 'error') });
   const busy = (group, id) => update.isPending && id in (update.variables?.[group] || {});
   const actions = (c) => {
-    if (!c.holds) return null;
+    if (!c.holds || !can.edit) return null;
     const paper = c.id.startsWith('unsure.') && c.item_ids[0];
     if (paper) {
       return (
@@ -73,7 +75,7 @@ export function ShieldPanel({ tenderId, pack }) {
       {settled.length > 0 && (
         <details className="shield-fine">
           <summary>{tx('{count} checked by you', { count: txCount(settled.length, 'point') })}</summary>
-          <ul className="shield-list">{settled.map((c) => <Check key={c.id} c={c} actions={<Button size="sm" variant="ghost" icon={Undo2} aria-label={tx('Undo: {title}', { title: c.title })} loading={busy('checked', c.id)} onClick={() => save({ checked: { [c.id]: null } })}>{tx('Undo')}</Button>} />)}</ul>
+          <ul className="shield-list">{settled.map((c) => <Check key={c.id} c={c} actions={can.edit && <Button size="sm" variant="ghost" icon={Undo2} aria-label={tx('Undo: {title}', { title: c.title })} loading={busy('checked', c.id)} onClick={() => save({ checked: { [c.id]: null } })}>{tx('Undo')}</Button>} />)}</ul>
         </details>
       )}
       {fine.length > 0 && (
@@ -82,7 +84,7 @@ export function ShieldPanel({ tenderId, pack }) {
           <ul className="shield-list">{fine.map((c) => <Check key={c.id} c={c} />)}</ul>
         </details>
       )}
-      {drafted && (
+      {can.edit && drafted && (
         <div className="shield-foot">
           {deep.isPending ? <Working className="grow" kind="final_check" label={tx('Comparing your written sections with the tender')} /> : <><p className="small muted">{deep.data && !extra.length ? tx('Compared with the tender. No suggestions.') : tx('AI can compare your written sections with what the tender asks.')}</p>
           <Button size="sm" onClick={() => deep.mutate(undefined, { onError: (e) => toast(e.message, 'error') })}>

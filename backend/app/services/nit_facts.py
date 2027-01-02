@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterable
 from app.services.citations import normalize
 from app.services.clause_split import ClauseTracker
 from app.services.dates_parse import When, find_dates
-from app.services.money_parse import Money, find_money, fold_digits, format_inr, header_scale
+from app.services.money_parse import Money, find_money, fold_digits, format_inr, header_scale, scaled
 from app.services.nit_tables import Cell, Rows, cells_of, column_text, spaced_cells
 
 WINDOW = 260
@@ -92,7 +92,7 @@ _DATE_KEYS = ("closing", "opening", "pre_bid", "other_date")
 _SHARE_BEFORE = re.compile(r"(?:%|per\s*cent|percent|प्रतिशत|times|fraction)\)?\s*(?:of|का|की)?\s*(?:the\s*|total\s*|nit\s*)*$", re.I)
 _NIL = re.compile(r"^[\s:|\-–.()]*(?:(?:amount|राशि|rs|₹)[\s:|\-–.]*)*(?:nil\b|not\s*(?:required|applicable)|exempt(?:ed)?\s*for\s*all|शून्य)", re.I)
 _THRESHOLD = re.compile(r"\b(?:less|more|greater|higher|lower)\s*than|\b(?:above|below|exceed\w*|beyond|up\s*to|between)\b", re.I)
-_BARE = re.compile(r"(?<![\w.,/:\-])(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d{4,11}(?:\.\d{1,2})?|\d{1,6}\.\d{1,2})(?!\d|,\d|[./:\-]\d|\s*%)")
+_BARE = re.compile(r"(?<![\w.,/:\-])(\d{1,3}(?:,\s?\d{2})*,\s?\d{3}(?:\.\d+)?|\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d{4,11}(?:\.\d{1,2})?|\d{1,6}\.\d{1,2})(?!\d|,\d|[./:\-]\d|\s*%)")
 _REVISED = re.compile(r"(?:extended|revised|postponed|rescheduled|read\s*as|be\s*read|may\s*be\s*read|now\s*read|\bread\b|amended|संशोधित|बढ़ाकर|बढ़ाई)", re.I)
 
 
@@ -185,6 +185,10 @@ def _paid(window: str) -> list[Money]:
     return out
 
 
+def _figure(text: str) -> float:
+    return float(re.sub(r"[,\s]", "", text))
+
+
 def _money_in(window: str, label: str) -> tuple[int, int, int] | None:
     """(rupees, start, end) of the amount a label introduces: a marked amount, or a bare figure right after it."""
     scale = header_scale(label + " " + window[:60])
@@ -196,9 +200,9 @@ def _money_in(window: str, label: str) -> tuple[int, int, int] | None:
     if scale > 1 and bare and (marked is None or bare.start() <= marked.start + 4):
         m2 = marked and marked.start <= bare.start() and marked.value > 100_000  # "Rs. 83.20 Lakh" under "(in Lakh)"
         if not m2:
-            return int(round(float(bare.group(1).replace(",", "")) * scale)), bare.start(), bare.end()
+            return scaled(_figure(bare.group(1)), scale), bare.start(), bare.end()
     if bare and ("," in bare.group(1) or re.match(r"\d{4}", bare.group(1))) and bare.start() < 70 and (marked is None or bare.start() < marked.start):
-        return int(round(float(bare.group(1).replace(",", "")))), bare.start(), bare.end()
+        return int(round(_figure(bare.group(1)))), bare.start(), bare.end()
     return (marked.value, marked.start, marked.end) if marked else None
 
 
@@ -209,6 +213,10 @@ _TOTAL = re.compile(r"\b(?:total|aggregate|overall|combined|in\s*all|altogether|
 _LOT = re.compile(r"\b(?:group|lot|package|pkg|schedule|zone|cluster|phase|reach|category|class|circle|division|part|item|sl\.?|sr\.?)\s*(?:no\.?\s*)?[-–:(]?\s*(?:[A-Z]|\d{1,3}|[IVX]+)\b|ग्रुप|समूह|लॉट|भाग\s*[-–]?\s*\w", re.I)
 _PER_LOT = re.compile(r"^\W{0,3}(?:\w+\s+)?(?:for\s*)?(?:each|every|per)\b|^\W{0,3}प्रति", re.I)
 _CONCESSION = re.compile(r"\bsc\b|\bst\b|\bobc\b|\bmses?\b|msme|micro|start-?\s*ups?|women|nsic|udyam|reserved|labour\s*co|local\s*bidder|अनुसूचित|महिला|सूक्ष्म", re.I)
+# "Nil for MSEs", "Rs. 50,000 for MSE": said of some bidders only
+_NOT_ALL = r"(?![^.;।]{0,40}\b(?:non|except|others?|exempt\w*|exclud\w*|all)\b)"
+_ONLY_SOME = re.compile(rf"^[ \t]{{0,20}}(?:/-[ \t]{{0,20}})?(?:only\b[ \t]{{0,20}})?[(\-–,:]{{0,2}}[ \t]{{0,20}}(?:(?:only[ \t]{{1,20}})?(?:for|to|in\s{{1,20}}(?:the\s{{1,20}})?case\s{{1,20}}of|if)\b{_NOT_ALL}[^.;।|\d]{{0,40}}?)(?:{_CONCESSION.pattern})"
+                        rf"|^[ \t]{{0,20}}(?:/-[ \t]{{0,20}})?[(\-–]{{1,2}}[ \t]{{0,20}}(?:{_CONCESSION.pattern})", re.I)
 _PART = re.compile(r"\b(?:out\s*of|of)\s*(?:which|this|the\s*above)\b|\bwhichever\b|\bmax(?:imum|\.)?\b|\bmin(?:imum|\.)?\b|\bsubject\s*to\b|\bcap(?:ped)?\b|\bbalance\b|\b(?:gst|taxe?s?|cess)\b\s*(?:of|@|:|is)?\W*$|\bplus\b|\+\s*$|\brefund|\bin\s*lieu\b", re.I)
 _EXCLUDING = re.compile(r"^\W{0,4}(?:excl|without|before\s*tax|net\s*of|बिना)", re.I)
 _RULE = re.compile(r"\b(?:works?|tenders?|bids?|contracts?|projects?|cost(?:s|ing)?|value[ds]?|amount(?:s|ing)?)\b[^.;\n]{0,50}\b(?:up\s*to|upto|above|below|exceed\w*|between|beyond|(?:less|more|greater|higher|lower)\s*than|over)\b"
@@ -291,11 +299,12 @@ def _amounts(window: str, first: tuple[int, int, int]) -> tuple[list[tuple[int, 
     for i, (value, start, stop) in enumerate(spans):
         lead = window[prev:start]
         trail = window[stop:spans[i + 1][1] if i + 1 < len(spans) else end]
-        prev = stop
+        some = _ONLY_SOME.search(trail)
+        prev = stop + (some.end() if some else 0)  # those words belong to this amount, not to the next
         near = re.split(r"[;,(]", lead)[-1] if i else lead
         if _TOTAL.search(lead):
             return [(value, "")], "total"
-        if _CONCESSION.search(near) or (i and _PART.search(lead)):
+        if _CONCESSION.search(near) or (i and _PART.search(lead)) or some:
             continue
         if _EXCLUDING.search(trail):
             without_tax.append((value, ""))
@@ -394,7 +403,8 @@ def _all_money(pages: list[str], key: str, tables: list[list[Rows]] | None) -> l
                 continue
             sentence = re.split(r"[.;।]\s+(?=[A-Zऀ-ॿ])", page[max(0, s - 300):s].split("\n\n")[-1])[-1]
             note = None
-            if key in ("emd", "fee") and _NIL.match(window):
+            nil = _NIL.match(window) if key in ("emd", "fee") else None
+            if nil and not _ONLY_SOME.search(window[nil.end():]):
                 nl = window.find("\n", 3)
                 ve = nl if 0 < nl < 40 else min(len(window), 30)
                 amounts, why, vs = [(0, "")], None, 0
@@ -662,7 +672,7 @@ def _find_turnover(pages: list[str], tables: list[list[Rows]] | None = None) -> 
                 if pick:
                     amount = Fact(pick.value, n, _squash(text)[:400])
                 elif (s := header_scale(text[at:at + 60])) > 1 and (b := _BARE.search(text, at)):
-                    amount = Fact(int(round(float(b.group(1).replace(",", "")) * s)), n, _squash(text)[:400])
+                    amount = Fact(scaled(_figure(b.group(1)), s), n, _squash(text)[:400])
             if percent is None:
                 said, start = (column, column.find(m.group().split()[0])) if column and _PERCENT.search(column) else (text, at)
                 # two columns run through each other on this line: a percentage of the next column proves nothing

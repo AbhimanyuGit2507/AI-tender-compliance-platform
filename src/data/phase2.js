@@ -19,14 +19,6 @@ function useInvalidate(keys) {
   return () => keys.forEach((k) => qc.invalidateQueries({ queryKey: k }));
 }
 
-export function useSaveSearch() {
-  const done = useInvalidate([pk.searches]);
-  return useMutation({ mutationFn: (data) => api.createSavedSearch(data), onSuccess: done });
-}
-export function useUpdateSearch() {
-  const done = useInvalidate([pk.searches]);
-  return useMutation({ mutationFn: ({ id, patch }) => api.updateSavedSearch(id, patch), onSuccess: done });
-}
 export function useDeleteSearch() {
   const done = useInvalidate([pk.searches]);
   return useMutation({ mutationFn: (id) => api.deleteSavedSearch(id), onSuccess: done });

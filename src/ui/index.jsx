@@ -13,7 +13,7 @@ import {
   Info,
   RotateCcw,
 } from 'lucide-react';
-import { closingInfo, formatINRShort } from '../lib/format';
+import { closingInfo, formatINR, formatINRShort } from '../lib/format';
 import { GLOSSARY } from '../lib/glossary';
 import { creditsText } from '../lib/costState';
 import { Thinking } from './Working';
@@ -39,13 +39,14 @@ export function Button({
   type,
   ...rest
 }) {
-  const props = As === 'button' ? { type: type || 'button', ...rest } : rest;
+  // After `rest`, so that disabled={false} from the caller cannot switch a working button back on.
+  const own = As === 'button' ? { type: type || 'button', disabled: rest.disabled || loading } : {};
   return (
     <As
       className={cx('btn', `btn-${variant}`, size && `btn-${size}`, block && 'btn-block', className)}
       aria-busy={loading || undefined}
-      disabled={As === 'button' ? rest.disabled || loading : undefined}
-      {...props}
+      {...rest}
+      {...own}
     >
       {loading ? <span className="spinner" aria-hidden="true" /> : Icon ? <Icon aria-hidden="true" /> : null}
       {loading && busyLabel ? <Thinking label={busyLabel} /> : children}
@@ -178,7 +179,7 @@ export function Countdown({ at, showWhen }) {
 }
 
 export function Money({ value, fallback = tx('Not found'), short = true }) {
-  const text = short ? formatINRShort(value) : formatINRShort(value);
+  const text = short ? formatINRShort(value) : formatINR(value);
   return <span className={cx('money', !text && 'faint')}>{text || fallback}</span>;
 }
 
@@ -298,12 +299,14 @@ function useOverlay(open, onClose) {
   return ref;
 }
 
-export function Dialog({ open, onClose, title, description, children, footer, wide }) {
-  const ref = useOverlay(open, onClose);
+/** `busy`: work is running that closing would stop, so only Cancel and the cross close it, not Escape or a click beside it. */
+export function Dialog({ open, onClose, title, description, children, footer, wide, busy }) {
+  const leave = busy ? undefined : onClose;
+  const ref = useOverlay(open, leave);
   const titleId = useId();
   if (!open) return null;
   return createPortal(
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && leave?.()}>
       <div ref={ref} className={cx('dialog', wide && 'dialog-wide')} role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="dialog-head">
           <div className="stack-sm">
@@ -345,10 +348,15 @@ export function Sheet({ open, onClose, title, children, actions }) {
 export function Menu({ trigger, children, label }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef(null);
+  // The item in focus goes away with the menu: the keyboard goes back to the button that opened it.
+  const close = () => {
+    setOpen(false);
+    wrap.current?.querySelector('[aria-haspopup="menu"]')?.focus();
+  };
   useEffect(() => {
     if (!open) return undefined;
     const onDoc = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false); };
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
     document.addEventListener('mousedown', onDoc);
     document.addEventListener('keydown', onKey);
     wrap.current?.querySelector('.menu .menu-item')?.focus();
@@ -369,7 +377,7 @@ export function Menu({ trigger, children, label }) {
     <div className="menu-wrap" ref={wrap}>
       {trigger({ 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => setOpen((o) => !o) })}
       {open && (
-        <div className="menu" role="menu" aria-label={label} onKeyDown={onMenuKey} onClick={() => setOpen(false)}>
+        <div className="menu" role="menu" aria-label={label} onKeyDown={onMenuKey} onClick={close}>
           {children}
         </div>
       )}
@@ -379,7 +387,7 @@ export function Menu({ trigger, children, label }) {
 
 export function MenuItem({ icon: Icon, children, danger, as: As = 'button', ...rest }) {
   return (
-    <As role="menuitem" className={cx('menu-item', danger && 'danger')} {...(As === 'button' ? { type: 'button' } : {})} {...rest}>
+    <As role={rest['aria-checked'] === undefined ? 'menuitem' : 'menuitemradio'} className={cx('menu-item', danger && 'danger')} {...(As === 'button' ? { type: 'button' } : {})} {...rest}>
       {Icon && <Icon aria-hidden="true" />}
       {children}
     </As>
@@ -422,7 +430,7 @@ export function useOpenTabInView(open) {
   const ref = useRef(null);
   useEffect(() => {
     const strip = ref.current;
-    const tab = strip?.querySelector('[aria-selected="true"]');
+    const tab = strip?.querySelector('[aria-selected="true"], [aria-current="page"]');
     if (tab) strip.scrollLeft = tab.offsetLeft - strip.offsetLeft - (strip.clientWidth - tab.offsetWidth) / 2;
   }, [open]);
   return ref;

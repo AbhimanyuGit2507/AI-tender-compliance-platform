@@ -1,6 +1,6 @@
 // Server state for the app. The server is the source of truth (UX_SPEC §1, §6).
 import { useEffect, useRef } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../services/api';
 
 export const qk = {
@@ -41,9 +41,39 @@ export function useTenders() {
 
 const isBeingRead = (d) => ['queued', 'processing'].includes(d.status);
 
-/** Live progress of long work the page waits for: { read, bid_file }, each null when it is not running. */
-export function useWork(id, enabled) {
-  return useQuery({ queryKey: ['work', id], queryFn: () => api.getTenderWork(id), enabled: Boolean(id) && enabled, refetchInterval: 2000, gcTime: 0, retry: false });
+const makeKey = (stage, id) => ['make', stage, id];
+
+/** True while this browser tab waits for a paid stage of the tender, from whichever page it was started. */
+export const useIsMaking = (id, stage) => useIsMutating({ mutationKey: makeKey(stage, id) }) > 0;
+
+/**
+ * Whether a paid stage ('eligibility' | 'bid_file') is being made, and its live progress. The server is asked too:
+ * after a reload, or when a colleague started it, only the server knows.
+ */
+export function useMaking(id, stage) {
+  const qc = useQueryClient();
+  const here = useIsMaking(id, stage);
+  const work = useQuery({
+    queryKey: ['work', id],
+    queryFn: () => api.getTenderWork(id),
+    enabled: Boolean(id),
+    refetchInterval: (q) => (here || q.state.data?.[stage] ? 2000 : false),
+    gcTime: 0,
+    retry: false,
+  });
+  const live = work.data?.[stage] || null;
+  const running = here || Boolean(live);
+  const before = useRef({ here, running });
+  const { refetch } = work;
+  useEffect(() => {
+    const last = before.current;
+    before.current = { here, running };
+    if (last.here && !here) refetch(); // finished or failed just now: what the server said before is old
+    if (!last.running || running) return;
+    [qk.tender(id), qk.tenders, qk.compliance(id), qk.generated(id)].forEach((queryKey) => qc.invalidateQueries({ queryKey }));
+    invalidateBilling(qc);
+  }, [qc, id, here, running, refetch]);
+  return { running, live };
 }
 
 /** Read the stored files again after a read that failed. */
@@ -86,11 +116,11 @@ export function useRefreshAfterReading(t) {
 export function useUploadTender() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ files, title, language }) => api.uploadTender(files, title, language),
-    onSuccess: () => {
+    mutationFn: ({ files, title, language, signal }) => api.uploadTender(files, title, language, signal),
+    onSettled: () => { // after a cancel too: the tender may have arrived before it
       qc.invalidateQueries({ queryKey: qk.tenders });
+      invalidateBilling(qc);
     },
-    onSettled: () => invalidateBilling(qc),
   });
 }
 
@@ -166,6 +196,7 @@ export function useCompliance(id, enabled = true) {
 export function useRunEligibility(id) {
   const qc = useQueryClient();
   return useMutation({
+    mutationKey: makeKey('eligibility', id),
     mutationFn: (withoutPapers) => api.runComplianceCheck(id, withoutPapers === true),
     onError: (e) => e.code === 'no_company_papers' && qc.invalidateQueries({ queryKey: qk.papersFor }),
     onSuccess: () => {
@@ -213,6 +244,7 @@ export function useGeneratedDocs(id, enabled = true) {
 export function useCompileBid(id) {
   const qc = useQueryClient();
   return useMutation({
+    mutationKey: makeKey('bid_file', id),
     mutationFn: (withoutPapers) => api.compileBid(id, 'all', {}, withoutPapers === true),
     onError: (e) => e.code === 'no_company_papers' && qc.invalidateQueries({ queryKey: qk.papersFor }),
     onSuccess: () => {
@@ -228,22 +260,6 @@ export function useFinalCheck(id) {
   return useMutation({ mutationFn: () => api.runFinalAudit(id) });
 }
 
-export function usePreBidQueries(id, enabled = true) {
-  return useQuery({ queryKey: ['prebid', id], queryFn: () => api.getPreBidQueries(id), enabled: Boolean(id) && enabled });
-}
-
-export function useAsk(id) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (payload) => {
-      const q = typeof payload === 'string' ? payload : payload.question;
-      const lang = typeof payload === 'string' ? 'en' : (payload.language || 'en');
-      return api.queryRAG(id, q, 6, lang);
-    },
-    onSettled: () => invalidateBilling(qc),
-  });
-}
-
 /* ── Company ─────────────────────────────────────────── */
 export function useVault() {
   return useQuery({ queryKey: qk.vault, queryFn: () => api.getCompanyVault() });
@@ -254,8 +270,9 @@ export function useUpdateVault() {
   return useMutation({
     mutationFn: (data) => api.updateCompanyVault(data),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: qk.vault });
-      qc.invalidateQueries({ queryKey: ['compliance'] });
+      // The name is shown in the top bar and on the company list; the rest is worked out from these details.
+      [qk.vault, ['compliance'], qk.papersFor, ['company-pending'], ['workspaces'], ['desk'], ['alert-ideas']]
+        .forEach((queryKey) => qc.invalidateQueries({ queryKey }));
     },
   });
 }

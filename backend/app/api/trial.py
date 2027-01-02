@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.rate_limiter import rate_limiter
 from app.services import guest_read
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -167,7 +168,8 @@ async def get_trial_status(request: Request):
     )
 
 
-@router.post("/analyze", response_model=TrialAnalysisResponse)
+@router.post("/analyze", response_model=TrialAnalysisResponse,  # by address too: a new browser name is not a new device
+             dependencies=[Depends(rate_limiter(max_requests=20, window_seconds=86_400, key_prefix="trial_address"))])
 async def guest_analyze(
     request: Request,
     file: UploadFile = File(..., description="Tender PDF (max 20MB)"),

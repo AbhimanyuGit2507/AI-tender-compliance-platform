@@ -208,3 +208,45 @@ async def test_a_stale_run_cannot_overwrite_the_job_another_worker_now_owns():
     async with db_session() as db:
         await db.execute(text("DELETE FROM jobs WHERE id=:i"), {"i": jid})
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_hangs_gives_its_worker_back(monkeypatch):
+    monkeypatch.setattr(jobs_svc, "MAX_RUN_SECONDS", 0.2)
+
+    async def hang(payload, ctx):
+        await asyncio.sleep(60)
+    jobs_svc.register("test_hang", hang)
+    job_id = await _enqueue("test_hang", {}, max_attempts=1)
+    assert await asyncio.wait_for(jobs_svc.run_one("t", kinds=("test_hang",)), 10)
+    job = await _job(job_id)
+    assert job.status == "failed" and "Timeout" in job.last_error and not jobs_svc._active
+
+
+@pytest.mark.asyncio
+async def test_recovery_leaves_a_job_that_runs_here_alone_and_background_work_leaves_a_worker_free():
+    started, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(payload, ctx):
+        started.set()
+        await go_on.wait()
+    kept = jobs_svc._handlers["open_orders"]
+    jobs_svc.register("open_orders", slow)
+    try:
+        kinds = ("open_orders", "test_noop")
+        first = await _enqueue("open_orders", {"n": 1}, f"bg:{uuid.uuid4()}")
+        second = await _enqueue("open_orders", {"n": 2}, f"bg:{uuid.uuid4()}")
+        running = asyncio.create_task(jobs_svc.run_one("a", kinds=kinds))
+        await asyncio.wait_for(started.wait(), 10)
+        assert not await jobs_svc.run_one("b", kinds=("open_orders",))  # the second one waits: one background job at a time
+        async with db_session() as db:
+            await db.execute(text("UPDATE jobs SET locked_at = now() - interval '1 hour' WHERE id IN (:a, :b) AND status = 'running'"), {"a": first, "b": second})
+            await db.commit()
+        await jobs_svc.recover_stale_jobs()
+        assert {(await _job(j)).status for j in (first, second)} == {"running", "queued"}
+        go_on.set()
+        await running
+        assert await jobs_svc.run_one("b", kinds=("open_orders",))
+        assert {(await _job(j)).status for j in (first, second)} == {"done"}
+    finally:
+        jobs_svc._handlers["open_orders"] = kept

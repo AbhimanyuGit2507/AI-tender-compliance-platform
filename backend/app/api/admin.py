@@ -26,7 +26,6 @@ from app.core.database import get_db
 from app.core.security import CurrentUser, require_admin_user
 from app.models import (
     AuditLog,
-    BlogPost,
     CompanyFact,
     CreditLedgerEntry,
     EmailLog,

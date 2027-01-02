@@ -947,6 +947,9 @@ async def transfer(db: AsyncSession, user_id, from_id: uuid.UUID, to_id: uuid.UU
     if [await role_in(db, user_id, t) for t in (from_id, to_id)] != ["owner", "owner"]:
         raise HTTPException(status_code=403, detail={
             "code": "role_forbidden", "message": "You can move credits only between companies you own."})
+    if await db.scalar(select(func.count()).select_from(Tenant).where(Tenant.id.in_((from_id, to_id)), Tenant.is_active.is_(False))):
+        raise HTTPException(status_code=409, detail={
+            "code": "company_suspended", "message": "One of these companies is suspended. Its credits can't be moved."})
     for tenant_id in sorted((from_id, to_id), key=str):  # one order, so two opposite transfers cannot deadlock
         await lock_tenant(db, tenant_id)
     mark = f"{from_id}:{client_key}"
@@ -992,12 +995,14 @@ ITR_TRIAL_IMPORTS = 3
 ITR_TRIAL_OP = "itr_trial_import"
 
 
+_returned = select(func.coalesce(func.sum(PaymentReversal.amount_paise), 0)).where(
+    PaymentReversal.payment_id == PaymentOrder.payment_id, PaymentReversal.status == "applied").correlate(PaymentOrder).scalar_subquery()
+
+
 def _bought():
     """Ledger rows of completed credit purchases that were not refunded in full. Signup bonus and admin grants do not count."""
-    returned = select(func.coalesce(func.sum(PaymentReversal.amount_paise), 0)).where(
-        PaymentReversal.payment_id == PaymentOrder.payment_id, PaymentReversal.status == "applied").scalar_subquery()
     refunded = select(PaymentOrder.id).where(
-        CreditLedgerEntry.idempotency_key == "rzp-" + PaymentOrder.payment_id, returned >= PaymentOrder.amount_paise).exists()
+        CreditLedgerEntry.idempotency_key == "rzp-" + PaymentOrder.payment_id, _returned >= PaymentOrder.amount_paise).correlate(CreditLedgerEntry).exists()
     return CreditLedgerEntry.operation_type.in_(TOPUP_OPS), CreditLedgerEntry.credits_delta > 0, ~refunded
 
 
@@ -1037,7 +1042,7 @@ class AlertPlan:
 
 def _searches_left(bought: list[tuple[int, datetime]], used: list[tuple[int, datetime]], now: datetime) -> int:
     """What runs takes from the oldest purchase that was open on that day, so an old one never uses up a new one."""
-    lots = [[_alert_rule(amount), at, at + timedelta(days=ALERT_DAYS)] for amount, at in sorted(bought, key=lambda x: x[1])]
+    lots = [[searches, at, at + timedelta(days=ALERT_DAYS)] for searches, at in sorted(bought, key=lambda x: x[1])]
     for n, at in used:
         for lot in lots:
             if lot[1] <= at < lot[2]:
@@ -1055,11 +1060,15 @@ async def alert_plans(db: AsyncSession, tenant_id=None) -> dict[uuid.UUID, Alert
     # Two years back: a run of the last year may have taken from a purchase that has ended since.
     since = now - timedelta(days=2 * ALERT_DAYS)
     bought: dict[uuid.UUID, list[tuple[int, datetime]]] = {}
-    for pool, amount, at in (await db.execute(
-            select(scope, CreditLedgerEntry.credits_delta, CreditLedgerEntry.created_at)
+    for pool, amount, at, plan_id, paid, returned in (await db.execute(
+            select(scope, CreditLedgerEntry.credits_delta, CreditLedgerEntry.created_at, PaymentOrder.plan_id, PaymentOrder.amount_paise, _returned)
             .join(Tenant, Tenant.id == CreditLedgerEntry.tenant_id)
+            .outerjoin(PaymentOrder, CreditLedgerEntry.idempotency_key == "rzp-" + PaymentOrder.payment_id)
             .where(*_bought(), CreditLedgerEntry.created_at > since, *family))).all():
-        bought.setdefault(pool, []).append((amount, at))
+        if plan_id in PASS_ENTITLEMENTS:
+            continue  # its searches are the pass
+        kept = 1 - returned / paid if paid else 1  # a payment that was partly given back keeps that part of its searches
+        bought.setdefault(pool, []).append((int(_alert_rule(amount) * kept), at))
     used: dict[uuid.UUID, list[tuple[int, datetime]]] = {}
     for pool, n, at in (await db.execute(
             select(scope, AlertUse.searches, AlertUse.created_at).join(Tenant, Tenant.id == AlertUse.tenant_id)
@@ -1069,7 +1078,7 @@ async def alert_plans(db: AsyncSession, tenant_id=None) -> dict[uuid.UUID, Alert
     for pool, lots in bought.items():
         until = max(at for _, at in lots) + timedelta(days=ALERT_DAYS)
         if until > now:
-            given = sum(_alert_rule(amount) for amount, at in lots if at + timedelta(days=ALERT_DAYS) > now)
+            given = sum(n for n, at in lots if at + timedelta(days=ALERT_DAYS) > now)
             pools[pool] = AlertPlan("pack", pool, _searches_left(lots, used.get(pool, []), now), given, until)
     out: dict[uuid.UUID, AlertPlan] = {}
     if pools:

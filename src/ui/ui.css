@@ -432,8 +432,6 @@ svg {
 
 .table tr:last-child td { border-bottom: 0; }
 .table .right { text-align: right; }
-.table tbody tr.clickable { cursor: pointer; }
-.table tbody tr.clickable:hover td { background: var(--paper-2); }
 
 /* ── Tabs ─────────────────────────────────────────────── */
 .tabs {
@@ -461,9 +459,9 @@ svg {
 
 .tab:hover { color: var(--ink); }
 
-.tab[aria-selected='true'] { color: var(--navy); }
+.tab[aria-selected='true'], .tab[aria-current='page'] { color: var(--navy); }
 
-.tab[aria-selected='true']::after {
+.tab[aria-selected='true']::after, .tab[aria-current='page']::after {
   content: '';
   position: absolute;
   left: var(--s-3);
@@ -474,7 +472,6 @@ svg {
   border-radius: 2px 2px 0 0;
 }
 
-.tab .tab-count { font-weight: 500; color: var(--ink-3); }
 
 /* ── Dialog / sheet ───────────────────────────────────── */
 .overlay {

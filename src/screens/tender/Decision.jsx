@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { AlertTriangle, BadgeCheck, Check, CircleHelp, X } from 'lucide-react';
 import { Badge, Button, Notice, Term, VerdictStamp, useToast } from '../../ui';
 import { useAnswerCondition, useWhatIf } from '../../data/verdict';
-import { formatDate, formatINRShort, parseINR } from '../../lib/format';
+import { useCan } from '../../data/platform';
+import { formatDate, formatINR, parseINR } from '../../lib/format';
 import { quickTogether } from '../../lib/verdict';
 import { amountError } from '../company/shared';
 import { MoneyField } from '../company/MoneyField';
@@ -53,13 +54,13 @@ export function Decision({ verdict, decision: d, fee, actions }) {
           <div>
             <dt><Term k="emd">{tx('EMD')}</Term></dt>
             <dd>
-              {m.emd_inr == null ? tx('Not found') : m.emd_exempt ? tx('Exempt ({emd_inr})', { emd_inr: formatINRShort(m.emd_inr) }) : formatINRShort(m.emd_inr)}
+              {m.emd_inr == null ? tx('Not found') : m.emd_exempt ? tx('Exempt ({emd_inr})', { emd_inr: formatINR(m.emd_inr) }) : formatINR(m.emd_inr)}
               {m.emd_maybe_exempt && <span className="xsmall faint co-line">{tx('You may be exempt. See the EMD condition.')}</span>}
             </dd>
           </div>
-          <div><dt>{tx('Tender fee')}</dt><dd>{m.tender_fee_inr == null ? fee || tx('Not found') : formatINRShort(m.tender_fee_inr)}</dd></div>
+          <div><dt>{tx('Tender fee')}</dt><dd>{m.tender_fee_inr == null ? fee || tx('Not found') : formatINR(m.tender_fee_inr)}</dd></div>
           {m.performance_security_inr != null && (
-            <div><dt>{tx('{security}, if you win', { security: <Term k="pbg">{tx('Performance security')}</Term> })}</dt><dd>{tx('About {performance_security_inr}', { performance_security_inr: formatINRShort(m.performance_security_inr) })}</dd></div>
+            <div><dt>{tx('{security}, if you win', { security: <Term k="pbg">{tx('Performance security')}</Term> })}</dt><dd>{tx('About {performance_security_inr}', { performance_security_inr: formatINR(m.performance_security_inr) })}</dd></div>
           )}
         </dl>
         <p className="xsmall muted vd-confidence">
@@ -75,8 +76,10 @@ export function Decision({ verdict, decision: d, fee, actions }) {
 /** "I have checked this myself": offered only on conditions our papers cannot settle. */
 export function AnswerButtons({ tenderId, requirementId, answer }) {
   const save = useAnswerCondition(tenderId);
+  const can = useCan();
   const { toast } = useToast();
   const send = (value) => save.mutate({ requirementId, answer: value }, { onSuccess: () => toast(tx('Saved')) });
+  if (!can.edit) return answer ? <p className="xsmall muted">{tx('You said:')} {answer === 'meets' ? tx('we meet this') : tx('we don’t meet this')}.</p> : null;
   return (
     <div className="stack-sm">
       <div className="row">
@@ -230,6 +233,7 @@ const word = (s) => tx(WORD[s] || 'needs a check');
 export function WhatIf({ tenderId }) {
   const [form, setForm] = useState({});
   const [count, setCount] = useState('1');
+  const can = useCan();
   const run = useWhatIf(tenderId);
   const keys = [...FIELDS, ...PARTNER].map(([k]) => k);
   const errors = Object.fromEntries(keys.map((k) => [k, amountError(form[k])]));
@@ -244,6 +248,7 @@ export function WhatIf({ tenderId }) {
     <MoneyField key={k} label={tx(label)} value={form[k] || ''} error={errors[k] || undefined} onChange={(v) => setForm((f) => ({ ...f, [k]: v }))} />
   );
   const r = run.data;
+  if (!can.edit) return null; // the server works it out only for people who may change things
   return (
     <details className="panel vd-whatif">
       <summary className="panel-head">

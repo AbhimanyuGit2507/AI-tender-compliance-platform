@@ -3,8 +3,10 @@ import { Download, Table2 } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Field, Notice, SkeletonList, useToast } from '../../ui';
 import { useBOQ } from '../../data/hooks';
 import { useSavePricing, useSaveRates } from '../../data/bidpack';
+import { useCan } from '../../data/platform';
 import { cleanRate, pasteRates, rateAtPercent } from '../../lib/bidpack';
 import api from '../../services/api';
+import { ForEditors } from '../shared/ForEditors';
 import { AddFilesButton } from './AddFilesButton';
 import { FileNotes } from './FileNotes';
 import { Source } from './bidfile/Source';
@@ -68,6 +70,7 @@ function Pricing({ t, data }) {
   const { price } = data;
   const [form, setForm] = useState(data.pricing || {});
   const save = useSavePricing(t.id);
+  const can = useCan();
   const later = useAutosave((next) => save.mutate(next));
   const change = (patch) => {
     const next = { ...form, ...patch };
@@ -82,8 +85,8 @@ function Pricing({ t, data }) {
 
   return (
     <section className="panel" aria-label={tx('Your price')}>
-      <div className="panel-head"><h2>{tx('Your price')}</h2><span className="xsmall muted" role="status">{save.isPending ? tx('Saving…') : save.isError ? '' : tx('Saves as you type')}</span></div>
-      <div className="panel-body stack">
+      <div className="panel-head"><h2>{tx('Your price')}</h2><span className="xsmall muted" role="status">{save.isPending ? tx('Saving…') : save.isError || !can.edit ? '' : tx('Saves as you type')}</span></div>
+      <div className="panel-body stack"><ForEditors>
         <div className="price-form">
           <Field label={tx('How you quote')} className="grow">
             {(p) => (
@@ -158,7 +161,7 @@ function Pricing({ t, data }) {
             </>
           )}
         </details>
-      </div>
+      </ForEditors></div>
     </section>
   );
 }
@@ -171,6 +174,7 @@ function Items({ t, data }) {
   const [percent, setPercent] = useState('');
   const [busy, setBusy] = useState(false);
   const save = useSaveRates(t.id);
+  const can = useCan();
   const { toast } = useToast();
   const rows = items.filter((i) => !i.is_heading);
   const ids = rows.map((i) => i.id);
@@ -247,7 +251,7 @@ function Items({ t, data }) {
           <Button icon={Download} loading={busy} busyLabel={tx('Making the sheet…')} disabled={save.isPending || Object.keys(draft).length > 0} onClick={download}>{tx('Excel')}</Button>
         </div>
       </div>
-      {byItem && (
+      {byItem && can.edit && (
         <div className="panel-body rate-bar">
           <p className="small muted">{save.isPending ? tx('Saving…') : Object.keys(draft).length ? tx('Not saved yet') : tx('Rates save as you type. Press Enter for the next item, or paste a column from Excel.')}</p>
           {canFill && (
@@ -281,7 +285,7 @@ function Items({ t, data }) {
                   {byItem ? (
                     <>
                       <td className="num right" data-label={tx('Your rate (₹)')}>
-                        <input className="input rate-input" inputMode="decimal" autoComplete="off" value={shown(i)} aria-invalid={bad[i.id] !== undefined || undefined}
+                        <input className="input rate-input" inputMode="decimal" autoComplete="off" disabled={!can.edit} value={shown(i)} aria-invalid={bad[i.id] !== undefined || undefined}
                           aria-label={tx('Your rate for item {item}', { item: i.item_no || i.description })} onChange={(e) => type(i.id, e.target.value)} onKeyDown={(e) => onKey(e, n)} onPaste={(e) => onPaste(e, n)} />
                       </td>
                       <td className="num right strong" data-label={tx('Amount (₹)')}>{num(amount(i))}</td>

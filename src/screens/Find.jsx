@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Search, Building2, MapPin, ExternalLink, ChevronDown, Check, X, FileSearch, BellPlus } from 'lucide-react';
 import { SavedSearches } from './find/SavedSearches';
 import { AlertEditor } from './alerts/AlertEditor';
 import { Badge, Button, Countdown, EmptyState, ErrorState, Money, Notice, SkeletonList, VerdictStamp } from '../ui';
 import { useDiscoveryFeed, useUnlockedTenders } from '../data/hooks';
+import { useCan } from '../data/platform';
 import { STATES } from '../lib/alerts';
 import { formatINRShort, titleCaseSlug } from '../lib/format';
 import { useTitle } from '../lib/useTitle';
@@ -76,16 +77,31 @@ export default function FindPage() {
 function Find() {
   useTitle('Find tenders');
   const { openAddTender } = useShell();
+  const can = useCan();
   const { filters, setFilter, reset, apply } = useFilters();
   const [saveOpen, setSaveOpen] = useState(false);
   const [q, setQ] = useState(filters.q);
 
-  useEffect(() => setQ(filters.q), [filters.q]);
+  // What is being typed stays in the box: only words that came from elsewhere (an alert, the back button) replace it.
+  const sent = useRef(filters.q);
   useEffect(() => {
-    const id = setTimeout(() => q !== filters.q && setFilter('q', q.trim()), 400);
+    if (filters.q === sent.current) return;
+    sent.current = filters.q;
+    setQ(filters.q);
+  }, [filters.q]);
+  const search = () => {
+    if (q.trim() === filters.q) return;
+    sent.current = q.trim();
+    setFilter('q', q.trim());
+  };
+  // The latest one, so that a filter chosen while the timer runs is not put back.
+  const latest = useRef(search);
+  useEffect(() => { latest.current = search; });
+  useEffect(() => {
+    const id = setTimeout(() => latest.current(), 400);
     return () => clearTimeout(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
+  const clear = () => { setQ(''); reset(); };
 
   const [minValue, maxValue] = filters.value ? filters.value.split('-') : ['', ''];
   const apiFilters = {
@@ -110,11 +126,11 @@ function Find() {
         <div>
           <p>Open government tenders from CPPP, GeM and state portals. Browsing and reading a listing are free.</p>
         </div>
-        <Button icon={BellPlus} onClick={() => setSaveOpen(true)}>Alert me</Button>
+        {can.edit && <Button icon={BellPlus} onClick={() => setSaveOpen(true)}>Alert me</Button>}
       </div>
 
       <div className="stack">
-        <form className="input-affix" role="search" onSubmit={(e) => { e.preventDefault(); setFilter('q', q.trim()); }}>
+        <form className="input-affix" role="search" onSubmit={(e) => { e.preventDefault(); search(); }}>
           <Search aria-hidden="true" />
           <input
             className="input"
@@ -142,10 +158,10 @@ function Find() {
           </button>
           <div className="grow" />
           <FilterSelect label="Sort" value={filters.sort} onChange={(v) => setFilter('sort', v)} options={SORTS} />
-          {changed && <button type="button" className="link-btn" onClick={reset}>Clear filters</button>}
+          {changed && <button type="button" className="link-btn" onClick={clear}>Clear filters</button>}
         </div>
 
-        <SavedSearches current={filters} onApply={apply} />
+        <SavedSearches current={filters} onApply={(f) => { setQ(f.q || ''); apply(f); }} />
         <Downloaded />
         {saveOpen && <AlertEditor alert={{ filters }} onClose={() => setSaveOpen(false)} />}
 
@@ -159,7 +175,7 @@ function Find() {
           <SkeletonList rows={6} h={96} />
         ) : feed.isError ? (
           feed.error?.code === 'feed_not_connected' ? (
-            <EmptyState icon={FileSearch} title="Live tenders aren’t connected yet" actions={<Button variant="primary" onClick={openAddTender}>Upload a tender</Button>}>
+            <EmptyState icon={FileSearch} title="Live tenders aren’t connected yet" actions={can.edit && <Button variant="primary" onClick={openAddTender}>Upload a tender</Button>}>
               No search will show results until the tender feed is switched on. Download the NIT from the portal and upload it here.
             </EmptyState>
           ) : feed.error?.status === 503 ? (
@@ -173,7 +189,7 @@ function Find() {
             We compared the first {feed.data.pages.length === 1 ? 'page' : `${feed.data.pages.length} pages`} of {first.total_count?.toLocaleString('en-IN')} open tenders with your turnover and works. There are more to check.
           </EmptyState>
         ) : items.length === 0 ? (
-          <EmptyState icon={FileSearch} title="No open tenders match these filters" actions={changed && <Button onClick={reset}>Clear filters</Button>}>
+          <EmptyState icon={FileSearch} title="No open tenders match these filters" actions={changed && <Button onClick={clear}>Clear filters</Button>}>
             Try another state, a wider closing date, or fewer words in the search.
           </EmptyState>
         ) : (

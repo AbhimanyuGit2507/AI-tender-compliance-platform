@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { Languages } from 'lucide-react';
 import { Button, Dialog, Field, Notice, useToast } from '../../ui';
 import { useCredits, useTenderLanguage } from '../../data/hooks';
+import { useCan } from '../../data/platform';
 import { creditsText } from '../../lib/costState';
 import { TENDER_LANGUAGES, languageLabel as label } from '../../lib/languages';
 import { tx, txCredits } from '../../lib/i18n';
+import { EditorsOnly } from '../shared/ForEditors';
 
 
 function useAnswer(t) {
@@ -23,6 +25,7 @@ function useAnswer(t) {
 /** The notice is in another language than expected. Nothing is read in it, and nothing charged, before the user says so. */
 export function LanguageQuestion({ t }) {
   const { ask, extra_percent: extra } = t.language;
+  const can = useCan();
   const { send, pending, answer } = useAnswer(t);
   const credits = useCredits();
   const found = ask.detected;
@@ -48,7 +51,7 @@ export function LanguageQuestion({ t }) {
             </p>
           </>
         )}
-        <div className="row">
+        {!can.edit ? <EditorsOnly /> : <div className="row">
           <Button variant="primary" icon={Languages} cost={{ credits: ask.credits }} loading={pending && answer !== 'decline'} disabled={pending} onClick={() => send(isSwitch ? 'switch' : 'add', found.code)}>
             {isSwitch ? tx('Switch to {name}', { name: tx(found.name) }) : tx('Read in {name}', { name: tx(found.name) })}
           </Button>
@@ -56,7 +59,7 @@ export function LanguageQuestion({ t }) {
             {isSwitch ? tx('Keep {name}', { name: tx(ask.chosen.name) }) : tx('Continue without it')}
           </Button>
           {!isSwitch && typeof balance === 'number' && <span className="small muted">{tx('You have {count}.', { count: txCredits(balance) })}</span>}
-        </div>
+        </div>}
       </div>
     </section>
   );
@@ -65,8 +68,9 @@ export function LanguageQuestion({ t }) {
 /** What was decided about the language, in one line, with a way to change it. Nothing for an ordinary tender. */
 export function LanguageLine({ t, onChange }) {
   const l = t.language;
+  const can = useCan();
   if (!l || l.ask || (l.support && !l.given_back)) return null;
-  const change = <Button size="sm" onClick={onChange}>{tx('Choose language')}</Button>;
+  const change = can.edit && <Button size="sm" onClick={onChange}>{tx('Choose language')}</Button>;
   if (l.failed) {
     return <Notice tone="warn" className="mb-4" action={change}>{tx('We couldn’t read this tender again in its language, so the earlier reading stays.')}{l.given_back > 0 && tx(' {count} came back to you.', { count: txCredits(l.given_back) })}</Notice>;
   }

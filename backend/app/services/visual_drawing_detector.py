@@ -6,14 +6,12 @@ Cost target: ~₹0.15 per visual page (only 5-15 pages per 200-page tender = ₹
 """
 from __future__ import annotations
 
-import io
 from dataclasses import asdict, dataclass
 from typing import Any
 
 import fitz  # PyMuPDF
 import structlog
 
-from app.services.llm_router import LLMTier, get_llm_router
 
 logger = structlog.get_logger(__name__)
 

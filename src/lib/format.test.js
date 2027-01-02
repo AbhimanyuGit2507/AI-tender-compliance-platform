@@ -27,6 +27,7 @@ describe('formatINRShort', () => {
     expect(formatINRShort(486000000)).toBe('₹48.6 Cr');
     expect(formatINRShort(10000000)).toBe('₹1 Cr');
   });
+  it('never rounds to 100 L', () => { expect(formatINRShort(9999999)).toBe('₹1 Cr'); expect(formatINRShort(9990000)).toBe('₹99.9 L'); });
   it('full digits under 1 lakh', () => expect(formatINRShort(99999)).toBe('₹99,999'));
 });
 
@@ -50,6 +51,7 @@ describe('parseINR', () => {
 describe('closingInfo', () => {
   const now = Date.parse('2026-12-15T06:00:00Z'); // 11:30 am IST
   it('unknown date', () => expect(closingInfo(null, now).tone).toBe('none'));
+  it('closed yesterday evening, by the Indian day', () => expect(closingInfo('2026-12-14T17:00:00+05:30', new Date('2026-12-15T09:00:00+05:30').getTime())).toMatchObject({ tone: 'closed', label: 'Closed 1 day ago' }));
   it('closed', () => expect(closingInfo('2026-12-13T06:00:00Z', now)).toMatchObject({ tone: 'closed', label: 'Closed 2 days ago' }));
   it('today in IST', () => expect(closingInfo('2026-12-15T09:30:00Z', now)).toMatchObject({ tone: 'soon', label: 'Closes today at 3:00 pm' }));
   it('soon and calm', () => {

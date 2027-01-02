@@ -39,8 +39,10 @@ def bounded(pattern: str, flags: int = 0, gap: int = 20) -> re.Pattern:
 
 
 _NUM = r"\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?"
-# only after a currency marker: "Rs. 1,350000", and "Rs . 18 , 40 , 000" as a scan reads it
-_NUM_LOOSE = r"\d{1,3}(?:\s,\s\d{2,3})+|\d[\d,]*\d(?:\.\d+)?|\d+(?:\.\d+)?"
+# one figure broken by blanks at its commas, as scans and narrow columns give it: "3, 50,00,000", "18 , 40 , 000"
+SPACED_NUM = r"\d{1,3}(?:\s?,\s?\d{2})*\s?,\s?\d{3}(?![\d,])(?:\.\d+)?"
+# only after a currency marker: also "Rs. 1,350000"
+_NUM_LOOSE = SPACED_NUM + r"|\d{1,3}(?:\s,\s\d{2,3})+|\d[\d,]*\d(?:\.\d+)?|\d+(?:\.\d+)?"
 _AFTER = r"(?!\d|,\d|\.\d)"
 _AMOUNT_RE = bounded(   # the figure may stand far from its "Rs." in a table
     rf"(?:(?P<cur>{_CUR})\s*[.:=,]?\s*(?P<num>{_NUM_LOOSE}){_AFTER}(?:\s*(?P<unit>{_UNIT}|l){_UNIT_END})?"
@@ -115,6 +117,12 @@ def _scale(unit: str | None) -> int:
 
 def _to_int(num: str, unit: str | None) -> int:
     return int(round(float(re.sub(r"[,\s]", "", num)) * _scale(unit)))
+
+
+def digits_of(text: str) -> str:
+    """The digits of an amount written without a scale word, blanks and commas left out: "2 40 000.00/-" -> "240000"."""
+    t = fold_digits(text)
+    return "" if re.search(rf"(?:{_UNIT}|\d\s*l){_UNIT_END}", t, re.I) else re.sub(r"[,\s]", "", re.sub(r"\.\d{1,2}(?!\d)", "", t))
 
 
 def word_value(word: str) -> int | None:
@@ -219,6 +227,14 @@ def find_amounts(text: str | None) -> list[int]:
     return [m.value for m in find_money(text)]
 
 
+MOST_RUPEES = 10 ** 12  # ₹1 lakh crore
+
+
+def scaled(figure: float, scale: int) -> int:
+    """A figure under "Rs. in Lakh". One that would pass ₹1 lakh crore was written in full rupees in spite of the heading."""
+    return int(round(figure if figure * scale > MOST_RUPEES else figure * scale))
+
+
 def header_scale(text: str | None) -> int:
     """1,00,000 for a column headed "Rs. in Lakhs", 1,00,00,000 for "(₹ in Crore)", else 1."""
     m = _HEADER_SCALE_RE.search(text or "")
@@ -236,7 +252,7 @@ def parse_inr(text: str | None) -> int | None:
     if scale > 1:  # "245.67 (Rs. in lakhs)"
         numbers = re.findall(rf"(?<![\w.,]){_NUM}{_AFTER}", _HEADER_SCALE_RE.sub(" ", text))
         if len(numbers) == 1:
-            return int(round(float(numbers[0].replace(",", "")) * scale))
+            return scaled(float(numbers[0].replace(",", "")), scale)
     amounts = find_amounts(text)
     if amounts:
         return amounts[0]

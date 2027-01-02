@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { Briefcase, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Button, Dialog, EmptyState, Field, IconButton, Notice, Term, useToast } from '../../ui';
 import { useDeleteProject, useSaveProject } from '../../data/company';
+import { useCan } from '../../data/platform';
 import { formatDate, formatINRShort, parseINR } from '../../lib/format';
 import { amountError, amountText } from './shared';
 import { MoneyField } from './MoneyField';
@@ -210,6 +211,7 @@ export default function Works({ vault }) {
   const works = [...(vault.projects || [])].sort((a, b) => (b.completion_year || 0) - (a.completion_year || 0));
   const [editing, setEditing] = useState(null); // null | 'new' | work
   const [deleting, setDeleting] = useState(null);
+  const can = useCan();
   // Stable callbacks: Dialog re-runs its focus trap when onClose changes.
   const closeEdit = useCallback(() => setEditing(null), []);
   const closeDelete = useCallback(() => setDeleting(null), []);
@@ -219,13 +221,13 @@ export default function Works({ vault }) {
       <div className="panel">
         <div className="panel-head">
           <h2>Completed works</h2>
-          {works.length > 0 && <Button icon={Plus} variant="primary" size="sm" onClick={() => setEditing('new')}>Add work</Button>}
+          {can.edit && works.length > 0 && <Button icon={Plus} variant="primary" size="sm" onClick={() => setEditing('new')}>Add work</Button>}
         </div>
         {works.length === 0 ? (
           <EmptyState
             icon={Briefcase}
             title="No completed works yet"
-            actions={<Button icon={Plus} variant="primary" onClick={() => setEditing('new')}>Add work</Button>}
+            actions={can.edit && <Button icon={Plus} variant="primary" onClick={() => setEditing('new')}>Add work</Button>}
           >
             Tenders ask for <Term k="similarWork">similar work</Term> you have finished, for example one work of 80% of the
             tender value. Add your largest completed works first.
@@ -256,8 +258,8 @@ export default function Works({ vault }) {
                     <td data-label="Type">{w.category || '—'}</td>
                     <td>
                       <div className="row co-actions">
-                        <IconButton label={`Edit ${w.name}`} icon={Pencil} onClick={() => setEditing(w)} />
-                        <IconButton label={`Delete ${w.name}`} icon={Trash2} onClick={() => setDeleting(w)} />
+                        {can.edit && <IconButton label={`Edit ${w.name}`} icon={Pencil} onClick={() => setEditing(w)} />}
+                        {can.manage && <IconButton label={`Delete ${w.name}`} icon={Trash2} onClick={() => setDeleting(w)} />}
                       </div>
                     </td>
                   </tr>

@@ -3,15 +3,17 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { ArrowLeft, MoreHorizontal, RotateCcw, Trash2, ExternalLink, Languages } from 'lucide-react';
 import { Button, Countdown, Dialog, ErrorState, Menu, MenuItem, Money, Notice, Skeleton, Steps, Thinking, Working, useOpenTabInView, useToast } from '../../ui';
 import { useElapsed } from '../../ui/Working';
-import { useCredits, useDeleteTender, useImportTender, useReadAgain, useRefreshAfterReading, useTender } from '../../data/hooks';
+import { useCredits, useDeleteTender, useImportTender, useReadAgain, useRefreshAfterReading, useTender, useUpdateTender } from '../../data/hooks';
+import { useCan } from '../../data/platform';
 import { costState } from '../../lib/costState';
 import { readLabel, readStep } from '../../lib/waiting';
-import { formatDateTime, formatINRShort } from '../../lib/format';
+import { formatDateTime, formatINR, formatINRShort } from '../../lib/format';
 import { LANGUAGE_COSTS } from '../../data/tender';
 import { useTitle } from '../../lib/useTitle';
 import { ACTION_LABELS } from '../../lib/resume';
 import { useShell } from '../../app/shellContext';
-import { NextActionButton, StageSelect, TenderStatus } from '../shared/TenderBits';
+import { NextActionButton, OutcomeDialog, StageSelect, TenderStatus } from '../shared/TenderBits';
+import { EditorsOnly } from '../shared/ForEditors';
 import { PdfSheet } from './PdfSheet';
 import { PdfCtx } from './pdfContext';
 import { OverviewTab } from './OverviewTab';
@@ -47,6 +49,7 @@ export default function TenderPage() {
   const [pdf, setPdf] = useState(null);
   const [pickLanguage, setPickLanguage] = useState(false);
   const t = tender.data;
+  const can = useCan();
   useTitle(t ? t.title : tx('Tender'));
   useRefreshAfterReading(t);
 
@@ -79,13 +82,13 @@ export default function TenderPage() {
   return (
     <PdfCtx.Provider value={openPage}>
       <Header t={t} tab={tab} showTabs={!t.processing && !t.failed && !t.needsLanguage && !t.notRead} onLanguage={() => setPickLanguage(true)} />
-      <div className="page tp-body" role="tabpanel" aria-label={tx(active.label)}>
+      <div className="page tp-body" role="region" aria-label={tx(active.label)}>
         {run && !t.processing && !t.failed && (
           <Notice className="mb-4">{tx('Credits added. Press the button below to {run}. Nothing is charged until you press it.', { run: tx(run) })}</Notice>
         )}
         {t.processing ? <Processing t={t} /> : t.failed ? <Failed t={t} /> : t.notRead ? <NotRead t={t} /> : t.needsLanguage && t.language?.ask ? <LanguageQuestion t={t} /> : (
           <>
-            {t.language?.ask ? <LanguageQuestion t={t} /> : <LanguageLine t={t} onChange={() => setPickLanguage(true)} />}
+            {t.language?.ask && can.edit ? <LanguageQuestion t={t} /> : <LanguageLine t={t} onChange={() => setPickLanguage(true)} />}
             <ReadingMore t={t} />
             {['won', 'lost'].includes(t.stage) && t.unlocked.includes('eligibility') && <VerdictQuestion tenderId={t.id} />}
             <active.C t={t} />
@@ -103,6 +106,7 @@ function Header({ t, tab, showTabs, onLanguage }) {
   const s = t.summary;
   const del = useDeleteTender();
   const navigate = useNavigate();
+  const can = useCan();
   const { toast } = useToast();
   const [confirm, setConfirm] = useState(false);
   // The server refunds a paid read when no file of the tender was read yet.
@@ -122,21 +126,21 @@ function Header({ t, tab, showTabs, onLanguage }) {
           <div>
             <h1 className="tp-title">{t.title}</h1>
             {sub && <p className="tp-sub">{sub}</p>}
-            {t.outcome && ['won', 'lost'].includes(t.stage) && <OutcomeLine t={t} />}
+            {['won', 'lost'].includes(t.stage) && (t.outcome || can.edit) && <OutcomeLine t={t} canEdit={can.edit} />}
           </div>
           <div className="tp-actions">
             <TenderStatus tender={t} size="md" />
             <div className="row">
               {showTabs && <StageSelect tender={t} />}
               {showTabs && !(tab === 'eligibility' && !t.unlocked.includes('eligibility')) && !(tab === 'bid-file' && !t.unlocked.includes('bid_file')) && <NextActionButton tender={t} />}
-              <Menu
+              {(can.edit || t.sourceUrl) && <Menu
                 label={tx('More actions')}
                 trigger={(p) => <button type="button" className="icon-btn" aria-label={tx('More actions')} {...p}><MoreHorizontal aria-hidden="true" /></button>}
               >
                 {t.sourceUrl && <MenuItem as="a" href={t.sourceUrl} target="_blank" rel="noreferrer" icon={ExternalLink}>{tx('Open on tender portal')}</MenuItem>}
-                {showTabs && !t.language?.ask && <MenuItem icon={Languages} onClick={onLanguage}>{t.language?.support ? tx('Read in {name}: change', { name: tx(t.language.read_as.name) }) : tx('Notice is in another language')}</MenuItem>}
-                <MenuItem icon={Trash2} danger onClick={() => setConfirm(true)}>{tx('Delete tender')}</MenuItem>
-              </Menu>
+                {can.edit && showTabs && !t.language?.ask && <MenuItem icon={Languages} onClick={onLanguage}>{t.language?.support ? tx('Read in {name}: change', { name: tx(t.language.read_as.name) }) : tx('Notice is in another language')}</MenuItem>}
+                {can.manage && <MenuItem icon={Trash2} danger onClick={() => setConfirm(true)}>{tx('Delete tender')}</MenuItem>}
+              </Menu>}
             </div>
           </div>
         </div>
@@ -151,17 +155,17 @@ function Header({ t, tab, showTabs, onLanguage }) {
           <div className="fact"><dt>{tx('Value')}</dt><dd><Money value={t.value} fallback={missing} /></dd></div>
           <div className="fact">
             <dt>{tx('EMD')}</dt>
-            <dd>{t.emd ? formatINRShort(t.emd) : t.emd === 0 ? tx('Nil') : <span className="faint">{missing}</span>}{emdNote && <span className="faint small"> · {emdNote}</span>}</dd>
+            <dd>{t.emd ? formatINR(t.emd) : t.emd === 0 ? tx('Nil') : <span className="faint">{missing}</span>}{emdNote && <span className="faint small"> · {emdNote}</span>}</dd>
           </div>
           <div className="fact">
             <dt>{tx('Tender fee')}</dt>
-            <dd>{s.tender_fee_display || (s.tender_fee_inr ? formatINRShort(s.tender_fee_inr) : s.stated?.tender_fee_inr || <span className="faint">{missing}</span>)}</dd>
+            <dd>{s.tender_fee_display || (s.tender_fee_inr ? formatINR(s.tender_fee_inr) : s.stated?.tender_fee_inr || <span className="faint">{missing}</span>)}</dd>
           </div>
         </dl>}
 
         {showTabs && <nav ref={strip} className="tabs" aria-label={tx('Tender sections')}>
           {TABS.map((x) => (
-            <Link key={x.id} to={`/tenders/${t.id}/${x.id}`} className="tab" aria-current={x.id === tab ? 'page' : undefined} aria-selected={x.id === tab}>
+            <Link key={x.id} to={`/tenders/${t.id}/${x.id}`} className="tab" aria-current={x.id === tab ? 'page' : undefined}>
               {tx(x.label)}
             </Link>
           ))}
@@ -234,6 +238,7 @@ function ReadingMore({ t }) {
 
 /** Brought in from the free read without an account, when today's free read was already used. */
 function NotRead({ t }) {
+  const can = useCan();
   const { toast } = useToast();
   const read = useReadAgain(t.id);
   const credits = useCredits();
@@ -243,15 +248,16 @@ function NotRead({ t }) {
       <h2 className="h3">{tx('Not read yet')}</h2>
       <p className="muted mt-2">{tx('So far we have only made a short preview. Read the whole tender to see its conditions, documents and dates with page numbers.')}</p>
       <div className="row mt-4">
-        <Button variant="primary" cost={cost} loading={read.isPending} busyLabel={tx('Starting…')} onClick={() => read.mutate(undefined, { onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
+        {!can.edit ? <EditorsOnly /> : <Button variant="primary" cost={cost} loading={read.isPending} busyLabel={tx('Starting…')} onClick={() => read.mutate(undefined, { onError: (e) => e.status !== 402 && toast(e.message, 'error') })}>
           {tx('Read this tender')}
-        </Button>
+        </Button>}
       </div>
     </div>
   );
 }
 
 function Failed({ t }) {
+  const can = useCan();
   const { openAddTender } = useShell();
   const { toast } = useToast();
   const again = useReadAgain(t.id);
@@ -280,7 +286,7 @@ function Failed({ t }) {
         </p>
       ) : null}
       {!found && !t.failureReason && <p className="muted mt-3">{tx('Upload the PDF or Word file downloaded from the tender portal, not a scan or photo.')}</p>}
-      <div className="row mt-4">
+      {!can.edit ? <div className="mt-4"><EditorsOnly /></div> : <div className="row mt-4">
         {found && (
           <Button variant="primary" icon={Languages} cost={withLanguage} loading={again.isPending} busyLabel={tx('Starting…')} onClick={() => start(found.code)}>
             {tx('Read in {name}', { name: tx(found.name) })}
@@ -297,13 +303,16 @@ function Failed({ t }) {
           </Button>
         )}
         <Button variant={canReadAgain || found || irn ? 'secondary' : 'primary'} onClick={openAddTender}>{canReadAgain ? tx('Upload another file') : tx('Upload again')}</Button>
-      </div>
+      </div>}
     </div>
   );
 }
 
-function OutcomeLine({ t }) {
-  const o = t.outcome;
+function OutcomeLine({ t, canEdit }) {
+  const update = useUpdateTender();
+  const { toast } = useToast();
+  const [editing, setEditing] = useState(false);
+  const o = t.outcome || {};
   const parts = [];
   if (t.stage === 'won') parts.push(tx('Won'));
   else parts.push(o.rank ? tx('Lost at L{rank}', { rank: o.rank }) : tx('Lost'));
@@ -313,5 +322,15 @@ function OutcomeLine({ t }) {
     const gap = ((o.our_quote_inr - o.winning_quote_inr) / o.winning_quote_inr) * 100;
     parts.push(tx(gap >= 0 ? '{gap}% above L1' : '{gap}% below L1', { gap: Math.abs(gap).toFixed(1) }));
   }
-  return <p className={`tp-sub strong ${t.stage === 'won' ? 'text-pass' : ''}`}>{parts.join(' · ')}</p>;
+  const save = (outcome) => update.mutate({ id: t.id, patch: { bid_stage: t.stage, outcome } }, {
+    onSuccess: () => { setEditing(false); toast(tx('Saved')); },
+    onError: (e) => toast(e.message, 'error'),
+  });
+  return (
+    <div className="tp-sub">
+      <span className={`strong ${t.stage === 'won' ? 'text-pass' : ''}`}>{parts.join(' · ')}</span>{' '}
+      {canEdit && <button type="button" className="link-btn small" onClick={() => setEditing(true)}>{t.outcome ? tx('Edit result') : tx('Record the result')}</button>}
+      {editing && <OutcomeDialog tender={t} stage={t.stage} editing saving={update.isPending} onClose={() => setEditing(false)} onSave={save} />}
+    </div>
+  );
 }

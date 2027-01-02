@@ -6,6 +6,7 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [unreachable, setUnreachable] = useState(false); // there is a session, but the server could not be asked who it is
 
   const fetchCurrentUser = useCallback(async () => {
     if (!api.isAuthenticated()) {
@@ -16,6 +17,7 @@ export function AuthProvider({ children }) {
 
     try {
       const userData = await api.getMe();
+      setUnreachable(false);
       if (userData && userData.user_id) {
         setUser(userData);
         return userData;
@@ -28,6 +30,7 @@ export function AuthProvider({ children }) {
         api.clearAuth();
         setUser(null);
       }
+      setUnreachable(!err?.status || err.status === 429 || err.status >= 500);
     } finally {
       setIsLoading(false);
     }
@@ -46,6 +49,21 @@ export function AuthProvider({ children }) {
       window.removeEventListener('bidkaro:unauthorized', handleUnauthorized);
     };
   }, [fetchCurrentUser]);
+
+  // Nobody has to press Retry: ask again every few seconds, and at once when the connection is back.
+  const waiting = unreachable && !user && api.isAuthenticated();
+  useEffect(() => {
+    if (!waiting) return undefined;
+    let timer;
+    const askLater = () => { timer = setTimeout(async () => { await fetchCurrentUser(); if (timer) askLater(); }, 15_000); };
+    askLater();
+    window.addEventListener('online', fetchCurrentUser);
+    return () => {
+      clearTimeout(timer);
+      timer = null;
+      window.removeEventListener('online', fetchCurrentUser);
+    };
+  }, [waiting, fetchCurrentUser]);
 
   const login = async (email, password) => {
     const data = await api.login(email, password);
@@ -102,27 +120,11 @@ export function AuthProvider({ children }) {
     return await api.migrateGuestSession(guestTenderId, anonSessionId);
   };
 
-  // Called by OnboardingWizard after completion
-  const markOnboardingComplete = async () => {
-    try {
-      await api.completeOnboarding();
-      setUser((prev) => prev ? { ...prev, onboarding_complete: true } : prev);
-    } catch (_) {
-      setUser((prev) => prev ? { ...prev, onboarding_complete: true } : prev);
-    }
-  };
-
   const value = {
     user,
     isAuthenticated: Boolean(user && !user.is_anonymous),
     isLoading,
-    // Derived: show wizard if authenticated, not anonymous, and onboarding not done
-    showOnboarding: Boolean(
-      user &&
-      !user.is_anonymous &&
-      !user.onboarding_complete &&
-      api.isAuthenticated()
-    ),
+    unreachable: waiting,
     login,
     register,
     sendOtp,
@@ -133,7 +135,6 @@ export function AuthProvider({ children }) {
     migrateGuestSession,
     logout,
     refreshUser: fetchCurrentUser,
-    markOnboardingComplete,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -142,12 +143,9 @@ export function AuthProvider({ children }) {
 // Safe fallback state for React Fast Refresh / HMR transitions
 const DEFAULT_AUTH_STATE = {
   user: null,
-  tenant: null,
-  token: null,
   isAuthenticated: false,
   isLoading: true,
-  isGuestTrial: false,
-  needsOnboarding: false,
+  unreachable: false,
   login: async () => {},
   register: async () => {},
   sendOtp: async () => {},
@@ -158,7 +156,6 @@ const DEFAULT_AUTH_STATE = {
   migrateGuestSession: async () => {},
   logout: () => {},
   refreshUser: async () => {},
-  markOnboardingComplete: () => {},
 };
 
 export function useAuth() {

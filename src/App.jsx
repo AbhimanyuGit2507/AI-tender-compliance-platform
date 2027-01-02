@@ -3,11 +3,13 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from '
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { ToastProvider, Button } from './ui';
+import { ToastProvider, Button, ErrorState } from './ui';
 import ServerWakingBanner from './components/common/ServerWakingBanner';
 import { AppShell } from './app/AppShell';
 import { AppLanguage } from './app/AppLanguage';
+import { FreshCache } from './app/FreshCache';
 import { SITE } from './lib/site';
+import { tx } from './lib/i18n';
 
 const Landing = lazy(() => import('./screens/public/Landing'));
 const Pricing = lazy(() => import('./screens/public/Pricing'));
@@ -88,10 +90,17 @@ function Boundary({ children }) {
   );
 }
 
-function RequireAuth({ children }) {
-  const { isAuthenticated, isLoading } = useAuth();
+export function RequireAuth({ children }) {
+  const { isAuthenticated, isLoading, unreachable, refreshUser } = useAuth();
   const location = useLocation();
   if (isLoading) return <PageLoading />;
+  if (unreachable) {
+    return (
+      <div className="page page-narrow">
+        <ErrorState title={tx('We can’t reach the server.')} error={{ message: tx('You are still signed in. We keep trying by ourselves.') }} onRetry={refreshUser} />
+      </div>
+    );
+  }
   if (!isAuthenticated) {
     const next = encodeURIComponent(location.pathname + location.search);
     let expired = '';
@@ -126,6 +135,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <AuthProvider>
+          <FreshCache />
           <ToastProvider>
             <ServerWakingBanner />
             <BrowserRouter>

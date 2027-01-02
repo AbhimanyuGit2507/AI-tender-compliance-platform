@@ -5,11 +5,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../test/render';
 import { AddTenderDialog } from './AppShell';
 
-vi.mock('../data/hooks', () => ({
-  useCredits: () => ({ data: { costs: { read: 15 }, dailyFreeAvailable: false } }),
-  useTenders: () => ({ data: [] }),
-  useUploadTender: () => ({ reset: () => {}, mutateAsync: vi.fn(), isPending: false }),
-}));
+const upload = vi.hoisted(() => vi.fn());
+vi.mock('../data/hooks', async () => {
+  const { useMutation } = await import('@tanstack/react-query');
+  return {
+    useCredits: () => ({ data: { costs: { read: 15 }, dailyFreeAvailable: false } }),
+    useTenders: () => ({ data: [] }),
+    useUploadTender: () => useMutation({ mutationFn: (v) => upload(v) }),
+  };
+});
 
 function Host({ onClosed }) {
   const [open, setOpen] = useState(true);
@@ -29,6 +33,31 @@ describe('AddTenderDialog', () => {
     expect(name).toHaveValue('Road work phase two');
     expect(onClosed).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+describe('adding files', () => {
+  const pdf = (n) => new File(['%PDF'], `f${n}.pdf`, { type: 'application/pdf' });
+
+  it('says how many were left out', async () => {
+    renderWithProviders(<Host onClosed={() => {}} />);
+    await userEvent.upload(document.querySelector('input[type="file"]'), Array.from({ length: 12 }, (_, n) => pdf(n)));
+    expect(screen.getByText(/10 files fit in one upload, so 2 of them were left out/)).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(10);
+  });
+
+  it('stops the upload on Cancel and says what may have arrived', async () => {
+    let signal;
+    upload.mockImplementation((v) => new Promise((_, no) => { signal = v.signal; signal.addEventListener('abort', () => no(new Error('stopped'))); }));
+    renderWithProviders(<Host onClosed={() => {}} />);
+    await userEvent.upload(document.querySelector('input[type="file"]'), pdf(1));
+    await userEvent.click(screen.getByRole('button', { name: /read tender/i }));
+    await userEvent.keyboard('{Escape}'); // a slip of the hand must not throw the upload away
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(signal.aborted).toBe(true);
+    expect(await screen.findByText(/Upload cancelled/)).toBeInTheDocument();
+    expect(screen.queryByText('stopped')).toBeNull();
   });
 });
 

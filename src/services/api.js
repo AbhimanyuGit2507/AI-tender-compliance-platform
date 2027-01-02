@@ -81,10 +81,6 @@ class ApiService {
     localStorage.removeItem(TENANT_KEY);
   }
 
-  clearToken() {
-    this.clearAuth();
-  }
-
   isAuthenticated() {
     return !!this.getToken();
   }
@@ -387,58 +383,8 @@ class ApiService {
     });
   }
 
-  async subscribeNewsletter(email, name = null, company = null, source = 'landing_page') {
-    const res = await fetch(this._resolveUrl('/api/newsletter/subscribe'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, name, company, source }),
-    });
-    if (!res.ok) {
-      let msg = 'Failed to subscribe to newsletter';
-      try {
-        const err = await res.json();
-        msg = err.detail || msg;
-      } catch (_) {}
-      throw new Error(msg);
-    }
-    return await res.json();
-  }
-
-  // `token` comes from the unsubscribe link in a newsletter email; an email address alone is refused.
-  async unsubscribeNewsletter(token) {
-    const res = await fetch(this._resolveUrl('/api/newsletter/unsubscribe'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    });
-    if (!res.ok) {
-      let msg = 'Failed to unsubscribe';
-      try {
-        const err = await res.json();
-        msg = err.detail || msg;
-      } catch (_) {}
-      throw new Error(msg);
-    }
-    return await res.json();
-  }
-
-  async getAuditLogs(limit = 50, offset = 0, action = null) {
-    let url = `/api/auth/audit-logs?limit=${limit}&offset=${offset}`;
-    if (action) url += `&action=${encodeURIComponent(action)}`;
-    return await this.request(url);
-  }
-
   async getMe() {
     return await this.request('/api/auth/me');
-  }
-
-  // ── Health ────────────────────────────────────────────────────────
-  async checkHealth() {
-    try {
-      return await this.request('/api/health');
-    } catch {
-      return { status: 'offline', service: 'BidKaro Local Preview' };
-    }
   }
 
   // ── Company Vault CRUD ────────────────────────────────────────────
@@ -533,7 +479,7 @@ class ApiService {
   }
 
   // ── Tenders & Upload ──────────────────────────────────────────────
-  async uploadTender(files, tenderTitle = 'Untitled Tender', language = 'auto') {
+  async uploadTender(files, tenderTitle = 'Untitled Tender', language = 'auto', signal = undefined) {
     const formData = new FormData();
     formData.append('tender_title', tenderTitle);
     if (language !== 'auto') formData.append('language', language);
@@ -543,6 +489,7 @@ class ApiService {
     return await this.request('/api/tenders/upload', {
       method: 'POST',
       body: formData,
+      signal,
     });
   }
 
@@ -568,10 +515,6 @@ class ApiService {
   /** `language`: a code, to read it with language support this time (charged by the server). */
   async readTenderAgain(tenderId, language = null) {
     return await this.request(`/api/tenders/${tenderId}/process${language ? `?language=${language}` : ''}`, { method: 'POST' });
-  }
-
-  async getTenderDetail(tenderId) {
-    return await this.getTender(tenderId);
   }
 
   async addTenderDocuments(tenderId, files, category = null) {
@@ -620,71 +563,7 @@ class ApiService {
     });
   }
 
-  getTenderPageImageUrl(tenderId, pageNumber = 1, options = {}) {
-    const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
-    let url = `${apiBase}/api/tenders/${tenderId}/pages/${pageNumber}/image`;
-    const params = new URLSearchParams();
-    if (options.highlightClause) params.set('highlight_clause', options.highlightClause);
-    if (options.highlightText) params.set('highlight_text', options.highlightText);
-    const qs = params.toString();
-    return qs ? `${url}?${qs}` : url;
-  }
-
-  /**
-   * Live progress over SSE using fetch, so the token goes in the Authorization header (never the URL).
-   * The screens poll GET /api/tenders/{id} instead; this is for callers that want push updates.
-   * Returns an unsubscribe function.
-   */
-  subscribeTenderStatus(tenderId, onProgress, onComplete, onError) {
-    const ctrl = new AbortController();
-    (async () => {
-      try {
-        const res = await fetch(this._resolveUrl(`/api/tenders/${tenderId}/status`), {
-          headers: { Authorization: `Bearer ${this.getToken()}`, Accept: 'text/event-stream' },
-          signal: ctrl.signal,
-        });
-        if (!res.ok || !res.body) throw ApiError.from(res.status, await res.json().catch(() => null));
-        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-        let buf = '';
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += value;
-          let i;
-          while ((i = buf.indexOf('\n\n')) >= 0) {
-            const block = buf.slice(0, i);
-            buf = buf.slice(i + 2);
-            const data = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('\n');
-            if (!data) continue;
-            let evt;
-            try { evt = JSON.parse(data); } catch { continue; }
-            onProgress?.(evt);
-            if (evt.done) {
-              ctrl.abort();
-              if (evt.error) onError?.(new Error(evt.error)); else onComplete?.(evt);
-              return;
-            }
-          }
-        }
-      } catch (err) {
-        if (err?.name !== 'AbortError') onError?.(err);
-      }
-    })();
-    return () => ctrl.abort();
-  }
-
-  connectTenderStatusSSE(tenderId, onMessage, onComplete, onError) {
-    return this.subscribeTenderStatus(tenderId, onMessage, onComplete, onError);
-  }
-
-  // ── RAG / Copilot ─────────────────────────────────────────────────
-  async queryRAG(tenderId, question, topK = 6, language = 'en') {
-    return await this.request(`/api/rag/${tenderId}/query`, {
-      method: 'POST',
-      body: JSON.stringify({ question, top_k: topK, language }),
-    });
-  }
-
+  // ── Results in another language ───────────────────────────────────
   async localizedResults(tenderId, part, language) {
     return await this.request(`/api/tenders/${tenderId}/localized`, {
       method: 'POST',
@@ -693,20 +572,7 @@ class ApiService {
   }
 
   async downloadPreBidDocx(tenderId) {
-    const token = this.getToken();
-    const res = await fetch(`${this.baseUrl}/api/compliance/${tenderId}/pre-bid-queries/export`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!res.ok) throw new Error(`Export failed (${res.status})`);
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `PreBid_Queries_${String(tenderId).slice(0, 8)}.docx`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    return this._downloadBlob(`/api/compliance/${tenderId}/pre-bid-queries/export`, `PreBid_Queries_${String(tenderId).slice(0, 8)}.docx`);
   }
 
   // ── Compliance & Pre-Bid Queries ──────────────────────────────────
@@ -721,17 +587,9 @@ class ApiService {
     });
   }
 
-  async getPreBidQueries(tenderId) {
-    return await this.request(`/api/compliance/${tenderId}/pre-bid-queries`);
-  }
-
   // ── BOQ ───────────────────────────────────────────────────────────
   async getBOQ(tenderId) {
     return await this.request(`/api/boq/${tenderId}`);
-  }
-
-  getBOQExportUrl(tenderId) {
-    return `/api/boq/${tenderId}/export`;
   }
 
   // ── Corrigendum ───────────────────────────────────────────────────
@@ -780,38 +638,12 @@ class ApiService {
     return await this.request(`/api/company/pending/${id}/reject`, { method: 'POST' });
   }
 
-  // ── Company Facts (Legacy/Raw) ────────────────────────────────────
-  async getCompanyFacts(category = null) {
-    const q = category ? `?category=${category}` : '';
-    return await this.request(`/api/company/facts${q}`);
-  }
-
-  async saveCompanyFact(fact) {
-    return await this.request('/api/company/facts', {
-      method: 'POST',
-      body: JSON.stringify(fact),
-    });
-  }
-
-  async uploadOldBid(file) {
-    const formData = new FormData();
-    formData.append('file', file);
-    return await this.request('/api/company/upload-old-bid', {
-      method: 'POST',
-      body: formData,
-    });
-  }
-
   // ── Document Generation & Final Audit ─────────────────────────────
   async compileBid(tenderId, docType = 'all', customFields = {}, withoutPapers = false) {
     return await this.request(`/api/generation/${tenderId}/compile`, {
       method: 'POST',
       body: JSON.stringify({ doc_type: docType, custom_fields: customFields, without_papers: withoutPapers }),
     });
-  }
-
-  async compileDocument(tenderId, docType = 'cover_letter', customFields = {}) {
-    return await this.compileBid(tenderId, docType, customFields);
   }
 
   async listGeneratedDocuments(tenderId) {
@@ -822,10 +654,6 @@ class ApiService {
     return await this.request(`/api/generation/${tenderId}/audit`, {
       method: 'POST',
     });
-  }
-
-  getDownloadDocxUrl(tenderId, docId) {
-    return `/api/generation/${tenderId}/download/${docId}`;
   }
 
   async downloadDocxFile(tenderId, docId, filename = 'bid_document.docx') {
@@ -862,10 +690,6 @@ class ApiService {
   }
 
   // ── Razorpay Payment Gateway ───────────────────────────────────────
-  async getRazorpayConfig() {
-    return await this.request('/api/plans/razorpay/config');
-  }
-
   async createRazorpayOrder(planId) {
     return await this.request('/api/plans/razorpay/create-order', {
       method: 'POST',
@@ -980,11 +804,7 @@ class ApiService {
   listNotifications({ unread = false } = {}) { return this.request(`/api/notifications${unread ? '?unread=1' : ''}`); }
   markNotificationsRead(ids) { return this.request('/api/notifications/read', { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) }); }
 
-  // ── Onboarding ────────────────────────────────────────────────────
-  async completeOnboarding() {
-    return await this.request('/api/auth/me/onboarding', { method: 'PATCH' });
-  }
-
+  // ── Profile ───────────────────────────────────────────────────────
   async updateProfile(data) {
     return await this.request('/api/auth/me/profile', {
       method: 'PATCH',
@@ -1228,14 +1048,6 @@ class ApiService {
     if (state) params.set('state', state);
     if (category) params.set('category', category);
     return await this.request(`/api/intel/awards?${params.toString()}`);
-  }
-
-  async getMarketIntelWinner(slug) {
-    return await this.request(`/api/intel/winner/${encodeURIComponent(slug)}`);
-  }
-
-  async getTenderAwardHistory(irn) {
-    return await this.request(`/api/intel/tender/${encodeURIComponent(irn)}/history`);
   }
 
   async getTenderTeam(tenderId) {

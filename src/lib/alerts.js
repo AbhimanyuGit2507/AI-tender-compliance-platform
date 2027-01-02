@@ -1,6 +1,6 @@
 // Tender alerts: the filters an alert holds (backend/app/services/alerts.py) and how they read in words.
 import { msg, tx } from './i18n';
-import { formatINRShort, parseINR, titleCaseSlug } from './format';
+import { formatINR, formatINRShort, parseINR, titleCaseSlug } from './format';
 
 export const STATES = [
   'andaman-and-nicobar-islands', 'andhra-pradesh', 'arunachal-pradesh', 'assam', 'bihar', 'chandigarh',
@@ -28,8 +28,9 @@ export function toForm(alert) {
     state, also, third,
     not_states: f.not_states || '',
     category: f.category ?? '',
-    min: min ? formatINRShort(Number(min)) : '', max: max ? formatINRShort(Number(max)) : '',
-    emd_max: f.emd_max ? formatINRShort(Number(f.emd_max)) : '',
+    // Every digit: a short form is rounded, and saving would change the alert.
+    min: min ? formatINR(Number(min)) : '', max: max ? formatINR(Number(max)) : '',
+    emd_max: f.emd_max ? formatINR(Number(f.emd_max)) : '',
     emd_free: f.emd_free === '1',
     fit: f.fit === '1',
     dept: f.dept || '', closing: f.closing || '',

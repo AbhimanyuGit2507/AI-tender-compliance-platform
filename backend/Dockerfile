@@ -25,6 +25,9 @@ RUN pip install --no-cache-dir --upgrade pip && \
 ENV FASTEMBED_CACHE_PATH=/app/.fastembed_cache
 RUN python -c "import os; from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5', cache_dir=os.environ['FASTEMBED_CACHE_PATH'])"
 
+# The small model that orders search results; without it the first question after a start waits for the download.
+RUN python -c "from flashrank import Ranker; Ranker(model_name='ms-marco-TinyBERT-L-2-v2')" || echo "not cached: loaded at first use"
+
 # Copy backend application source
 COPY . .
 

@@ -1071,5 +1071,16 @@
  "The {n} tender searches of your pack are used. Your first alert goes on free, about once a week.": "आपके पैक की {n} टेंडर खोज पूरी हो गई हैं। आपका पहला अलर्ट मुफ़्त चलता रहेगा, लगभग हफ़्ते में एक बार।",
  "Your first alert runs free: every morning for two weeks, then about once a week. A credit pack gives tender searches for all your alerts.": "पहला अलर्ट मुफ़्त चलता है: दो हफ़्ते हर सुबह, फिर लगभग हफ़्ते में एक बार। क्रेडिट पैक से आपके सभी अलर्ट के लिए टेंडर खोज मिलती हैं।",
  "Each run takes {n} of the {left} searches left in your pack. Once a week makes them last longer.": "हर बार चलने पर आपके पैक की बाकी {left} खोज में से {n} लगती हैं। हफ़्ते में एक बार चलाने पर वे ज़्यादा दिन चलती हैं।",
- "On WhatsApp: at most {n} messages a week while your pack has searches left. Write NEW to us there to see the latest matches at any time.": "WhatsApp पर: जब तक आपके पैक में खोज बाकी हैं, हफ़्ते में ज़्यादा से ज़्यादा {n} मैसेज। ताज़ा टेंडर कभी भी देखने के लिए वहाँ हमें NEW लिखें।"
+ "On WhatsApp: at most {n} messages a week while your pack has searches left. Write NEW to us there to see the latest matches at any time.": "WhatsApp पर: जब तक आपके पैक में खोज बाकी हैं, हफ़्ते में ज़्यादा से ज़्यादा {n} मैसेज। ताज़ा टेंडर कभी भी देखने के लिए वहाँ हमें NEW लिखें।",
+ "We can’t reach the server.": "हम सर्वर तक नहीं पहुँच पा रहे हैं।",
+ "You are still signed in. We keep trying by ourselves.": "आप साइन इन ही हैं। हम अपने आप फिर कोशिश करते रहेंगे।",
+ "Upload cancelled. If all of it had already reached us, you will find it in My tenders.": "अपलोड रोक दिया गया। अगर पूरी फ़ाइल पहले ही हम तक पहुँच गई थी, तो वह “मेरे टेंडर” में मिलेगी।",
+ "{max} files fit in one upload, so {n} of them were left out. Add those on the tender page afterwards.": "एक बार में {max} फ़ाइलें ही अपलोड होती हैं, इसलिए {n} फ़ाइलें छोड़ दी गईं। उन्हें बाद में टेंडर के पेज पर जोड़ें।",
+ "Only the owner, admins and members can change this.": "इसे केवल मालिक, एडमिन और सदस्य बदल सकते हैं।",
+ "e.g. 1.42 cr": "जैसे 1.42 cr",
+ "For L2 write 2, for L3 write 3": "L2 के लिए 2, L3 के लिए 3 लिखें",
+ "Edit result": "नतीजा बदलें",
+ "We couldn’t find this alert. It was deleted, or it belongs to another of your companies.": "यह अलर्ट नहीं मिला। इसे हटा दिया गया है, या यह आपकी किसी दूसरी कंपनी का है।",
+ "Open WhatsApp": "WhatsApp खोलें",
+ "You have changes that are not saved. Leave without saving?": "आपके कुछ बदलाव सहेजे नहीं गए हैं। बिना सहेजे जाएँ?"
 }

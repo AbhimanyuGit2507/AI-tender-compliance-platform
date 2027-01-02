@@ -25,7 +25,7 @@ from app.core.security import CurrentUser, get_current_user
 from app.models import CompanyFact, ComplianceResult, Tenant, Tender, TenderRequirement
 from app.schemas.schemas import ComplianceMatrixResponse, ComplianceResultRead
 from app.services import credits as credits_svc
-from app.services import clause_reader, eligibility, prebid_letter, verdict
+from app.services import clause_reader, eligibility, prebid_letter, progress, verdict
 from app.services.clause_text import req_money
 from app.services.requirement_rules import RESOLVED
 
@@ -136,6 +136,7 @@ async def run_compliance_check(tender_id: uuid.UUID, without_papers: bool = Fals
     await credits_svc.require_papers(db, user.tenant_id, tender_id, "eligibility", accepted=without_papers)
     charge = await credits_svc.charge(db, user.tenant_id, user.user_id, "eligibility", tender_id)
     await db.commit()
+    progress.begin("eligibility", tender_id)  # so that a page opened again meanwhile shows that the check is running
     try:
         result = await evaluate_compliance_for_tenant(db=db, tender_id=tender_id, tenant_id=user.tenant_id)
     except BaseException as exc:
@@ -143,9 +144,13 @@ async def run_compliance_check(tender_id: uuid.UUID, without_papers: bool = Fals
             await db.rollback()
             await credits_svc.refund(db, user.tenant_id, tender_id, "eligibility", f"eligibility_failed:{type(exc).__name__}")
             await db.commit()
+        progress.end("eligibility", tender_id)
         raise
     # The check is saved and paid for by now: outside the refund above, so nothing that happens here can give the credits back.
-    await _explain_open_clauses(db, tender_id, user.tenant_id)
+    try:
+        await _explain_open_clauses(db, tender_id, user.tenant_id)
+    finally:
+        progress.end("eligibility", tender_id)
     return result
 
 

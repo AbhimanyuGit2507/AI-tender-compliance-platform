@@ -278,3 +278,26 @@ async def test_a_short_answer_leaves_no_room_for_long_reasoning(groq):
     await ask(router, "short", max_tokens=1500)
     await ask(router, "long", max_tokens=5000)
     assert [s["reasoning_effort"] for s in server.sent][0] == "low"
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_cannot_write_so_much_gives_way_at_once(groq):
+    refused = []
+
+    class ShortWriter(SmallGroq):
+        def __call__(self, request):
+            body = json.loads(request.content)
+            if "qwen" in body["model"] and "long" in body["messages"][-1]["content"]:
+                refused.append(body["model"])
+                return httpx.Response(429, json={"error": {"message": (
+                    f"Request too large for model `{body['model']}` in organization `org_x` service tier `on_demand` on output tokens per minute "
+                    "(OTPM): Limit 1000, Requested 1012. The request's expected output tokens exceed the enforced limit; reduce max_tokens")}})
+            return super().__call__(request)
+    router = groq(ShortWriter())
+    qwen = router._settings.model_fallback_groq
+
+    async def first(text):
+        return (await router._call_groq(qwen, provider_name="groq", messages=[{"role": "user", "content": text}], temperature=0.1,
+                                        tier=LLMTier.FAST_TEXT, max_tokens=900)).model_id
+    assert await first("long") != qwen and refused == [qwen] and router.slept == []
+    assert await first("short") == qwen  # it still answers what it can

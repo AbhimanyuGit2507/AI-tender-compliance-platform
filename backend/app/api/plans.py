@@ -10,7 +10,7 @@ from datetime import datetime
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -19,20 +19,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.rate_limiter import rate_limiter
+from app.core.safe_input import read_body
 from app.core.security import CurrentUser, get_current_user, get_manager
 from app.models import (
     CompanyFact,
-    CreditLedgerEntry,
     PaymentOrder,
     SubscriptionPlan,
     Tenant,
     User,
 )
 from app.schemas.schemas import CreditBalanceResponse, LedgerPage, PlanTier
-from app.services.credit_lots import CREDIT_DAYS
 from app.services import credits as credits_svc
 from app.services import open_orders
 from app.services.audit_service import log_audit_event
+from app.services.credit_lots import CREDIT_DAYS
 from app.services.credits import STAGE_CREDIT_COSTS  # noqa: F401  (re-export for legacy imports)
 from app.services.email.receipts import send_receipt_once
 from app.services.scheduler import now_ist
@@ -204,18 +204,11 @@ async def get_credit_balance(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Retrieve current credit balance and total AI spend for the tenant."""
+    """Credit balance, prices and allowances of the company."""
     tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
     tenant = tenant_res.scalar_one_or_none()
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
-
-    spend_res = await db.execute(
-        select(func.sum(CreditLedgerEntry.cost_inr)).where(
-            CreditLedgerEntry.tenant_id == user.tenant_id
-        )
-    )
-    total_spend = spend_res.scalar() or 0.0
 
     # Credits returned to a pack that has expired stay, but have no date left to name.
     first_out = next((lot for lot in await credits_svc.open_lots(db, user.tenant_id) if lot.expires_at > datetime.utcnow()), None)
@@ -225,7 +218,6 @@ async def get_credit_balance(
         tenant_id=tenant.id,
         plan_tier=tenant.plan_tier,
         available_credits=tenant.credit_balance,
-        total_ai_spend_inr=round(float(total_spend), 4),
         costs={k: v for k, v in credits_svc.PRODUCT_COSTS.items() if k != "language"},
         language_costs=credits_svc.language_costs(),
         daily_free_available=await credits_svc.daily_free_available(db, user.tenant_id),
@@ -781,7 +773,7 @@ async def razorpay_webhook(
     if not webhook_secret:
         raise HTTPException(status_code=503, detail="Razorpay webhook secret is not configured")
 
-    body_bytes = await request.body()
+    body_bytes = await read_body(request)
     expected_sig = hmac.new(
         webhook_secret.encode("utf-8"),
         body_bytes,

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { Badge, Button, Field, IconButton, Notice, useToast } from '../../ui';
+import { Badge, Button, Dialog, Field, IconButton, Notice, useToast } from '../../ui';
 import { useAddCertificate, useDeleteCertificate } from '../../data/verdict';
+import { useCan } from '../../data/platform';
 import { closingInfo, formatDate } from '../../lib/format';
 
 const EMPTY = { name: '', valid_until: '' };
@@ -11,7 +12,8 @@ export function Certificates({ list }) {
   const [form, setForm] = useState(null);
   const [error, setError] = useState(null);
   const add = useAddCertificate();
-  const del = useDeleteCertificate();
+  const can = useCan();
+  const [deleting, setDeleting] = useState(null);
   const { toast } = useToast();
 
   const onSubmit = async (e) => {
@@ -34,7 +36,7 @@ export function Certificates({ list }) {
     <section className="panel" aria-labelledby="co-certs">
       <div className="panel-head">
         <h2 id="co-certs">Licences and certificates we check</h2>
-        {!form && <Button size="sm" icon={Plus} onClick={() => setForm(EMPTY)}>Add one</Button>}
+        {!form && can.edit && <Button size="sm" icon={Plus} onClick={() => setForm(EMPTY)}>Add one</Button>}
       </div>
       {list.length === 0 && !form && (
         <p className="panel-body small faint">
@@ -52,7 +54,7 @@ export function Certificates({ list }) {
                   <span className="xsmall faint co-role">{c.expiry_date ? `Valid till ${formatDate(c.expiry_date)}` : 'No expiry date saved'}</span>
                 </div>
                 {expired && <Badge tone="fail">Expired</Badge>}
-                <IconButton label={`Remove ${c.name}`} icon={Trash2} disabled={del.isPending} onClick={() => del.mutate(c.id, { onSuccess: () => toast('Removed') })} />
+                {can.manage && <IconButton label={`Remove ${c.name}`} icon={Trash2} onClick={() => setDeleting(c)} />}
               </li>
             );
           })}
@@ -74,7 +76,31 @@ export function Certificates({ list }) {
           </div>
         </form>
       )}
-      {(add.isError || del.isError) && <Notice tone="fail">That didn’t work: {(add.error || del.error)?.message} Try again.</Notice>}
+      {add.isError && <Notice tone="fail">That didn’t work: {add.error?.message} Try again.</Notice>}
+      {deleting && <RemoveDialog cert={deleting} onClose={() => setDeleting(null)} />}
     </section>
+  );
+}
+
+function RemoveDialog({ cert, onClose }) {
+  const del = useDeleteCertificate();
+  const { toast } = useToast();
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Remove this certificate?"
+      description={cert.name}
+      footer={(
+        <>
+          <Button variant="ghost" onClick={onClose}>Keep it</Button>
+          <Button variant="danger" loading={del.isPending} onClick={() => del.mutate(cert.id, { onSuccess: () => { toast('Removed'); onClose(); } })}>Remove</Button>
+        </>
+      )}
+    >
+      {del.isError
+        ? <Notice tone="fail">That didn’t work: {del.error?.message} Try again.</Notice>
+        : <p className="small muted">Eligibility checks will stop counting it. The uploaded file, if there is one, stays under Documents.</p>}
+    </Dialog>
   );
 }

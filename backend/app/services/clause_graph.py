@@ -9,7 +9,6 @@ Target Latency: < 2ms | Zero external graph DB overhead.
 """
 from __future__ import annotations
 
-import re
 import uuid
 from dataclasses import asdict, dataclass
 from typing import Any

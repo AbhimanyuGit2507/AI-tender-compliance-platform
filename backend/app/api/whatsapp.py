@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.safe_input import read_body
 from app.core.security import CurrentUser, get_current_user, get_registered_user
 from app.models import User, WebhookReceipt, WhatsAppLog
 from app.services.messages import consent, prefs
@@ -246,7 +247,7 @@ async def _answer(db: AsyncSession, phone: str, command: str) -> None:
 
 @router.post("/webhook")
 async def receive_whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db)):
-    raw = await request.body()
+    raw = await read_body(request)
     if not _from_provider(raw, request):
         raise HTTPException(status_code=401, detail={"code": "bad_signature", "message": "Unsigned webhook call refused."})
     try:
@@ -270,7 +271,10 @@ async def receive_whatsapp_webhook(request: Request, db: AsyncSession = Depends(
         wants = bool(code) or command in START_KEYWORDS
         whose = User.message_prefs["wa_code"].astext == code.group(1) if code else User.whatsapp_phone == phone
         users = (await db.execute(select(User).where(whose))).scalars().all()
+        if code and not users:  # the code works once; sent again from the linked phone it is an ordinary START
+            users = (await db.execute(select(User).where(User.whatsapp_phone == phone))).scalars().all()
         for u in users:
+            u.message_prefs = {k: v for k, v in (u.message_prefs or {}).items() if k != "wa_code"}
             u.whatsapp_phone, u.whatsapp_opt_in = phone, wants
             if wants:
                 u.whatsapp_verified_at = datetime.utcnow()

@@ -311,6 +311,10 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "CREATE TABLE IF NOT EXISTS alert_uses (id UUID PRIMARY KEY, tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, "
     "searches INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now())",
     "CREATE INDEX IF NOT EXISTS ix_alert_uses_tenant ON alert_uses (tenant_id)",
+    # 0023_lookup_indexes
+    "CREATE INDEX IF NOT EXISTS ix_knowledge_chunks_doc ON knowledge_chunks (doc_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tender_requirements_doc ON tender_requirements (source_doc_id)",
+    "CREATE INDEX IF NOT EXISTS ix_compliance_results_requirement ON compliance_results (requirement_id)",
 ]
 
 

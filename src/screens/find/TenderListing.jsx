@@ -3,8 +3,10 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Download, ExternalLink, FileSearch, FileText } from 'lucide-react';
 import { Button, Countdown, Dialog, ErrorState, Money, Notice, SkeletonList, VerdictStamp, useToast } from '../../ui';
 import { useDownloadTenderFile, useImportTender, useListing } from '../../data/hooks';
-import { formatCredits, formatDateTime, formatINRShort, titleCaseSlug } from '../../lib/format';
+import { useCan } from '../../data/platform';
+import { formatCredits, formatDateTime, formatINR, titleCaseSlug } from '../../lib/format';
 import { useTitle } from '../../lib/useTitle';
+import { EditorsOnly } from '../shared/ForEditors';
 import { KeepTrack } from './KeepTrack';
 import '../screens.css';
 import '../tender/tender.css';
@@ -55,8 +57,8 @@ function Listing({ irn, t }) {
       <dl className="facts">
         <div className="fact"><dt>Closes</dt><dd><Countdown at={t.dates?.bid_submission_end} /></dd></div>
         <div className="fact"><dt>Value</dt><dd><Money value={t.value_inr} fallback="Not published" /></dd></div>
-        <div className="fact"><dt>EMD</dt><dd>{t.emd_inr ? formatINRShort(t.emd_inr) : <span className="faint">Not published</span>}</dd></div>
-        <div className="fact"><dt>Tender fee</dt><dd>{t.fee_inr ? formatINRShort(t.fee_inr) : <span className="faint">Not published</span>}</dd></div>
+        <div className="fact"><dt>EMD</dt><dd>{t.emd_inr ? formatINR(t.emd_inr) : <span className="faint">Not published</span>}</dd></div>
+        <div className="fact"><dt>Tender fee</dt><dd>{t.fee_inr ? formatINR(t.fee_inr) : <span className="faint">Not published</span>}</dd></div>
         {where && <div className="fact"><dt>Place</dt><dd>{where}</dd></div>}
       </dl>
       <KeepTrack irn={irn} t={t} />
@@ -96,6 +98,7 @@ function Listing({ irn, t }) {
 function Analyse({ irn, t }) {
   const imp = useImportTender();
   const navigate = useNavigate();
+  const can = useCan();
   const { toast } = useToast();
   const q = t.qualification || {};
   const cost = t.read_cost === 0 ? 'free today' : formatCredits(t.read_cost);
@@ -124,11 +127,11 @@ function Analyse({ irn, t }) {
       <div className="row">
         {t.tender_id ? (
           <Button as={Link} to={`/tenders/${t.tender_id}/overview`} variant="primary" icon={FileSearch}>Open in My tenders</Button>
-        ) : (
+        ) : !can.edit ? <EditorsOnly /> : (
           <Button variant="primary" icon={FileSearch} loading={imp.isPending} busyLabel="Adding it to your tenders…" onClick={analyse}>Analyse with AI · {cost}</Button>
         )}
-        {!t.tender_id && t.documents_unlocked && t.read_cost > 0 && <span className="small muted">What you paid for the documents is taken off.</span>}
-        {!t.tender_id && !t.documents_unlocked && <span className="small muted">Includes the document download.</span>}
+        {can.edit && !t.tender_id && t.documents_unlocked && t.read_cost > 0 && <span className="small muted">What you paid for the documents is taken off.</span>}
+        {can.edit && !t.tender_id && !t.documents_unlocked && <span className="small muted">Includes the document download.</span>}
       </div>
     </section>
   );

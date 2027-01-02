@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 import structlog
 
+from app.core.safe_input import page_scale
 from app.services.languages import LANGUAGES, fold_digits
 
 logger = structlog.get_logger(__name__)
@@ -166,7 +167,7 @@ async def read_plain(png: bytes) -> PlainPage | None:
 
 def picture(page, dpi: int = DPI) -> bytes:
     import pymupdf
-    scale = min(dpi / 72, 3000 / max(page.rect.width, page.rect.height, 1))  # a poster-size page must not fill the memory
+    scale = page_scale(page, dpi)
     return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY, alpha=False).tobytes("png")
 
 

@@ -2,13 +2,16 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button, Notice, Working, useToast } from '../../ui';
 import { useCredits } from '../../data/hooks';
+import { useCan } from '../../data/platform';
 import { costState } from '../../lib/costState';
 import { tx, txCredits } from '../../lib/i18n';
 import { EmptyProfileNotice, useMissingPapers } from '../shared/SpendDialog';
+import { EditorsOnly } from '../shared/ForEditors';
 
 /** What you get, what it costs, one button. Used by Eligibility and Bid file tabs. With empty company details it says so first. */
 export function Paywall({ title, points, costKey, action, label, anyway, pending, icon, working, costs }) {
   const credits = useCredits();
+  const can = useCan();
   const { toast } = useToast();
   const missing = useMissingPapers(costKey);
   // Shown only for a stage that isn't paid yet, so this is always "N credits, refunded if it fails".
@@ -28,9 +31,10 @@ export function Paywall({ title, points, costKey, action, label, anyway, pending
     <section className="panel panel-pad paywall">
       <h2>{title}</h2>
       <ul>{points.map((p) => <li key={p}>{p}</li>)}</ul>
-      {missing && !pending && <EmptyProfileNotice stage={costKey} missing={missing} className="mb-4" />}
+      {!can.edit && !pending && <EditorsOnly />}
+      {missing && !pending && can.edit && <EmptyProfileNotice stage={costKey} missing={missing} className="mb-4" />}
       {refused && !pending && <Notice tone="warn" className="mb-4">{refused}</Notice>}
-      <div className="row">
+      {can.edit && <div className="row">
         {missing && !pending && <Button as={Link} to={missing.to} variant="primary" size="lg">{missing.waiting ? tx('Confirm details') : tx('Add company details')}</Button>}
         {!pending && <Button
           variant={missing ? 'secondary' : 'primary'}
@@ -44,7 +48,7 @@ export function Paywall({ title, points, costKey, action, label, anyway, pending
         {typeof balance === 'number' && (
           <span className="small muted">{tx('You have {count}.', { count: txCredits(balance) })}{short && <> <Link to="/billing">{tx('Buy credits')}</Link></>}</span>
         )}
-      </div>
+      </div>}
       {pending && <div className="mt-4"><Working {...working} note={tx('Keep this page open. If it fails, your credits come back.')} /></div>}
     </section>
   );

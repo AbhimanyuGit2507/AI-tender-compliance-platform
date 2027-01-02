@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import time
 import uuid
 from contextlib import contextmanager
@@ -1031,6 +1030,8 @@ class LLMRouter:
                         continue
                     if resp.status_code == 429 and (away := pace.blocked_for(model)) > 0:
                         raise pace.ModelExhausted(model, away)
+                    if pace.never_fits(resp.status_code, resp.text if resp.status_code == 429 else ""):
+                        raise pace.ModelExhausted(model, 60)  # the next model is asked at once
                 if resp.status_code == 429 and attempt < max_attempts - 1:
                     retry_header = resp.headers.get("retry-after")
                     wait_sec = float(retry_header) if retry_header else (3.0 * (attempt + 1))

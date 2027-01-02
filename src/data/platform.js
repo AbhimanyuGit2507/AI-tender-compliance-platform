@@ -1,6 +1,7 @@
 // Companies, team, consultant desk, EMD recovery, verdict feedback and award data.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { invalidateBilling } from './hooks';
 import { pk } from './phase2';
 
@@ -19,6 +20,11 @@ const send = (method, path, body) => api.request(path, { method, ...(body ? { bo
 // What to offer; the server decides what is allowed.
 export const canManage = (user) => !['member', 'viewer'].includes(user?.workspace_role);
 export const canEdit = (user) => user?.workspace_role !== 'viewer';
+/** { edit, manage }: a member may edit but not delete or buy, a viewer only reads. The same rule as _enforce_role in backend/app/core/security.py. */
+export function useCan() {
+  const { user } = useAuth();
+  return { edit: canEdit(user), manage: canManage(user) };
+}
 export const ROLE = {
   owner: { label: 'Owner', what: 'Everything, including moving credits between companies.' },
   admin: { label: 'Admin', what: 'Buys credits, invites and removes people, deletes.' },

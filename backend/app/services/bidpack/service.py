@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.office_files import open_xlsx
 from app.models import (BidPack, BidPackFile, BOQItem, CompanyDocument, CompanyFact, CorrigendumChange, Instrument, ParsedArtifact, Tenant, Tender, TenderDocument,
                         TenderRequirement)
-from app.services import credits, progress
+from app.services import credits, page_reader, progress
 from app.services.bidpack import boq_export, files, narratives, pack, render_docx, render_pdf, rules, shield
 from app.services.bidpack.annexures import DocPages, read_docx_lines
 from app.services.bidpack.blocks import blocks_text
@@ -256,7 +256,7 @@ def _pictures(pdf: bytes, limit: int) -> tuple[list[bytes], int]:
     import pymupdf
 
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:
-        return [doc[n].get_pixmap(dpi=110, colorspace=pymupdf.csGRAY).tobytes("png") for n in range(min(limit, len(doc)))], len(doc)
+        return [page_reader.picture(doc[n], 110) for n in range(min(limit, len(doc)))], len(doc)
 
 
 async def priced_boq(i: pack.Inputs, price: dict) -> tuple[str, bytes] | None:

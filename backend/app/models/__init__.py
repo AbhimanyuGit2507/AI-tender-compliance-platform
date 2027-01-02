@@ -59,6 +59,7 @@ __all__ = [
     "Tender",
     "TenderDocument",
     "TenderRequirement",
+    "TextTranslation",
     "CorrigendumChange",
     "BOQItem",
     "KnowledgeChunk",

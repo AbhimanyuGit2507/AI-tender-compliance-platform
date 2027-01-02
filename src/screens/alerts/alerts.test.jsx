@@ -36,6 +36,12 @@ describe('alert filters', () => {
     expect(inWords(filters)).toEqual(['road, culvert', 'Goa', '₹50 L to ₹2 Cr', 'no EMD', 'without supply']);
   });
 
+  it('keep every rupee when an alert is opened and saved again', () => {
+    const filters = { value: '1234567-98765432', emd_max: '123456' };
+    expect(toForm({ filters })).toMatchObject({ min: '₹12,34,567', max: '₹9,87,65,432', emd_max: '₹1,23,456' });
+    expect(toFilters(toForm({ filters })).filters).toEqual(filters);
+  });
+
   it('name the amount that cannot be read', () => {
     expect(toFilters({ ...toForm(null), max: 'two crore' }).error).toBe('max');
     expect(toFilters({ ...toForm(null), min: '2 Cr', max: '50 L' }).error).toBe('max');
@@ -113,6 +119,13 @@ describe('Tender alerts', () => {
     await waitFor(() => expect(change).toHaveBeenCalledWith('a1', expect.objectContaining({ frequency: 'weekly', filters: { ...ROADS.filters, not_words: 'supply' } })));
   });
 
+  it('says so when the alert of a link is not here', async () => {
+    renderWithProviders(<Alerts />, { route: '/alerts?edit=gone' });
+    expect(await screen.findByText(/We couldn’t find this alert/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByText(/We couldn’t find this alert/)).toBeNull();
+  });
+
   it('says so when alerts do not run or mail does not arrive', async () => {
     ideas = { ideas: [], running: 0 };
     api.getMessagePrefs.mockResolvedValue({ ...PREFS, email_problem: 'bounced' });
@@ -144,11 +157,16 @@ describe('message settings', () => {
     api.getMessagePrefs.mockResolvedValue({ ...PREFS, whatsapp: { ...PREFS.whatsapp, available: true, can_link: true } });
     vi.spyOn(api, 'getChannelPrefs').mockResolvedValue({ whatsapp_phone: '', whatsapp_opt_in: false, preferred_language: 'en' });
     vi.spyOn(api, 'getWhatsAppLink').mockResolvedValue({ url: 'https://wa.me/91?text=START%20ABC' });
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const tab = { location: {} };
+    const open = vi.spyOn(window, 'open').mockReturnValue(tab);
     renderWithProviders(<WhatsAppSettings />);
     await userEvent.click(await screen.findByRole('button', { name: 'Connect WhatsApp' }));
-    await waitFor(() => expect(open).toHaveBeenCalledWith('https://wa.me/91?text=START%20ABC', '_blank', 'noopener'));
+    expect(open.mock.invocationCallOrder[0]).toBeLessThan(api.getWhatsAppLink.mock.invocationCallOrder[0]); // later the browser blocks it
+    await waitFor(() => expect(tab.location.href).toBe('https://wa.me/91?text=START%20ABC'));
     expect(screen.getByRole('button', { name: 'I sent it' })).toBeInTheDocument();
+    open.mockReturnValue(null);
+    await userEvent.click(screen.getByRole('button', { name: 'Connect WhatsApp' }));
+    expect(await screen.findByRole('link', { name: 'Open WhatsApp' })).toHaveAttribute('href', 'https://wa.me/91?text=START%20ABC');
   });
 });
 

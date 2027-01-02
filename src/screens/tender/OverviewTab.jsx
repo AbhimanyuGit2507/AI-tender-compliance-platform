@@ -5,7 +5,8 @@ import { InstrumentDialog } from '../instruments/InstrumentDialog';
 import { AlertTriangle, FileText, Search } from 'lucide-react';
 import { Button, Notice, Term, useToast } from '../../ui';
 import { useLookAgain } from '../../data/hooks';
-import { formatDateTime, formatINRShort, noticeDate, periodOf } from '../../lib/format';
+import { useCan } from '../../data/platform';
+import { formatDateTime, formatINR, formatINRShort, noticeDate, periodOf } from '../../lib/format';
 import { useOpenPage } from './pdfContext';
 import { CitationChip } from './CitationChip';
 import { Localized } from './Localized';
@@ -30,6 +31,7 @@ export function PageChip({ page, text, docId }) {
 
 const val = (v) => (v === null || v === undefined || v === '' ? NF : v);
 const money = (v) => (v ? formatINRShort(v) : NF);
+const exact = (v) => (v ? formatINR(v) : NF); // what has to be paid
 const when = (v) => (v ? (/\d{4}-\d{2}-\d{2}/.test(v) ? formatDateTime(v) : formatDateTime(noticeDate(v)) || v) : NF);
 const PERIOD = { year: [msg('{n} year'), msg('{n} years')], month: [msg('{n} month'), msg('{n} months')], day: [msg('{n} day'), msg('{n} days')] };
 const period = (years) => { const { unit, n } = periodOf(Number(years)); return tx(PERIOD[unit][n === 1 ? 0 : 1], { n }); };
@@ -55,6 +57,7 @@ function Gaps({ t }) {
   const s = t.summary;
   const look = useLookAgain(t.id);
   const { toast } = useToast();
+  const can = useCan();
   const gaps = FACTS.filter((f) => !f.has(t, s) && !s.stated?.[f.key] && !s.fact_notes?.[f.key.replace(/_inr$/, '')]);
   if (!gaps.length || !t.documents?.some((d) => d.status === 'done')) return null;
   const again = () => look.mutate(undefined, {
@@ -70,10 +73,10 @@ function Gaps({ t }) {
           ? tx('We searched every page we could read. These are often in another file of the tender, such as the general conditions.')
           : tx('This tender was read before we searched every page for these. Search again: it’s free.')}
       </p>
-      <div className="row">
+      {can.edit && <div className="row">
         {!s.looked && <Button size="sm" icon={Search} cost={0} loading={look.isPending} busyLabel={tx('Searching every page…')} onClick={again}>{tx('Search every page')}</Button>}
         <AddFilesButton tenderId={t.id} unlocked={t.unlocked} accept=".pdf,.docx" label={tx('Add another file')} variant={s.looked ? 'secondary' : 'ghost'} />
-      </div>
+      </div>}
     </section>
   );
 }
@@ -191,8 +194,8 @@ function Overview({ t }) {
           <div className="panel-head"><h2>{tx('Money')}</h2></div>
           <dl className="kv">
             <dt>{tx('Estimated value')}</dt><dd>{orUnclear(t.value, note('estimated_value', 'estimated_value_inr'), money)}<FactCite c={cites.estimated_value} /><FactNote text={note('estimated_value', 'estimated_value_inr')} /></dd>
-            <dt><Term k="emd">{tx('EMD')}</Term></dt><dd>{t.emd === 0 ? tx('Nil') : orUnclear(t.emd, note('emd', 'emd_inr'), money)}<FactCite c={cites.emd} /> <EmdLink t={t} /><FactNote text={note('emd', 'emd_inr')} /></dd>
-            <dt>{tx('Tender fee')}</dt><dd>{s.tender_fee_display || (s.tender_fee_inr ? money(s.tender_fee_inr) : val(said('tender_fee_inr')))}<FactCite c={cites.tender_fee} /><FactNote text={note('tender_fee', 'tender_fee_inr')} /></dd>
+            <dt><Term k="emd">{tx('EMD')}</Term></dt><dd>{t.emd === 0 ? tx('Nil') : orUnclear(t.emd, note('emd', 'emd_inr'), exact)}<FactCite c={cites.emd} /> <EmdLink t={t} /><FactNote text={note('emd', 'emd_inr')} /></dd>
+            <dt>{tx('Tender fee')}</dt><dd>{s.tender_fee_display || (s.tender_fee_inr ? exact(s.tender_fee_inr) : val(said('tender_fee_inr')))}<FactCite c={cites.tender_fee} /><FactNote text={note('tender_fee', 'tender_fee_inr')} /></dd>
             <dt><Term k="pbg">{tx('Performance security')}</Term></dt><dd>{t.pbgPercent ? tx('{pbgPercent}% of contract value', { pbgPercent: t.pbgPercent }) : val(said('pbg_percent'))}<FactCite c={cites.pbg} /></dd>
           </dl>
         </section>
@@ -216,6 +219,7 @@ function Overview({ t }) {
 /** "Record EMD paid" or the existing record's status, so the deposit is tracked until it comes back. */
 function EmdLink({ t }) {
   const [open, setOpen] = useState(false);
+  const can = useCan();
   const recs = useInstruments({ tender_id: t.id });
   if (recs.isError) return null;
   const emd = (recs.data || []).find((r) => r.kind === 'emd' || r.kind === 'bsd');
@@ -223,7 +227,7 @@ function EmdLink({ t }) {
     <>
       {emd ? (
         <Link to="/instruments" className="link-btn small">{tx('Recorded')}</Link>
-      ) : (
+      ) : can.edit && (
         <button type="button" className="link-btn small" onClick={() => setOpen(true)}>{tx('Record EMD paid')}</button>
       )}
       {open && <InstrumentDialog open tenderId={t.id} defaultAmount={t.emd} onClose={() => setOpen(false)} />}

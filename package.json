@@ -12,12 +12,11 @@
     "build": "vite build",
     "lint": "oxlint src",
     "test": "vitest run src",
-    "test:all": "node --test tests/*.test.mjs && backend/.venv/bin/pytest backend/tests/",
+    "test:all": "npm test && backend/.venv/bin/pytest backend/tests/ -q",
     "preview": "vite preview"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",
-    "framer-motion": "^13.4.2",
     "lucide-react": "^1.47.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
