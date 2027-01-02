@@ -77,7 +77,7 @@ function Balance({ credits }) {
       <div className="stack-sm">
         <span className="small muted">Balance</span>
         <span className="bl-balance-num num">{formatCredits(balance)}</span>
-        <span className="small muted">≈ {per(balance, costs.read)} {per(balance, costs.read) === 1 ? 'tender' : 'tenders'} read at {costs.read} credits each</span>
+        <span className="small muted">{balance < costs.read ? `Reading a tender takes ${costs.read} credits` : `≈ ${per(balance, costs.read)} ${per(balance, costs.read) === 1 ? 'tender' : 'tenders'} read at ${costs.read} credits each`}</span>
       </div>
       <div className="stack-sm bl-balance-side">
         {annualPassUntil && <Badge tone="navy">Annual pass until {formatDate(annualPassUntil)}</Badge>}

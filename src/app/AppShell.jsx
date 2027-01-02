@@ -179,7 +179,7 @@ export function AppShell() {
             <Menu
               label={tx('Account')}
               trigger={(p) => (
-                <button type="button" className="avatar" aria-label={tx('Account menu')} {...p}>{initials(user)}</button>
+                <button type="button" className="avatar" aria-label={`${initials(user)}, ${tx('Account menu')}`} {...p}>{initials(user)}</button>
               )}
             >
               <div className="menu-label">{user?.email}</div>

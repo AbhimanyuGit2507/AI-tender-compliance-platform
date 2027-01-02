@@ -238,7 +238,9 @@ export default function Today() {
             <h2 id="credits-h" className="label-h">{tx('Credits')}</h2>
             <p className="balance">{typeof balance === 'number' ? balance.toLocaleString('en-IN') : '…'}</p>
             <p className="small muted">
-              {typeof balance === 'number' && tx('Enough to read about {count}.', { count: txCount(Math.floor(balance / readCost), 'tender') })}
+              {typeof balance === 'number' && (balance < readCost
+                ? tx('Reading a tender takes {n} credits.', { n: readCost })
+                : tx('Enough to read about {count}.', { count: txCount(Math.floor(balance / readCost), 'tender') }))}
               {credits.data?.dailyFreeAvailable && tx(' Your free read for today is available.')}
             </p>
             <Button as={Link} to="/billing" size="sm">{tx('Buy credits')}</Button>

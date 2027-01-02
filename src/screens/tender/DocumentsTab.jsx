@@ -3,6 +3,7 @@ import { Printer, Check, X, AlertTriangle, CircleHelp } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Notice, SkeletonList } from '../../ui';
 import { useCompanyDocuments } from '../../data/hooks';
 import { findPaper } from '../../lib/bidpack';
+import { checklist } from '../../lib/checklist';
 import { closingInfo, formatDate } from '../../lib/format';
 import { CitationChip } from './CitationChip';
 import { Localized } from './Localized';
@@ -22,15 +23,9 @@ function Documents({ t }) {
   const fromReqs = t.requirements
     .filter((r) => r.is_mandatory && !r.is_superseded && /doc|legal|registration|certif/i.test(r.category || ''))
     .map((r) => ({ name: r.title, page: r.page_number, snippet: r.exact_snippet, clause: r.clause_ref, citeStatus: r.citation_status, docId: r.source_doc_id }));
-  const seen = new Set();
-  const rows = [...listed, ...fromReqs].filter((r) => {
-    const k = r.name?.toLowerCase().trim();
-    if (!k || seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
+  const { papers: rows, others } = checklist(listed, fromReqs);
 
-  if (!rows.length) {
+  if (!rows.length && !others.length) {
     return (
       <EmptyState title={tx('No document list found')}>
         {tx('We couldn’t find a list of documents to submit. Check the NIT section usually titled “documents to be uploaded” or “technical bid”.')}
@@ -58,7 +53,7 @@ function Documents({ t }) {
       {t.unlocked.includes('bid_file') && (
         <Notice action={<Button as={Link} to={`/tenders/${t.id}/bid-file`} size="sm">{tx('Open bid file')}</Button>}>{tx('Your bid file has these papers arranged by cover. Fill, sign and upload them there.')}</Notice>
       )}
-      <section className="panel" aria-label={tx('Documents to submit')}>
+      <section className="panel" aria-label={tx('Papers to put in the bid')}>
         {withStatus.map((r) => (
           <div key={r.name} className="check-row doc-row">
             {r.status === 'ready' ? <Badge tone="pass" icon={Check}>{tx('Ready')}</Badge>
@@ -75,6 +70,18 @@ function Documents({ t }) {
           </div>
         ))}
       </section>
+      {others.length > 0 && (
+        <details className="panel doc-others">
+          <summary>{tx('Other conditions in the same clauses ({n})', { n: others.length })}</summary>
+          <p className="small muted">{tx('These name no paper to upload. Read them before you bid.')}</p>
+          {others.map((r) => (
+            <div key={r.name} className="check-row doc-row">
+              <p className="grow small">{tr(r.name)}</p>
+              <CitationChip page={r.page} clause={r.clause} snippet={r.snippet} status={r.citeStatus} docId={r.docId} />
+            </div>
+          ))}
+        </details>
+      )}
       <p className="xsmall faint">{tx('“Found” means your company papers hold a file of that kind. “Prepare” marks forms and papers made for this tender. Check each file before you upload it to the portal.')}</p>
     </div>
   );

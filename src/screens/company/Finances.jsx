@@ -26,6 +26,7 @@ function toForm(v) {
   for (let y = lastDone; rows.length < MIN_ROWS; y -= 1) {
     if (!rows.some((r) => r.year === y)) rows.push({ year: y, amount: '' });
   }
+  rows.sort((a, b) => b.year - a.year);
   return {
     rows: rows.map((r) => ({ ...r, result: result[r.year] || '' })),
     net_worth: amountText(v.net_worth),

@@ -244,7 +244,7 @@ function FeedRow({ t }) {
   return (
     <article className="t-row">
       <div>
-        <h3 className="t-title"><Link to={page}>{t.title}</Link></h3>
+        <h2 className="t-title"><Link to={page}>{t.title}</Link></h2>
         <div className="t-meta">
           <Countdown at={t.closing_at} />
           {t.authority && <span><Building2 aria-hidden="true" />{t.authority}</span>}

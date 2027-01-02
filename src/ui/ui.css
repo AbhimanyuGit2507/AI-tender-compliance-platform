@@ -157,7 +157,7 @@ svg {
 
 .btn-cost {
   font-weight: 500;
-  opacity: 0.8;
+  opacity: 0.88;
   white-space: nowrap;
 }
 
@@ -180,6 +180,7 @@ svg {
 .icon-btn svg { width: 18px; height: 18px; }
 
 .link-btn {
+  min-height: 24px;
   color: var(--navy);
   font-weight: 600;
   font-size: var(--t-sm);
@@ -811,3 +812,7 @@ svg {
   .notice > .grow { flex: 1 1 calc(100% - 18px - var(--s-3)); width: calc(100% - 18px - var(--s-3)); }
   .notice > .grow ~ .btn { margin-left: calc(18px + var(--s-3)); }
 }
+
+/* Small grey text inside the app and its dialogs, dark enough to read on the grey page too (4.8 to 1; the token gives 3.9).
+   The public pages keep the token's own value. */
+[data-theme='light'] :is(.shell, .dialog, .sheet) { --ink-3: #5f6981; }
