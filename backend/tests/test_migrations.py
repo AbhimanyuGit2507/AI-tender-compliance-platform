@@ -58,6 +58,10 @@ async def test_upgrade_head_on_empty_database():
         assert first == {"previous": None, "head": HEAD, "adopted_legacy_schema": False}
         assert again["previous"] == HEAD and again["adopted_legacy_schema"] is False
         assert await _drift(engine) == []
+        async with engine.connect() as conn:  # the first articles are added once, ready to read
+            posts = (await conn.execute(text("SELECT status, content, excerpt FROM blog_posts"))).all()
+        assert len(posts) == 3 and all(p.status == "published" and p.excerpt and len(p.content.split()) > 300 for p in posts)
+        assert not any(mark in p.content for p in posts for mark in ("**", "](", "|", "—"))  # the blog page shows these as plain marks
     finally:
         await engine.dispose()
         await _admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')

@@ -4,6 +4,9 @@
   <url><loc>https://bidbharo.com/explore</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
   <url><loc>https://bidbharo.com/pricing</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
   <url><loc>https://bidbharo.com/blog</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://bidbharo.com/blog/tender-eligibility-check-five-things</loc><changefreq>yearly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://bidbharo.com/blog/emd-exemption-for-msme-who-gets-it</loc><changefreq>yearly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://bidbharo.com/blog/why-bids-get-rejected-technical-stage</loc><changefreq>yearly</changefreq><priority>0.6</priority></url>
   <url><loc>https://bidbharo.com/try</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
   <url><loc>https://bidbharo.com/contact</loc><changefreq>yearly</changefreq><priority>0.4</priority></url>
   <url><loc>https://bidbharo.com/privacy</loc><changefreq>yearly</changefreq><priority>0.3</priority></url>
