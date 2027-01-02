@@ -119,7 +119,8 @@ export function Blog() {
           </p>
         </header>
 
-        {categories.length > 0 && (
+        {/* "All" is there from the start, so the articles do not move down when the other topics arrive. */}
+        {(loading || categories.length > 0) && (
           <div className="pub-blog-cats" role="tablist" aria-label="Filter by category">
             <button
               type="button"
@@ -145,7 +146,7 @@ export function Blog() {
           </div>
         )}
 
-        <section className="pub-block" aria-label="Published articles">
+        <section className={`pub-block${loading ? ' pub-blog-loading' : ''}`} aria-label="Published articles">
           {loading ? (
             <SkeletonList rows={3} h={160} />
           ) : error ? (
@@ -235,7 +236,7 @@ export function BlogPost() {
         </p>
 
         {loading ? (
-          <SkeletonList rows={5} h={40} />
+          <div className="pub-blog-loading"><SkeletonList rows={5} h={40} /></div>
         ) : error ? (
           <ErrorState
             title={error?.status === 404 ? 'Article not found.' : 'This article didn’t load.'}

@@ -813,6 +813,6 @@ svg {
   .notice > .grow ~ .btn { margin-left: calc(18px + var(--s-3)); }
 }
 
-/* Small grey text inside the app and its dialogs, dark enough to read on the grey page too (4.8 to 1; the token gives 3.9).
-   The public pages keep the token's own value. */
+/* Small grey text, dark enough to read on the grey page too (4.8 to 1; the token gives 3.9). */
+.pub[data-theme='light'],
 [data-theme='light'] :is(.shell, .dialog, .sheet) { --ink-3: #5f6981; }

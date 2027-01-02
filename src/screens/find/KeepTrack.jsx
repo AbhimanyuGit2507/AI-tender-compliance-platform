@@ -18,7 +18,7 @@ export function calendarFile(t, url) {
     : [`DTSTART:${stamp(new Date(start.getTime() - 30 * 60e3))}`, `DTEND:${stamp(start)}`];
   const alarm = (days) => ['BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${ics(t.title)}`, `TRIGGER:-P${days}D`, 'END:VALARM'];
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//BidBharo//Tenders//EN', 'BEGIN:VEVENT', `UID:${t.irn}@bidbharo`, `DTSTAMP:${stamp(new Date())}`,
-    ...when, `SUMMARY:${ics(`Bid closes: ${t.title}`)}`, `DESCRIPTION:${ics(url)}`, `URL:${url}`, ...alarm(3), ...alarm(1), 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    ...when, `SUMMARY:${ics(`${tx('Bid closes')}: ${t.title}`)}`, `DESCRIPTION:${ics(url)}`, `URL:${url}`, ...alarm(3), ...alarm(1), 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
 }
 
 /** Free ways to not miss a listed tender: a reminder, a calendar entry, a message to a partner. */

@@ -1,7 +1,7 @@
 """
 BidBharo — Brevo transactional email service and OTP store.
 
-- OTPs: 6 digits, stored per purpose (`otp:{login|reset|confirm}:{email}`) in Redis or an in-memory fallback,
+- OTPs: 6 digits, stored per purpose (`otp:{login|reset|confirm|close}:{email}`) in Redis or an in-memory fallback,
   compared in constant time; per-recipient cooldown (30 s) and daily cap (10) per purpose.
 - Sends go through `_send_brevo_email`: BidBharo sender, replyTo, HTML plus a plain-text part, two short
   retries on 429/5xx, and one `email_logs` row per email. The OTP itself never appears in a subject or a log.
@@ -21,6 +21,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from html import escape, unescape
 from typing import Any, Literal
+from urllib.parse import quote
 
 import httpx
 import redis.asyncio as aioredis
@@ -40,8 +41,9 @@ CHOICES_MARK = "<!--choices-->"  # where the "choose what you get" links go in a
 
 logger = structlog.get_logger(__name__)
 
-OtpPurpose = Literal["login", "reset", "confirm"]
+OtpPurpose = Literal["login", "reset", "confirm", "close"]
 OTP_SUBJECTS: dict[str, str] = {
+    "close": "Your code to delete your BidBharo account",
     "confirm": "Confirm your email for BidBharo",
     "login": "Your BidBharo sign-in code",
     "reset": "Your BidBharo password reset code",
@@ -408,7 +410,8 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         clean_email = to_email.strip().lower()
         await self.save_otp(clean_email, otp_code, purpose=purpose)
         expire_mins = max(1, self.settings.otp_expire_seconds // 60)
-        action = {"login": "sign in to", "reset": "reset your password on", "confirm": "confirm your email on"}[purpose]
+        action = {"login": "sign in to", "reset": "reset your password on", "confirm": "confirm your email on",
+                  "close": "delete your account and everything in it on"}[purpose]
         inner = f"""
         <h1 style="font-size:20px;margin:0 0 12px;">{_e(OTP_SUBJECTS[purpose])}</h1>
         <p>Use this code to {action} BidBharo as <strong>{_e(clean_email)}</strong>.</p>
@@ -678,6 +681,35 @@ Questions? Reply to this email or write to <a href="mailto:support@bidbharo.com"
         except Exception as e:
             logger.error("brevo_unsubscribe_exception", error=str(e))
             return {"success": False, "error": str(e)}
+
+    async def delete_brevo_contact(self, email: str) -> dict[str, Any]:
+        """Remove the contact from Brevo: the person deleted their account."""
+        api_key = (self.settings.brevo_api_key or "").strip()
+        if not api_key:
+            return {"success": True, "status": "dev_fallback"}
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                res = await client.delete(f"https://api.brevo.com/v3/contacts/{quote(email.strip().lower(), safe='')}",
+                                          headers={"api-key": api_key, "Accept": "application/json"})
+            if res.status_code in (200, 204, 404):
+                return {"success": True, "status": "deleted"}
+            logger.warning("brevo_contact_delete_failed", code=res.status_code, text=res.text[:300])
+            return {"success": False, "error": res.text[:300]}
+        except httpx.HTTPError as e:
+            logger.error("brevo_contact_delete_exception", error=str(e))
+            return {"success": False, "error": str(e)}
+
+    async def send_account_closed(self, to_email: str) -> dict[str, Any]:
+        """The last message: it also warns someone whose account was deleted by another person."""
+        title = "Your BidBharo account is deleted"
+        inner = f"""
+        <h1 style="font-size:20px;margin:0 0 12px;">{title}</h1>
+        <p>Your account, your companies, their tenders and papers are deleted. We keep only payment records and invoices, as tax law requires.</p>
+        <p>You will get no more messages from us. You can sign up again with this email at any time.</p>
+        <p style="color:#6b7280;">If you did not do this, reply to this email today.</p>
+        """
+        return await self._send_brevo_email(to_email=to_email, subject=title, template_type="account_closed",
+                                            html_content=self._base_email_shell(title, "Account", inner))
 
     # ── 11. Newsletter confirmation (double opt-in) ──
 

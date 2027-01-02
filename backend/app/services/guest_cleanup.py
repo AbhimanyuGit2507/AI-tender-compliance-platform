@@ -81,11 +81,13 @@ async def remove_old_work(limit: int = 500) -> int:
     stays for ever when a company bought the documents or brought the tender in: the portal may have taken it down.
     Returns how many tenders went.
     """
+    from app.services.account_close import forget_old_codes
     from app.services.jobs import _session
 
     async with _session() as db:
         for status, days in JOB_DAYS.items():
             await db.execute(delete(Job).where(Job.status == status, Job.updated_at < func.now() - timedelta(days=days)))
+        await forget_old_codes(db)
         await db.commit()
         old = (await db.execute(select(FeedTender.irn, FeedTender.payload).where(
             FeedTender.fetched_at < datetime.utcnow() - timedelta(days=COPY_DAYS),

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowRightLeft } from 'lucide-react';
 import { Button, Dialog, Field, Notice, useToast } from '../../ui';
 import { useTransferCredits, useWorkspaces } from '../../data/platform';
-import { formatCredits } from '../../lib/format';
+import { tx, txCredits } from '../../lib/i18n';
 
 /** For someone who owns more than one company: move bought credits out of the current one. */
 export function MoveCredits() {
@@ -12,7 +12,7 @@ export function MoveCredits() {
   if (!from || owned.length < 2) return null;
   return (
     <>
-      <Button icon={ArrowRightLeft} onClick={() => setOpen(true)}>Move credits</Button>
+      <Button icon={ArrowRightLeft} onClick={() => setOpen(true)}>{tx('Move credits')}</Button>
       {open && <MoveDialog from={from} others={owned.filter((c) => !c.is_current)} onClose={() => setOpen(false)} />}
     </>
   );
@@ -31,21 +31,21 @@ function MoveDialog({ from, others, onClose }) {
     e?.preventDefault();
     if (!n) return;
     move.mutate({ from_tenant_id: from.tenant_id, to_tenant_id: to, credits: n, idempotency_key: key }, {
-      onSuccess: () => { toast(`${formatCredits(n)} moved`); onClose(); },
+      onSuccess: () => { toast(tx('{credits} moved', { credits: txCredits(n) })); onClose(); },
     });
   };
   return (
-    <Dialog open onClose={onClose} title={`Move credits out of ${from.name}`}
-      description="Bought credits move with their expiry date. Free welcome credits stay where they are."
+    <Dialog open onClose={onClose} title={tx('Move credits out of {company}', { company: from.name })}
+      description={tx('Bought credits move with their expiry date. Free welcome credits stay where they are.')}
       footer={<>
-        <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={!n} loading={move.isPending} onClick={submit}>Move {n ? formatCredits(n) : 'credits'}</Button>
+        <Button variant="ghost" onClick={onClose}>{tx('Cancel')}</Button>
+        <Button variant="primary" disabled={!n} loading={move.isPending} onClick={submit}>{n ? tx('Move {credits}', { credits: txCredits(n) }) : tx('Move credits')}</Button>
       </>}>
       <form className="stack" onSubmit={submit}>
-        <Field label="To">
+        <Field label={tx('To')}>
           {(p) => <select className="select" value={to} onChange={change(setTo)} {...p}>{others.map((c) => <option key={c.tenant_id} value={c.tenant_id}>{c.name}</option>)}</select>}
         </Field>
-        <Field label="Credits">
+        <Field label={tx('Credits')}>
           {(p) => <input className="input" inputMode="numeric" value={amount} onChange={change(setAmount)} {...p} />}
         </Field>
         {move.isError && <Notice tone="fail">{move.error.message}</Notice>}

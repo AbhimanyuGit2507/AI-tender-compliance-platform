@@ -1,21 +1,20 @@
 import { useMemo, useState } from 'react';
 import { Button, Field, Notice, Term, useToast } from '../../ui';
 import { useUpdateVault } from '../../data/hooks';
+import { msg, tx } from '../../lib/i18n';
 import { ForEditors } from '../shared/ForEditors';
+import { MSME_ACTIVITY, MSME_CATEGORY } from './labels';
 import { GSTIN_RE, PAN_RE, UDYAM_RE, gstinAddsUp, useServerForm, useUnsavedWarning } from './shared';
 
 const BUSINESS_TYPES = [
-  'Proprietorship',
-  'Partnership firm',
+  msg('Proprietorship'),
+  msg('Partnership firm'),
   'LLP',
-  'Private limited company',
-  'Public limited company',
-  'Cooperative society',
-  'Other',
+  msg('Private limited company'),
+  msg('Public limited company'),
+  msg('Cooperative society'),
+  msg('Other'),
 ];
-
-const MSME_CATEGORY = ['Micro', 'Small', 'Medium'];
-const MSME_ACTIVITY = [['manufacturing', 'Manufacturing'], ['services', 'Services'], ['trading', 'Trading']];
 
 function toForm(v) {
   return {
@@ -39,20 +38,20 @@ function toForm(v) {
 
 function validate(f) {
   const e = {};
-  if (!f.company_name.trim()) e.company_name = 'Enter your company name.';
-  if (f.gstin && !GSTIN_RE.test(f.gstin)) e.gstin = 'GSTIN has 15 characters, like 27ABCDE1234F1Z0. Check the number on your GST certificate.';
-  else if (f.gstin && !gstinAddsUp(f.gstin)) e.gstin = 'One character of this GSTIN is wrong. Compare it with your GST certificate.';
-  if (f.pan && !PAN_RE.test(f.pan)) e.pan = 'PAN has 10 characters, like ABCDE1234F.';
+  if (!f.company_name.trim()) e.company_name = tx('Enter your company name.');
+  if (f.gstin && !GSTIN_RE.test(f.gstin)) e.gstin = tx('GSTIN has 15 characters, like 27ABCDE1234F1Z0. Check the number on your GST certificate.');
+  else if (f.gstin && !gstinAddsUp(f.gstin)) e.gstin = tx('One character of this GSTIN is wrong. Compare it with your GST certificate.');
+  if (f.pan && !PAN_RE.test(f.pan)) e.pan = tx('PAN has 10 characters, like ABCDE1234F.');
   if (!e.gstin && !e.pan && f.gstin && f.pan && f.gstin.slice(2, 12) !== f.pan) {
-    e.pan = `This PAN doesn’t match the one inside your GSTIN (${f.gstin.slice(2, 12)}).`;
+    e.pan = tx('This PAN doesn’t match the one inside your GSTIN ({pan}).', { pan: f.gstin.slice(2, 12) });
   }
   if (f.is_msme === 'yes') {
-    if (!f.msme_reg_no) e.msme_reg_no = 'Enter your Udyam number, or choose No.';
-    else if (!UDYAM_RE.test(f.msme_reg_no)) e.msme_reg_no = 'Udyam numbers look like UDYAM-MH-12-0012345.';
+    if (!f.msme_reg_no) e.msme_reg_no = tx('Enter your Udyam number, or choose No.');
+    else if (!UDYAM_RE.test(f.msme_reg_no)) e.msme_reg_no = tx('Udyam numbers look like UDYAM-MH-12-0012345.');
   }
-  if (f.is_startup === 'yes' && !f.startup_reg_no.trim()) e.startup_reg_no = 'Enter your DPIIT certificate number, or choose No.';
-  if (f.office_phone && !/^\+?[0-9][0-9 -]{7,14}$/.test(f.office_phone.trim())) e.office_phone = 'Enter a phone number with 8 to 15 digits.';
-  if (f.office_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.office_email.trim())) e.office_email = 'Enter an email like office@yourfirm.in.';
+  if (f.is_startup === 'yes' && !f.startup_reg_no.trim()) e.startup_reg_no = tx('Enter your DPIIT certificate number, or choose No.');
+  if (f.office_phone && !/^\+?[0-9][0-9 -]{7,14}$/.test(f.office_phone.trim())) e.office_phone = tx('Enter a phone number with 8 to 15 digits.');
+  if (f.office_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.office_email.trim())) e.office_email = tx('Enter an email like office@yourfirm.in.');
   return e;
 }
 
@@ -86,7 +85,7 @@ function YesNo({ legend, name, value, onChange }) {
         {['yes', 'no'].map((opt) => (
           <label key={opt} className="chip-toggle">
             <input type="radio" name={name} value={opt} checked={value === opt} onChange={() => onChange(opt)} />
-            {opt === 'yes' ? 'Yes' : 'No'}
+            {opt === 'yes' ? tx('Yes') : tx('No')}
           </label>
         ))}
       </div>
@@ -129,9 +128,9 @@ export default function Details({ vault }) {
       await save.mutateAsync(toPayload(form));
       setTried(false);
       setTouched({});
-      toast('Saved');
+      toast(tx('Saved'));
     } catch (err) {
-      setSaveError(err?.message || 'The server didn’t respond.');
+      setSaveError(err?.message || tx('The server didn’t respond.'));
     }
   };
 
@@ -158,87 +157,87 @@ export default function Details({ vault }) {
   return (
     <form className="stack" onSubmit={onSubmit} noValidate><ForEditors>
       <div className="panel">
-        <div className="panel-head"><h2>Registration</h2></div>
+        <div className="panel-head"><h2>{tx('Registration')}</h2></div>
         <div className="panel-body co-grid">
-          {text('company_name', 'Company name', { autoComplete: 'organization' })}
-          <Field label="Business type">
+          {text('company_name', tx('Company name'), { autoComplete: 'organization' })}
+          <Field label={tx('Business type')}>
             {(p) => (
               <select className="select" value={form.business_type} onChange={set('business_type')} {...p}>
-                <option value="">Choose…</option>
-                {types.map((t) => <option key={t} value={t}>{t}</option>)}
+                <option value="">{tx('Choose…')}</option>
+                {types.map((t) => <option key={t} value={t}>{tx(t)}</option>)}
               </select>
             )}
           </Field>
-          {text('gstin', 'GSTIN', { upper: true, onChange: setGstin, maxLength: 15, placeholder: '27ABCDE1234F1Z0', hint: '15 characters, from your GST certificate. We fill in the PAN from it.' })}
-          {text('pan', 'PAN', { upper: true, maxLength: 10, placeholder: 'ABCDE1234F', hint: 'Company PAN, or the proprietor’s PAN.' })}
+          {text('gstin', 'GSTIN', { upper: true, onChange: setGstin, maxLength: 15, placeholder: '27ABCDE1234F1Z0', hint: tx('15 characters, from your GST certificate. We fill in the PAN from it.') })}
+          {text('pan', 'PAN', { upper: true, maxLength: 10, placeholder: 'ABCDE1234F', hint: tx('Company PAN, or the proprietor’s PAN.') })}
         </div>
       </div>
 
       <div className="panel">
-        <div className="panel-head"><h2>MSE and startup status</h2></div>
+        <div className="panel-head"><h2>{tx('MSE and startup status')}</h2></div>
         <div className="panel-body stack">
           <p className="small muted">
-            Registered <Term k="mse">MSEs</Term> are often exempt from paying the <Term k="emd">EMD</Term> and tender fee.
+            {tx('Registered {mses} are often exempt from paying the {emd} and tender fee.', { mses: <Term k="mse">{tx('MSEs')}</Term>, emd: <Term k="emd">{tx('EMD')}</Term> })}
           </p>
           <div className="co-grid">
-            <YesNo legend="Registered as MSE (Udyam)?" name="is_msme" value={form.is_msme} onChange={(v) => setForm((f) => ({ ...f, is_msme: v }))} />
+            <YesNo legend={tx('Registered as MSE (Udyam)?')} name="is_msme" value={form.is_msme} onChange={(v) => setForm((f) => ({ ...f, is_msme: v }))} />
             {form.is_msme === 'yes'
-              ? text('msme_reg_no', 'Udyam number', { upper: true, maxLength: 19, placeholder: 'UDYAM-MH-12-0012345' })
+              ? text('msme_reg_no', tx('Udyam number'), { upper: true, maxLength: 19, placeholder: 'UDYAM-MH-12-0012345' })
               : <span aria-hidden="true" />}
             {form.is_msme === 'yes' && (
               <>
-                <Field label="Category on the certificate" hint="Medium enterprises usually do not get the EMD exemption.">
+                <Field label={tx('Category on the certificate')} hint={tx('Medium enterprises usually do not get the EMD exemption.')}>
                   {(p) => (
                     <select className="select" value={form.msme_category} onChange={set('msme_category')} {...p}>
-                      <option value="">Choose</option>
-                      {MSME_CATEGORY.map((c) => <option key={c} value={c}>{c}</option>)}
+                      <option value="">{tx('Choose')}</option>
+                      {MSME_CATEGORY.map((c) => <option key={c} value={c}>{tx(c)}</option>)}
                     </select>
                   )}
                 </Field>
-                <Field label="Main activity on the certificate" hint="Traders usually do not get the exemption.">
+                <Field label={tx('Main activity on the certificate')} hint={tx('Traders usually do not get the exemption.')}>
                   {(p) => (
                     <select className="select" value={form.msme_activity} onChange={set('msme_activity')} {...p}>
-                      <option value="">Choose</option>
-                      {MSME_ACTIVITY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                      <option value="">{tx('Choose')}</option>
+                      {MSME_ACTIVITY.map(([v, l]) => <option key={v} value={v}>{tx(l)}</option>)}
                     </select>
                   )}
                 </Field>
               </>
             )}
-            <YesNo legend="Recognised startup (DPIIT)?" name="is_startup" value={form.is_startup} onChange={(v) => setForm((f) => ({ ...f, is_startup: v }))} />
+            <YesNo legend={tx('Recognised startup (DPIIT)?')} name="is_startup" value={form.is_startup} onChange={(v) => setForm((f) => ({ ...f, is_startup: v }))} />
             {form.is_startup === 'yes'
-              ? text('startup_reg_no', 'DPIIT certificate number', { upper: true, placeholder: 'DIPP12345' })
+              ? text('startup_reg_no', tx('DPIIT certificate number'), { upper: true, placeholder: 'DIPP12345' })
               : <span aria-hidden="true" />}
           </div>
         </div>
       </div>
 
       <div className="panel">
-        <div className="panel-head"><h2>Address and contact</h2></div>
+        <div className="panel-head"><h2>{tx('Address and contact')}</h2></div>
         <div className="panel-body co-grid">
-          <Field label="Registered address" className="co-span">
+          <Field label={tx('Registered address')} className="co-span">
             {(p) => (
               <textarea className="textarea" value={form.location} onChange={set('location')} autoComplete="street-address" rows={3} {...p} />
             )}
           </Field>
-          {text('signatory_name', 'Authorised signatory', { autoComplete: 'name', hint: <>The person who signs bids, usually with the <Term k="dsc">DSC</Term>.</> })}
-          {text('signatory_designation', 'Signatory’s designation', { placeholder: 'e.g. Proprietor, Director' })}
-          {text('office_phone', 'Office phone', { type: 'tel', inputMode: 'tel', autoComplete: 'tel' })}
-          {text('office_email', 'Office email', { type: 'email', inputMode: 'email', autoComplete: 'email' })}
+          {text('signatory_name', tx('Authorised signatory'), { autoComplete: 'name', hint: tx('The person who signs bids, usually with the {dsc}.', { dsc: <Term k="dsc">DSC</Term> }) })}
+          {text('signatory_designation', tx('Signatory’s designation'), { placeholder: tx('e.g. Proprietor, Director') })}
+          {text('office_phone', tx('Office phone'), { type: 'tel', inputMode: 'tel', autoComplete: 'tel' })}
+          {text('office_email', tx('Office email'), { type: 'email', inputMode: 'email', autoComplete: 'email' })}
         </div>
       </div>
 
       {saveError && (
-        <Notice tone="fail">Your details weren’t saved: {saveError} Your changes are still here. Try again.</Notice>
+        <Notice tone="fail">{tx('Your details weren’t saved: {reason} Your changes are still here. Try again.', { reason: saveError })}</Notice>
       )}
       {tried && Object.keys(errors).length > 0 && (
-        <Notice tone="fail">Fix the highlighted fields, then save.</Notice>
+        <Notice tone="fail">{tx('Fix the highlighted fields, then save.')}</Notice>
       )}
 
       <div className="co-savebar row">
-        <Button type="submit" variant="primary" disabled={!dirty} loading={save.isPending}>Save details</Button>
-        {dirty && <Button variant="ghost" onClick={() => { reset(); setTried(false); setTouched({}); }}>Discard changes</Button>}
-        <span className="small faint">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
+        <Button type="submit" variant="primary" disabled={!dirty} loading={save.isPending}>{tx('Save details')}</Button>
+        {dirty && <Button variant="ghost" onClick={() => { reset(); setTried(false); setTouched({}); }}>{tx('Discard changes')}</Button>}
+        <span className="small faint">{dirty ? tx('You have unsaved changes.') : tx('All changes saved.')}</span>
       </div>
     </ForEditors></form>
   );

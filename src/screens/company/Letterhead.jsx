@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { ImageUp, Wand2, X } from 'lucide-react';
 import { Button, ErrorState, Field, Notice, SkeletonList, useToast } from '../../ui';
 import { useLetterhead, useSaveLetterhead, useUploadLetterheadImage } from '../../data/company';
+import { msg, tx } from '../../lib/i18n';
 import { ForEditors } from '../shared/ForEditors';
 import { useServerForm, useUnsavedWarning } from './shared';
 
@@ -26,7 +27,7 @@ function ModeSwitch({ legend, name, value, onChange }) {
     <fieldset className="co-yesno">
       <legend className="field-label">{legend}</legend>
       <div className="row">
-        {[['text', 'Type text'], ['image', 'Use an image']].map(([v, label]) => (
+        {[['text', tx('Type text')], ['image', tx('Use an image')]].map(([v, label]) => (
           <label key={v} className="chip-toggle">
             <input type="radio" name={name} value={v} checked={value === v} onChange={() => onChange(v)} />
             {label}
@@ -37,24 +38,29 @@ function ModeSwitch({ legend, name, value, onChange }) {
   );
 }
 
+const IMAGE = {
+  header: { now: msg('Current header image'), none: msg('No header image yet.'), replace: msg('Replace header image'), upload: msg('Upload header image') },
+  footer: { now: msg('Current footer image'), none: msg('No footer image yet.'), replace: msg('Replace footer image'), upload: msg('Upload footer image') },
+};
+
 function ImagePicker({ position, url, busy, onPick, onRemove }) {
-  const label = position === 'header' ? 'header' : 'footer';
+  const words = IMAGE[position];
   return (
     <div className="stack-sm">
       {url ? (
         <div className="co-lh-thumb">
-          <img src={url} alt={`Current ${label} image`} />
+          <img src={url} alt={tx(words.now)} />
         </div>
       ) : (
-        <p className="xsmall faint">No {label} image yet.</p>
+        <p className="xsmall faint">{tx(words.none)}</p>
       )}
       <div className="row">
         <Button size="sm" icon={ImageUp} loading={busy} onClick={onPick}>
-          {url ? `Replace ${label} image` : `Upload ${label} image`}
+          {tx(url ? words.replace : words.upload)}
         </Button>
-        {url && <Button size="sm" variant="ghost" icon={X} onClick={onRemove}>Remove image</Button>}
+        {url && <Button size="sm" variant="ghost" icon={X} onClick={onRemove}>{tx('Remove image')}</Button>}
       </div>
-      <span className="xsmall faint">PNG, JPG or the first page of a PDF, up to {MAX_MB} MB. A wide strip works best.</span>
+      <span className="xsmall faint">{tx('PNG, JPG or the first page of a PDF, up to {max} MB. A wide strip works best.', { max: MAX_MB })}</span>
     </div>
   );
 }
@@ -64,15 +70,15 @@ function Preview({ f, companyName }) {
     ? <img src={f.header_image_data_url} alt="" />
     : (
       <div className="co-lh-text">
-        <strong>{f.header_text || companyName || 'Your company name'}</strong>
+        <strong>{f.header_text || companyName || tx('Your company name')}</strong>
         {f.header_subtext && <span>{f.header_subtext}</span>}
       </div>
     );
   const footer = f.footer_mode === 'image' && f.footer_image_data_url
     ? <img src={f.footer_image_data_url} alt="" />
-    : <span>{f.footer_text || 'Footer text, like address, phone and GSTIN'}</span>;
+    : <span>{f.footer_text || tx('Footer text, like address, phone and GSTIN')}</span>;
   return (
-    <figure className={`co-lh-page${f.enabled ? '' : ' co-lh-off'}`} aria-label="Letterhead preview">
+    <figure className={`co-lh-page${f.enabled ? '' : ' co-lh-off'}`} aria-label={tx('Letterhead preview')}>
       <div className="co-lh-head">{header}</div>
       <div className="co-lh-body" aria-hidden="true">
         <span className="co-lh-line co-lh-short" />
@@ -84,7 +90,7 @@ function Preview({ f, companyName }) {
       </div>
       <div className="co-lh-foot">{footer}</div>
       <figcaption className="xsmall faint">
-        {f.enabled ? 'How the top and bottom of each generated form will look.' : 'Letterhead is off. Forms are generated on plain paper.'}
+        {f.enabled ? tx('How the top and bottom of each generated form will look.') : tx('Letterhead is off. Forms are generated on plain paper.')}
       </figcaption>
     </figure>
   );
@@ -127,15 +133,15 @@ function LetterheadForm({ data, vault }) {
     if (!file) return;
     const position = pos.current;
     if (file.size > MAX_MB * 1024 * 1024) {
-      setError(`“${file.name}” is larger than ${MAX_MB} MB. Use a smaller image.`);
+      setError(tx('“{name}” is larger than {max} MB. Use a smaller image.', { name: file.name, max: MAX_MB }));
       return;
     }
     try {
       const res = await uploadImg.mutateAsync({ file, position });
       setForm((f) => ({ ...f, [`${position}_mode`]: 'image', [`${position}_image_data_url`]: res?.data_url || null }));
-      toast('Uploaded');
+      toast(tx('Uploaded'));
     } catch (err) {
-      setError(`The image wasn’t uploaded: ${err?.message || 'the server didn’t respond.'} Try again.`);
+      setError(tx('The image wasn’t uploaded: {reason} Try again.', { reason: err?.message || tx('the server didn’t respond.') }));
     }
   };
 
@@ -148,9 +154,9 @@ function LetterheadForm({ data, vault }) {
         header_image_data_url: form.header_mode === 'image' ? form.header_image_data_url : null,
         footer_image_data_url: form.footer_mode === 'image' ? form.footer_image_data_url : null,
       });
-      toast('Saved');
+      toast(tx('Saved'));
     } catch (err) {
-      setError(`Your letterhead wasn’t saved: ${err?.message || 'the server didn’t respond.'} Try again.`);
+      setError(tx('Your letterhead wasn’t saved: {reason} Try again.', { reason: err?.message || tx('the server didn’t respond.') }));
     }
   };
 
@@ -164,26 +170,26 @@ function LetterheadForm({ data, vault }) {
           <div className="panel-body stack">
             <label className="check">
               <input type="checkbox" checked={form.enabled} onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))} />
-              Print my letterhead on generated forms
+              {tx('Print my letterhead on generated forms')}
             </label>
             {!form.header_text && !form.header_subtext && !form.footer_text && known.header_text && (
               <div className="row">
-                <Button size="sm" icon={Wand2} onClick={() => setForm((f) => ({ ...f, ...known }))}>Fill from my company details</Button>
+                <Button size="sm" icon={Wand2} onClick={() => setForm((f) => ({ ...f, ...known }))}>{tx('Fill from my company details')}</Button>
               </div>
             )}
           </div>
         </div>
 
         <div className="panel">
-          <div className="panel-head"><h2>Header</h2></div>
+          <div className="panel-head"><h2>{tx('Header')}</h2></div>
           <div className="panel-body stack">
-            <ModeSwitch legend="Header style" name="header_mode" value={form.header_mode} onChange={setMode('header_mode')} />
+            <ModeSwitch legend={tx('Header style')} name="header_mode" value={form.header_mode} onChange={setMode('header_mode')} />
             {form.header_mode === 'text' ? (
               <>
-                <Field label="Header line" hint="Usually your company name.">
+                <Field label={tx('Header line')} hint={tx('Usually your company name.')}>
                   {(p) => <input className="input" value={form.header_text} onChange={set('header_text')} placeholder={companyName || ''} {...p} />}
                 </Field>
-                <Field label="Second line" hint="Address, GSTIN or registration number.">
+                <Field label={tx('Second line')} hint={tx('Address, GSTIN or registration number.')}>
                   {(p) => <input className="input" value={form.header_subtext} onChange={set('header_subtext')} {...p} />}
                 </Field>
               </>
@@ -200,11 +206,11 @@ function LetterheadForm({ data, vault }) {
         </div>
 
         <div className="panel">
-          <div className="panel-head"><h2>Footer</h2></div>
+          <div className="panel-head"><h2>{tx('Footer')}</h2></div>
           <div className="panel-body stack">
-            <ModeSwitch legend="Footer style" name="footer_mode" value={form.footer_mode} onChange={setMode('footer_mode')} />
+            <ModeSwitch legend={tx('Footer style')} name="footer_mode" value={form.footer_mode} onChange={setMode('footer_mode')} />
             {form.footer_mode === 'text' ? (
-              <Field label="Footer text" hint="e.g. office address, phone and email.">
+              <Field label={tx('Footer text')} hint={tx('e.g. office address, phone and email.')}>
                 {(p) => <textarea className="textarea" rows={2} value={form.footer_text} onChange={set('footer_text')} {...p} />}
               </Field>
             ) : (
@@ -222,14 +228,14 @@ function LetterheadForm({ data, vault }) {
         {error && <Notice tone="fail">{error}</Notice>}
 
         <div className="co-savebar row">
-          <Button type="submit" variant="primary" disabled={!dirty} loading={save.isPending}>Save letterhead</Button>
-          {dirty && <Button variant="ghost" onClick={reset}>Discard changes</Button>}
-          <span className="small faint">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
+          <Button type="submit" variant="primary" disabled={!dirty} loading={save.isPending}>{tx('Save letterhead')}</Button>
+          {dirty && <Button variant="ghost" onClick={reset}>{tx('Discard changes')}</Button>}
+          <span className="small faint">{dirty ? tx('You have unsaved changes.') : tx('All changes saved.')}</span>
         </div>
       </ForEditors></div>
 
       <div className="co-lh-side">
-        <h2 className="visually-hidden">Preview</h2>
+        <h2 className="visually-hidden">{tx('Preview')}</h2>
         <Preview f={form} companyName={companyName} />
       </div>
     </form>
@@ -239,6 +245,6 @@ function LetterheadForm({ data, vault }) {
 export default function Letterhead({ vault }) {
   const q = useLetterhead();
   if (q.isLoading) return <SkeletonList rows={3} />;
-  if (q.isError) return <ErrorState title="Your letterhead didn’t load." error={q.error} onRetry={q.refetch} />;
+  if (q.isError) return <ErrorState title={tx('Your letterhead didn’t load.')} error={q.error} onRetry={q.refetch} />;
   return <LetterheadForm data={q.data} vault={vault} />;
 }

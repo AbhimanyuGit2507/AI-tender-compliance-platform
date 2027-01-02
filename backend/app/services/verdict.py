@@ -21,7 +21,7 @@ from app.services.company_profile import CompanyProfile, CompanyWork, build_prof
 from app.services.requirement_rules import RESOLVED, Context, Evaluation, Passage, TenderView, emd_position, evaluate, experience_relief, reserved_for_mse
 
 _RULE_FILES = ("verdict.py", "requirement_rules.py", "compliance_rules.py", "company_profile.py", "credentials.py", "money_parse.py",
-               "dates_parse.py", "clause_*.py", "relief_*.py", "work_*.py")
+               "dates_parse.py", "clause_*.py", "rule_*.py", "relief_*.py", "work_*.py")
 
 
 def _engine_version() -> str:

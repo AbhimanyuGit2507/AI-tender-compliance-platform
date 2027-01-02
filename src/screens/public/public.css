@@ -629,6 +629,9 @@
   margin-bottom: var(--s-5);
 }
 
+/* The footer stays below the screen while the articles load, so it does not jump. */
+.pub-blog-loading { min-height: 100vh; }
+
 .pub-blog-chip {
   padding: 6px 14px;
   border-radius: 999px;

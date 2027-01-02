@@ -83,7 +83,7 @@ def _patterns():
                 yield from inside(v, depth + 1)
 
     found: dict[re.Pattern, str] = {}
-    for glob in ("clause_*.py", "requirement_rules.py", "relief_*.py", "work_*.py", "nit_facts.py", "money_parse.py"):
+    for glob in ("clause_*.py", "requirement_rules.py", "rule_*.py", "relief_*.py", "work_*.py", "nit_facts.py", "money_parse.py"):
         for f in SERVICES.glob(glob):
             for name, value in vars(importlib.import_module(f"app.services.{f.stem}")).items():
                 for rx in inside(value):

@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from app.core.config import get_settings
 from app.core.log_privacy import configure_logging
 from app.api import (
+    account,
     admin,
     admin_messages,
     advanced_ai,
@@ -334,6 +335,7 @@ def create_app() -> FastAPI:
     app.include_router(members.router)
     app.include_router(verdicts.router)
     app.include_router(workspaces.router)
+    app.include_router(account.router)
 
     # No public /storage mount: uploads and generated bids are tenant data. Generated DOCX files are
     # served by the authenticated GET /api/generation/{tender_id}/download/{doc_id}.

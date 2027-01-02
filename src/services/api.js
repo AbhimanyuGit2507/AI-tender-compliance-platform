@@ -557,6 +557,23 @@ class ApiService {
     return res;
   }
 
+  // ── Your data and your account ────────────────────────────────────
+  downloadMyData() {
+    return this._downloadBlob('/api/account/export', `BidBharo-data-${new Date().toISOString().slice(0, 10)}.zip`);
+  }
+
+  accountClosing() {
+    return this.request('/api/account/closing');
+  }
+
+  sendCloseCode() {
+    return this.request('/api/account/close/code', { method: 'POST' });
+  }
+
+  closeAccount(proof) {
+    return this.request('/api/account/close', { method: 'POST', body: JSON.stringify(proof) });
+  }
+
   async deleteTender(tenderId) {
     return await this.request(`/api/tenders/${tenderId}`, {
       method: 'DELETE',

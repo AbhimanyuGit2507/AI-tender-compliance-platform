@@ -315,6 +315,8 @@ DEV_SCHEMA_PATCHES: list[str] = [
     "CREATE INDEX IF NOT EXISTS ix_knowledge_chunks_doc ON knowledge_chunks (doc_id)",
     "CREATE INDEX IF NOT EXISTS ix_tender_requirements_doc ON tender_requirements (source_doc_id)",
     "CREATE INDEX IF NOT EXISTS ix_compliance_results_requirement ON compliance_results (requirement_id)",
+    # 0024_closed_accounts
+    "CREATE TABLE IF NOT EXISTS closed_accounts (email_hash VARCHAR(64) PRIMARY KEY, closed_at TIMESTAMP NOT NULL DEFAULT now())",
 ]
 
 

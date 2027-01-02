@@ -83,10 +83,10 @@ export function amountText(value) {
 
 export function amountError(text, { required = false, positive = false } = {}) {
   const t = String(text || '').trim();
-  if (!t) return required ? 'Enter an amount.' : null;
+  if (!t) return required ? tx('Enter an amount.') : null;
   const n = parseINR(t);
-  if (n === null) return 'Enter an amount like 4,85,000 or 4.85 cr.';
-  if (positive && n <= 0) return 'Enter an amount above zero.';
+  if (n === null) return tx('Enter an amount like 4,85,000 or 4.85 cr.');
+  if (positive && n <= 0) return tx('Enter an amount above zero.');
   return null;
 }
 

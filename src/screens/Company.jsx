@@ -3,7 +3,7 @@ import { Button, ErrorState, Meter, Notice, SkeletonList, TabList } from '../ui'
 import { useVault } from '../data/hooks';
 import { usePendingFacts } from '../data/verdict';
 import { useCan } from '../data/platform';
-import { pluralize } from '../lib/format';
+import { msg, tx, txCount } from '../lib/i18n';
 import { useTitle } from '../lib/useTitle';
 import Details from './company/Details';
 import Finances from './company/Finances';
@@ -15,20 +15,20 @@ import { PapersDrop } from './company/PapersDrop';
 import './company/company.css';
 
 const SECTIONS = [
-  { id: 'details', label: 'Details', Component: Details },
-  { id: 'finances', label: 'Finances', Component: Finances },
-  { id: 'works', label: 'Completed works', Component: Works },
-  { id: 'documents', label: 'Documents', Component: Documents },
-  { id: 'letterhead', label: 'Letterhead', Component: Letterhead },
+  { id: 'details', label: msg('Details'), Component: Details },
+  { id: 'finances', label: msg('Finances'), Component: Finances },
+  { id: 'works', label: msg('Completed works'), Component: Works },
+  { id: 'documents', label: msg('Documents'), Component: Documents },
+  { id: 'letterhead', label: msg('Letterhead'), Component: Letterhead },
 ];
 
 /** What eligibility checks still need from the profile. */
 function profileGaps(v) {
   const gaps = [];
-  if ((v.turnovers || []).filter((t) => Number(t.value_inr) > 0).length < 3) gaps.push({ label: 'turnover for 3 years', to: 'finances' });
-  if (!(v.projects || []).length) gaps.push({ label: '1 completed work', to: 'works' });
-  if (!Number(v.net_worth) && !Number(v.solvency_inr)) gaps.push({ label: 'net worth or solvency', to: 'finances' });
-  if (!v.gstin || !v.pan) gaps.push({ label: 'GSTIN and PAN', to: 'details' });
+  if ((v.turnovers || []).filter((t) => Number(t.value_inr) > 0).length < 3) gaps.push({ label: tx('turnover for 3 years'), to: 'finances' });
+  if (!(v.projects || []).length) gaps.push({ label: tx('1 completed work'), to: 'works' });
+  if (!Number(v.net_worth) && !Number(v.solvency_inr)) gaps.push({ label: tx('net worth or solvency'), to: 'finances' });
+  if (!v.gstin || !v.pan) gaps.push({ label: tx('GSTIN and PAN'), to: 'details' });
   return gaps;
 }
 
@@ -38,24 +38,22 @@ function Completeness({ vault }) {
   return (
     <div className="co-complete">
       <div className="row-between">
-        <span className="strong small">Profile {pct}% complete</span>
+        <span className="strong small">{tx('Profile {pct}% complete', { pct })}</span>
       </div>
-      <Meter value={pct} label={`Profile ${pct}% complete`} />
+      <Meter value={pct} label={tx('Profile {pct}% complete', { pct })} />
       <p className="small muted">
-        {gaps.length ? (
-          <>
-            Eligibility checks need:{' '}
-            {gaps.map((g, i) => (
-              <span key={g.label}>
-                {i > 0 && ', '}
-                <Link to={`/company/${g.to}`}>{g.label}</Link>
-              </span>
-            ))}
-            . Add them to see which tenders you qualify for.
-          </>
-        ) : (
-          'Eligibility checks have what they need from your profile. Keep documents up to date before they expire.'
-        )}
+        {gaps.length ? tx('Eligibility checks need: {gaps}. Add them to see which tenders you qualify for.', {
+          gaps: (
+            <>
+              {gaps.map((g, i) => (
+                <span key={g.label}>
+                  {i > 0 && ', '}
+                  <Link to={`/company/${g.to}`}>{g.label}</Link>
+                </span>
+              ))}
+            </>
+          ),
+        }) : tx('Eligibility checks have what they need from your profile. Keep documents up to date before they expire.')}
       </p>
     </div>
   );
@@ -67,8 +65,8 @@ function ToConfirm() {
   const count = Array.isArray(pending.data) ? pending.data.length : 0;
   if (!count) return null;
   return (
-    <Notice action={<Button as={Link} to="/company/details" size="sm">Check them</Button>}>
-      {pluralize(count, 'detail')} from your papers {count === 1 ? 'is' : 'are'} waiting for you to confirm.
+    <Notice action={<Button as={Link} to="/company/details" size="sm">{tx('Check them')}</Button>}>
+      {tx(count === 1 ? '{count} from your papers is waiting for you to confirm.' : '{count} from your papers are waiting for you to confirm.', { count: txCount(count, 'detail') })}
     </Notice>
   );
 }
@@ -78,7 +76,7 @@ export default function Company() {
   const vault = useVault();
   const can = useCan();
   const current = SECTIONS.find((s) => s.id === section);
-  useTitle(current ? `Company · ${current.label}` : 'Company');
+  useTitle(current ? `${tx('Company')} · ${tx(current.label)}` : tx('Company'));
 
   if (!current) return <Navigate to="/company/details" replace />;
   const { Component } = current;
@@ -87,18 +85,18 @@ export default function Company() {
     <div className="page co-page">
       <div className="page-head">
         <div className="stack-sm grow">
-          <p>Add your papers once. Every tender check and bid file uses them.</p>
+          <p>{tx('Add your papers once. Every tender check and bid file uses them.')}</p>
         </div>
       </div>
 
       {vault.isLoading ? (
         <SkeletonList rows={4} />
       ) : vault.isError ? (
-        <ErrorState title="Your company profile didn’t load." error={vault.error} onRetry={vault.refetch} />
+        <ErrorState title={tx('Your company profile didn’t load.')} error={vault.error} onRetry={vault.refetch} />
       ) : (
         <div className="stack">
           <Completeness vault={vault.data || {}} />
-          <TabList label="Company sections">
+          <TabList label={tx('Company sections')}>
             {SECTIONS.map((s) => (
               <Link
                 key={s.id}
@@ -110,7 +108,7 @@ export default function Company() {
                 tabIndex={s.id === current.id ? 0 : -1}
                 className="tab"
               >
-                {s.label}
+                {tx(s.label)}
               </Link>
             ))}
           </TabList>

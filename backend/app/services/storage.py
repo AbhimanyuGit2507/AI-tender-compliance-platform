@@ -57,6 +57,10 @@ class LocalStorageBackend:
         if path.exists():
             path.unlink()
 
+    async def keys(self, prefix: str) -> list[str]:
+        """Every key that begins with this folder ("<company>/")."""
+        return [p.relative_to(self.base).as_posix() for p in (self.base / prefix).rglob("*") if p.is_file()]
+
 
 class DatabaseStorageBackend:
     """Files as rows in Postgres: they survive restarts and deploys of the (disk-less) API container."""
@@ -109,6 +113,16 @@ class DatabaseStorageBackend:
             await db.execute(delete(StoredFile).where(StoredFile.key == key))
             await db.commit()
 
+    async def keys(self, prefix: str) -> list[str]:
+        """Every key that begins with this folder ("<company>/")."""
+        from sqlalchemy import select
+
+        from app.core.database import get_session_factory
+        from app.models import StoredFile
+
+        async with get_session_factory()() as db:
+            return list((await db.execute(select(StoredFile.key).where(StoredFile.key.startswith(prefix, autoescape=True)))).scalars())
+
 
 class R2StorageBackend:
     """Cloudflare R2 via boto3 S3-compatible client."""
@@ -157,6 +171,15 @@ class R2StorageBackend:
         await asyncio.to_thread(
             self._s3.delete_object, Bucket=self._bucket, Key=key
         )
+
+    async def keys(self, prefix: str) -> list[str]:
+        """Every key that begins with this folder ("<company>/")."""
+        import asyncio
+
+        def listed() -> list[str]:
+            pages = self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
+            return [item["Key"] for page in pages for item in page.get("Contents") or []]
+        return await asyncio.to_thread(listed)
 
 
 def make_storage_key(tenant_id: uuid.UUID, tender_id: uuid.UUID, filename: str) -> str:

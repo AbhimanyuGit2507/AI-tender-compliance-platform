@@ -5,16 +5,17 @@ import { Button, Field, Notice, useToast } from '../ui';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useTitle } from '../lib/useTitle';
-import { APP_LANGUAGES, appLanguage, isSpeaking, onAppLanguage, setAppLanguage, tx } from '../lib/i18n';
+import { APP_LANGUAGES, appLanguage, isSpeaking, msg, onAppLanguage, setAppLanguage, tx } from '../lib/i18n';
 import api from '../services/api';
+import { AccountData } from './settings/AccountData';
 import { Team } from './settings/Team';
 import { MessageSettings, WhatsAppSettings } from './settings/MessageSettings';
 import './platform.css';
 
 const THEMES = [
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'auto', label: 'Match system' },
+  { value: 'light', label: msg('Light') },
+  { value: 'dark', label: msg('Dark') },
+  { value: 'auto', label: msg('Match system') },
 ];
 
 function Profile({ user, refreshUser }) {
@@ -33,9 +34,9 @@ function Profile({ user, refreshUser }) {
     try {
       await api.updateProfile({ display_name: name.trim() });
       await refreshUser?.();
-      toast('Saved');
+      toast(tx('Saved'));
     } catch (err) {
-      setError(err?.message || 'The server didn’t respond.');
+      setError(err?.message || tx('The server didn’t respond.'));
     } finally {
       setSaving(false);
     }
@@ -43,17 +44,17 @@ function Profile({ user, refreshUser }) {
 
   return (
     <section className="panel" aria-labelledby="st-profile">
-      <div className="panel-head"><h2 id="st-profile">Profile</h2></div>
+      <div className="panel-head"><h2 id="st-profile">{tx('Profile')}</h2></div>
       <form className="panel-body stack" onSubmit={onSubmit} noValidate>
-        <Field label="Your name" hint="Shown on your account. Bid forms use the signatory name from Company.">
+        <Field label={tx('Your name')} hint={tx('Shown on your account. Bid forms use the signatory name from Company.')}>
           {(p) => <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" maxLength={255} {...p} />}
         </Field>
-        <Field label="Email" hint="You sign in with this email. It can’t be changed here.">
+        <Field label={tx('Email')} hint={tx('You sign in with this email. It can’t be changed here.')}>
           {(p) => <input className="input" value={user?.email || ''} readOnly {...p} />}
         </Field>
-        {error && <Notice tone="fail">Your name wasn’t saved: {error} Try again.</Notice>}
+        {error && <Notice tone="fail">{tx('Your name wasn’t saved: {reason} Try again.', { reason: error })}</Notice>}
         <div className="row">
-          <Button type="submit" variant="primary" disabled={!dirty} loading={saving}>Save name</Button>
+          <Button type="submit" variant="primary" disabled={!dirty} loading={saving}>{tx('Save name')}</Button>
         </div>
       </form>
     </section>
@@ -64,13 +65,13 @@ function Appearance() {
   const { theme, setTheme } = useTheme();
   return (
     <section className="panel" aria-labelledby="st-look">
-      <div className="panel-head"><h2 id="st-look">Appearance</h2></div>
+      <div className="panel-head"><h2 id="st-look">{tx('Appearance')}</h2></div>
       <div className="panel-body">
         <div className="row" role="radiogroup" aria-labelledby="st-look">
             {THEMES.map((t) => (
               <label key={t.value} className="chip-toggle">
                 <input type="radio" name="theme" value={t.value} checked={(theme || 'auto') === t.value} onChange={() => setTheme(t.value)} />
-                {t.label}
+                {tx(t.label)}
               </label>
             ))}
         </div>
@@ -96,13 +97,14 @@ export function AppLanguagePanel() {
     <section className="panel" aria-labelledby="st-app-language" id="language" ref={box}>
       <div className="panel-head"><h2 id="st-app-language">{tx('Language of the app')}</h2></div>
       <div className="panel-body">
-        <Field label={tx('Show menus, buttons and messages in')} hint={tx('Remembered on this device. Tenders, the bid file and Ask are translated. Company, Find, Billing and some notes from our checks are still in English.')}>
+        <Field label={tx('Show menus, buttons and messages in')} hint={tx('Remembered on this device. Tenders, the bid file, Ask, Company, Find, EMD and Billing are translated. Some messages from the server and the notes from our checks are still in English.')}>
           {(p) => (
             <select className="select" value={chosen} onChange={(e) => { justPicked = true; setAppLanguage(e.target.value); }} {...p}>
               {APP_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
             </select>
           )}
         </Field>
+        {/* Without the texts there is nothing to translate this with. */}
         {chosen !== 'en' && !isSpeaking() && (
           <Notice tone="warn" className="mt-3" action={<Button size="sm" onClick={() => window.location.reload()}>Reload</Button>}>
             This language could not be loaded. Check your connection and reload the page.
@@ -114,7 +116,7 @@ export function AppLanguagePanel() {
 }
 
 export default function Settings() {
-  useTitle('Settings');
+  useTitle(tx('Settings'));
   const { user, logout, refreshUser } = useAuth();
   const navigate = useNavigate();
 
@@ -138,7 +140,7 @@ export default function Settings() {
     <div className="page page-narrow">
       <div className="page-head">
         <div className="stack-sm grow">
-          <p>Your account, emails and how BidBharo looks on this device.</p>
+          <p>{tx('Your account, emails and how BidBharo looks on this device.')}</p>
         </div>
       </div>
       <div className="stack">
@@ -149,16 +151,17 @@ export default function Settings() {
         <WhatsAppSettings />
         <Appearance />
         <section className="panel" aria-labelledby="st-signout">
-          <div className="panel-head"><h2 id="st-signout">Sign out</h2></div>
+          <div className="panel-head"><h2 id="st-signout">{tx('Sign out')}</h2></div>
           <div className="panel-body row-between">
-            <p className="small muted grow">Signs you out on this device and clears your data from this browser.</p>
-            <Button icon={LogOut} onClick={onSignOut}>Sign out</Button>
+            <p className="small muted grow">{tx('Signs you out on this device and clears your data from this browser.')}</p>
+            <Button icon={LogOut} onClick={onSignOut}>{tx('Sign out')}</Button>
           </div>
           <div className="panel-body row-between">
-            <p className="small muted grow">Lost a phone or used a shared computer? This signs you out on every device, including this one.</p>
-            <Button variant="danger" loading={everywhere} onClick={onSignOutEverywhere}>Sign out of all devices</Button>
+            <p className="small muted grow">{tx('Lost a phone or used a shared computer? This signs you out on every device, including this one.')}</p>
+            <Button variant="danger" loading={everywhere} onClick={onSignOutEverywhere}>{tx('Sign out of all devices')}</Button>
           </div>
         </section>
+        <AccountData />
       </div>
     </div>
   );

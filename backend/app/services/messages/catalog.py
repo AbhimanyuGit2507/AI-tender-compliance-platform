@@ -38,6 +38,7 @@ MESSAGES: tuple[Message, ...] = (
     Message("team_invite", "Team invite", "account", "Someone is invited to a company"),
     Message("opt_in_confirmation", "Newsletter confirmation", "account", "Someone asks for the newsletter"),
     Message("welcome", "Welcome", "account", "A new account"),
+    Message("account_closed", "Account deleted", "account", "Someone deletes their account"),
     # ── Service ──
     Message("tender_digest", "New tenders for an alert", "service", "Morning, afternoon or Mondays, as each alert is set",
             "tender_alerts", "tender_digest_alert", goal="use"),

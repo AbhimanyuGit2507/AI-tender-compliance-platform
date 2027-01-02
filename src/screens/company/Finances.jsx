@@ -3,6 +3,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { Button, Field, IconButton, Notice, Term, useToast } from '../../ui';
 import { useUpdateVault } from '../../data/hooks';
 import { formatINRShort, parseINR } from '../../lib/format';
+import { tx } from '../../lib/i18n';
 import {
   amountError, amountPreview, amountText, currentFyEnd, followServer, fyLabel, same, useServerForm, useUnsavedWarning,
 } from './shared';
@@ -54,7 +55,7 @@ function validate(f) {
   f.rows.forEach((r, i) => {
     const err = amountError(r.amount);
     if (err) e.rows[i] = err;
-    else if (seen.has(r.year)) e.rows[i] = `${fyLabel(r.year)} is listed twice. Choose a different year.`;
+    else if (seen.has(r.year)) e.rows[i] = tx('{year} is listed twice. Choose a different year.', { year: fyLabel(r.year) });
     seen.add(r.year);
   });
   for (const k of MONEY) {
@@ -128,9 +129,9 @@ export default function Finances({ vault }) {
     try {
       await save.mutateAsync(toPayload(form));
       setTried(false);
-      toast('Saved');
+      toast(tx('Saved'));
     } catch (err) {
-      setSaveError(err?.message || 'The server didn’t respond.');
+      setSaveError(err?.message || tx('The server didn’t respond.'));
     }
   };
 
@@ -138,17 +139,17 @@ export default function Finances({ vault }) {
     <form className="stack" onSubmit={onSubmit} noValidate><ForEditors>
       <div className="panel">
         <div className="panel-head">
-          <h2><Term k="turnover">Turnover</Term> by financial year</h2>
+          <h2>{tx('{turnover} by financial year', { turnover: <Term k="turnover">{tx('Turnover')}</Term> })}</h2>
         </div>
         <div className="panel-body stack">
           <p className="small muted">
-            Enter each year as shown in your audited accounts or CA certificate. Type “4.85 cr”, “48.5 lakh” or the full amount.
+            {tx('Enter each year as shown in your audited accounts or CA certificate. Type “4.85 cr”, “48.5 lakh” or the full amount.')}
           </p>
           <div className="co-fy-list">
             <div className="co-fy-row co-fy-headrow" aria-hidden="true">
-              <span>Financial year</span>
-              <span>Turnover (₹)</span>
-              <span>Profit or loss</span>
+              <span>{tx('Financial year')}</span>
+              <span>{tx('Turnover (₹)')}</span>
+              <span>{tx('Profit or loss')}</span>
               <span />
             </div>
             {form.rows.map((r, i) => {
@@ -161,13 +162,13 @@ export default function Finances({ vault }) {
                 <div className="co-fy-row" key={i}>
                   <select
                     className="select"
-                    aria-label={`Financial year, row ${i + 1}`}
+                    aria-label={tx('Financial year, row {n}', { n: i + 1 })}
                     value={r.year}
                     onChange={(e) => setRow(i, { year: Number(e.target.value) })}
                   >
                     {years.map((y) => (
                       <option key={y} value={y} disabled={usedElsewhere.has(y)}>
-                        {fyLabel(y)}{y === fyEnd ? ' (current)' : ''}
+                        {fyLabel(y)}{y === fyEnd ? ` ${tx('(current)')}` : ''}
                       </option>
                     ))}
                   </select>
@@ -176,8 +177,8 @@ export default function Finances({ vault }) {
                       className="input num"
                       inputMode="decimal"
                       autoComplete="off"
-                      placeholder="e.g. 4.85 cr"
-                      aria-label={`Turnover for ${fyLabel(r.year)}`}
+                      placeholder={tx('e.g. {example}', { example: '4.85 cr' })}
+                      aria-label={tx('Turnover for {year}', { year: fyLabel(r.year) })}
                       aria-invalid={err ? true : undefined}
                       aria-describedby={err ? errId : preview ? prevId : undefined}
                       value={r.amount}
@@ -189,16 +190,16 @@ export default function Finances({ vault }) {
                   </div>
                   <select
                     className="select co-fy-result"
-                    aria-label={`Profit or loss in ${fyLabel(r.year)}`}
+                    aria-label={tx('Profit or loss in {year}', { year: fyLabel(r.year) })}
                     value={r.result}
                     onChange={(e) => setRow(i, { result: e.target.value })}
                   >
-                    <option value="">Profit or loss?</option>
-                    <option value="profit">Profit</option>
-                    <option value="loss">Loss</option>
+                    <option value="">{tx('Profit or loss?')}</option>
+                    <option value="profit">{tx('Profit')}</option>
+                    <option value="loss">{tx('Loss')}</option>
                   </select>
                   <IconButton
-                    label={`Remove ${fyLabel(r.year)}`}
+                    label={tx('Remove {name}', { name: fyLabel(r.year) })}
                     icon={Trash2}
                     onClick={() => removeRow(i)}
                     disabled={form.rows.length <= MIN_ROWS}
@@ -208,42 +209,42 @@ export default function Finances({ vault }) {
             })}
           </div>
           <div className="row-between">
-            <Button icon={Plus} size="sm" onClick={addRow} disabled={form.rows.length >= years.length}>Add a year</Button>
-            <span className="xsmall faint">At least {MIN_ROWS} years. Most tenders ask for the last 3.</span>
+            <Button icon={Plus} size="sm" onClick={addRow} disabled={form.rows.length >= years.length}>{tx('Add a year')}</Button>
+            <span className="xsmall faint">{tx('At least {min} years. Most tenders ask for the last 3.', { min: MIN_ROWS })}</span>
           </div>
           <dl className="co-derived">
             <div>
-              <dt>Best yearly turnover</dt>
-              <dd className="money">{best ? `${formatINRShort(best.value)} (${fyLabel(best.year)})` : 'Add a year above'}</dd>
+              <dt>{tx('Best yearly turnover')}</dt>
+              <dd className="money">{best ? `${formatINRShort(best.value)} (${fyLabel(best.year)})` : tx('Add a year above')}</dd>
             </div>
             <div>
-              <dt>Average of the last 3 years entered</dt>
-              <dd className="money">{avg3 !== null ? formatINRShort(avg3) : 'Needs 3 years'}</dd>
+              <dt>{tx('Average of the last 3 years entered')}</dt>
+              <dd className="money">{avg3 !== null ? formatINRShort(avg3) : tx('Needs 3 years')}</dd>
             </div>
           </dl>
         </div>
       </div>
 
       <div className="panel">
-        <div className="panel-head"><h2>Financial strength</h2></div>
+        <div className="panel-head"><h2>{tx('Financial strength')}</h2></div>
         <div className="panel-body co-grid">
           <MoneyField
-            label="Net worth"
+            label={tx('Net worth')}
             term="netWorth"
             value={form.net_worth}
             onChange={setField('net_worth')}
             error={show('net_worth')}
-            hint="From your latest audited balance sheet or CA certificate."
+            hint={tx('From your latest audited balance sheet or CA certificate.')}
           />
           <MoneyField
-            label="Solvency certificate amount"
+            label={tx('Solvency certificate amount')}
             term="solvency"
             value={form.solvency_inr}
             onChange={setField('solvency_inr')}
             error={show('solvency_inr')}
-            hint="The amount written on your bank’s solvency certificate."
+            hint={tx('The amount written on your bank’s solvency certificate.')}
           />
-          <Field label="Solvency certificate date" hint="Tenders usually want one issued in the last 6 to 12 months.">
+          <Field label={tx('Solvency certificate date')} hint={tx('Tenders usually want one issued in the last 6 to 12 months.')}>
             {(p) => (
               <input
                 type="date"
@@ -255,37 +256,37 @@ export default function Finances({ vault }) {
             )}
           </Field>
           <MoneyField
-            label="Works in hand"
+            label={tx('Works in hand')}
             term="worksInHand"
             value={form.active_commitments_b}
             onChange={setField('active_commitments_b')}
             error={show('active_commitments_b')}
-            hint="Value of work you still have to finish on current contracts. Type 0 if you have none."
+            hint={tx('Value of work you still have to finish on current contracts. Type 0 if you have none.')}
           />
           <MoneyField
-            label="Working capital"
+            label={tx('Working capital')}
             value={form.working_capital}
             onChange={setField('working_capital')}
             error={show('working_capital')}
-            hint="Current assets less current liabilities, from the audited balance sheet."
+            hint={tx('Current assets less current liabilities, from the audited balance sheet.')}
           />
         </div>
         <div className="panel-body co-note">
           <p className="xsmall faint">
-            <Term k="bidCapacity">Bid capacity</Term> is worked out per tender from your best turnover, the tender’s period and works in hand.
+            {tx('{capacity} is worked out per tender from your best turnover, the tender’s period and works in hand.', { capacity: <Term k="bidCapacity">{tx('Bid capacity')}</Term> })}
           </p>
         </div>
       </div>
 
       {saveError && (
-        <Notice tone="fail">Your finances weren’t saved: {saveError} Your changes are still here. Try again.</Notice>
+        <Notice tone="fail">{tx('Your finances weren’t saved: {reason} Your changes are still here. Try again.', { reason: saveError })}</Notice>
       )}
-      {tried && !ok && <Notice tone="fail">Fix the highlighted amounts, then save.</Notice>}
+      {tried && !ok && <Notice tone="fail">{tx('Fix the highlighted amounts, then save.')}</Notice>}
 
       <div className="co-savebar row">
-        <Button type="submit" variant="primary" disabled={!dirty} loading={save.isPending}>Save finances</Button>
-        {dirty && <Button variant="ghost" onClick={() => { reset(); setTried(false); }}>Discard changes</Button>}
-        <span className="small faint">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
+        <Button type="submit" variant="primary" disabled={!dirty} loading={save.isPending}>{tx('Save finances')}</Button>
+        {dirty && <Button variant="ghost" onClick={() => { reset(); setTried(false); }}>{tx('Discard changes')}</Button>}
+        <span className="small faint">{dirty ? tx('You have unsaved changes.') : tx('All changes saved.')}</span>
       </div>
     </ForEditors></form>
   );

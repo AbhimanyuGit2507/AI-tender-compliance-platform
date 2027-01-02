@@ -6,6 +6,7 @@
  */
 
 import api from './api';
+import { tx } from '../lib/i18n';
 
 let sdkPromise = null;
 
@@ -81,7 +82,7 @@ export async function startRazorpayCheckout({
     ]);
 
     if (!order || !order.order_id) {
-      throw new Error('The payment couldn’t be started. Try again in a minute.');
+      throw new Error(tx('The payment couldn’t be started. Try again in a minute.'));
     }
 
     // Explicit demo simulation shortcut ONLY when server explicitly created a demo order
@@ -114,7 +115,7 @@ export async function startRazorpayCheckout({
 
     if (!isSdkReady || !window.Razorpay) {
       throw new Error(
-        'The payment window didn’t load. Turn off your ad blocker for this page and try again.'
+        tx('The payment window didn’t load. Turn off your ad blocker for this page and try again.')
       );
     }
 
@@ -207,7 +208,7 @@ export async function startRazorpayCheckout({
         } catch (verifyErr) {
           console.error('[BidKaro Razorpay] Gateway verification error:', verifyErr);
           if (typeof onError === 'function') {
-            onError(verifyErr?.message || 'Payment verification failed on server. Please contact support.');
+            onError(verifyErr?.message || tx('Payment verification failed on server. Please contact support.'));
           }
         }
       },
@@ -225,7 +226,7 @@ export async function startRazorpayCheckout({
     rzp.on('payment.failed', (failResp) => {
       console.error('[BidKaro Razorpay] Payment Failed:', failResp.error);
       if (typeof onError === 'function') {
-        onError(failResp.error?.description || 'Payment was declined or cancelled by the bank.');
+        onError(failResp.error?.description || tx('Payment was declined or cancelled by the bank.'));
       }
     });
 
@@ -233,7 +234,7 @@ export async function startRazorpayCheckout({
   } catch (err) {
     console.error('[BidKaro Razorpay] Checkout error:', err);
     if (typeof onError === 'function') {
-      onError(err?.message || 'Unable to open payment gateway.', { opened: false });
+      onError(err?.message || tx('Unable to open payment gateway.'), { opened: false });
     }
   }
 }

@@ -3,6 +3,7 @@ import { Button, Dialog, Field, Notice, useToast } from '../../ui';
 import { useTenders } from '../../data/hooks';
 import { INSTRUMENT_KINDS, INSTRUMENT_MODES, INSTRUMENT_STATUS, useCreateInstrument, useUpdateInstrument } from '../../data/phase2';
 import { formatINR, parseINR } from '../../lib/format';
+import { tx } from '../../lib/i18n';
 
 const NEEDS_BANK = ['dd', 'bg', 'fdr'];
 const HAS_EXPIRY = ['bg', 'fdr', 'dd'];
@@ -34,8 +35,8 @@ export function InstrumentDialog({ open, onClose, initial, tenderId, defaultAmou
   const saving = create.isPending || update.isPending;
 
   const submit = async () => {
-    if (!exempt && !(amount > 0)) return setError('Enter the amount, for example 3.68 L or 368000.');
-    if (f.issued_on && f.expires_on && f.expires_on < f.issued_on) return setError('The expiry date is before the issue date.');
+    if (!exempt && !(amount > 0)) return setError(tx('Enter the amount, for example 3.68 L or 368000.'));
+    if (f.issued_on && f.expires_on && f.expires_on < f.issued_on) return setError(tx('The expiry date is before the issue date.'));
     setError('');
     const body = {
       kind: f.kind,
@@ -53,7 +54,7 @@ export function InstrumentDialog({ open, onClose, initial, tenderId, defaultAmou
     try {
       if (editing) await update.mutateAsync({ id: initial.id, patch: body });
       else await create.mutateAsync(body);
-      toast(editing ? 'Saved' : 'Added');
+      toast(editing ? tx('Saved') : tx('Added'));
       onClose();
     } catch (e) {
       setError(e.message);
@@ -64,72 +65,72 @@ export function InstrumentDialog({ open, onClose, initial, tenderId, defaultAmou
     <Dialog
       open={open}
       onClose={onClose}
-      title={editing ? 'Edit record' : 'Add EMD or guarantee'}
-      description="Record what you deposited, so you know what is locked and when to ask for it back."
+      title={editing ? tx('Edit record') : tx('Add EMD or guarantee')}
+      description={tx('Record what you deposited, so you know what is locked and when to ask for it back.')}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" loading={saving} onClick={submit}>{editing ? 'Save' : 'Add'}</Button>
+          <Button variant="ghost" onClick={onClose}>{tx('Cancel')}</Button>
+          <Button variant="primary" loading={saving} onClick={submit}>{editing ? tx('Save') : tx('Add')}</Button>
         </>
       }
     >
       <div className="stack">
         <div className="form-grid">
-          <Field label="What it is">
+          <Field label={tx('What it is')}>
             {(p) => (
               <select className="select" value={f.kind} onChange={set('kind')} {...p}>
-                {INSTRUMENT_KINDS.map((k) => <option key={k.id} value={k.id}>{k.long}</option>)}
+                {INSTRUMENT_KINDS.map((k) => <option key={k.id} value={k.id}>{tx(k.long)}</option>)}
               </select>
             )}
           </Field>
-          <Field label="How you paid">
+          <Field label={tx('How you paid')}>
             {(p) => (
               <select className="select" value={f.mode} onChange={set('mode')} {...p}>
-                {INSTRUMENT_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                {INSTRUMENT_MODES.map((m) => <option key={m.id} value={m.id}>{tx(m.label)}</option>)}
               </select>
             )}
           </Field>
-          <Field label="Amount" hint={amount ? formatINR(amount) : exempt ? 'Optional when exempt' : 'e.g. 3.68 L'}>
+          <Field label={tx('Amount')} hint={amount ? formatINR(amount) : exempt ? tx('Optional when exempt') : tx('e.g. {example}', { example: '3.68 L' })}>
             {(p) => <input className="input" inputMode="decimal" value={f.amount} onChange={set('amount')} {...p} />}
           </Field>
-          <Field label="Tender" hint="Optional">
+          <Field label={tx('Tender')} hint={tx('Optional')}>
             {(p) => (
               <select className="select" value={f.tender_id} onChange={set('tender_id')} {...p}>
-                <option value="">Not linked to a tender</option>
+                <option value="">{tx('Not linked to a tender')}</option>
                 {(tenders.data || []).map((t) => <option key={t.id} value={t.id}>{t.title.slice(0, 70)}</option>)}
               </select>
             )}
           </Field>
-          <Field label={f.mode === 'online' ? 'Transaction ID' : 'Reference no.'} hint="Optional">
+          <Field label={f.mode === 'online' ? tx('Transaction ID') : tx('Reference no.')} hint={tx('Optional')}>
             {(p) => <input className="input" value={f.reference_no} onChange={set('reference_no')} {...p} />}
           </Field>
           {NEEDS_BANK.includes(f.mode) && (
-            <Field label="Bank">
+            <Field label={tx('Bank')}>
               {(p) => <input className="input" value={f.bank} onChange={set('bank')} {...p} />}
             </Field>
           )}
-          <Field label="Issued on" hint="Optional">
+          <Field label={tx('Issued on')} hint={tx('Optional')}>
             {(p) => <input className="input" type="date" value={f.issued_on} onChange={set('issued_on')} {...p} />}
           </Field>
           {HAS_EXPIRY.includes(f.mode) && (
-            <Field label="Valid until" hint="We remind you 30 and 7 days before">
+            <Field label={tx('Valid until')} hint={tx('We remind you 30 and 7 days before')}>
               {(p) => <input className="input" type="date" value={f.expires_on} onChange={set('expires_on')} {...p} />}
             </Field>
           )}
-          <Field label="Should be back by" hint="Optional. If the tender states it, we fill it after a loss">
+          <Field label={tx('Should be back by')} hint={tx('Optional. If the tender states it, we fill it after a loss')}>
             {(p) => <input className="input" type="date" value={f.refund_due_on} onChange={set('refund_due_on')} {...p} />}
           </Field>
           {editing && (
-            <Field label="Status">
+            <Field label={tx('Status')}>
               {(p) => (
                 <select className="select" value={f.status} onChange={set('status')} {...p}>
-                  {INSTRUMENT_STATUS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                  {INSTRUMENT_STATUS.map((s) => <option key={s.id} value={s.id}>{tx(s.label)}</option>)}
                 </select>
               )}
             </Field>
           )}
         </div>
-        <Field label="Notes" hint="Optional">
+        <Field label={tx('Notes')} hint={tx('Optional')}>
           {(p) => <textarea className="textarea" rows={2} value={f.notes} onChange={set('notes')} {...p} />}
         </Field>
         {error && <Notice tone="fail">{error}</Notice>}

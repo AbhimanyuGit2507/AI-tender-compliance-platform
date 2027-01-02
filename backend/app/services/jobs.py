@@ -553,6 +553,11 @@ async def _run_campaign(payload: dict[str, Any], ctx: JobContext) -> None:
     await run_campaign(payload, ctx)
 
 
+async def _run_account_files(payload: dict[str, Any], ctx: JobContext) -> None:
+    from app.services.account_close import remove_files
+    await remove_files(payload)
+
+
 async def _run_open_orders(payload: dict[str, Any], ctx: JobContext) -> None:
     from app.services.open_orders import settle_open_orders
     await settle_open_orders()
@@ -573,6 +578,7 @@ async def _fail_company_paper(payload: dict[str, Any], error: str) -> None:
 
 register(KIND_COMPANY_PAPER, _run_company_paper, _fail_company_paper)
 register("campaign_run", _run_campaign)
+register("account_files", _run_account_files)
 register("verdict_refresh", _run_verdict_refresh)
 register("weekly_summary", _run_weekly_summary)
 register("monthly_report", _run_monthly_report)

@@ -1320,6 +1320,15 @@ class WebhookReceipt(Base):
     received_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
 
 
+class ClosedAccount(Base):
+    """An account its owner deleted: only a code made from the email (services/account_close.py), kept for a year."""
+
+    __tablename__ = "closed_accounts"
+
+    email_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    closed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=_now)
+
+
 # ════════════════════════════════════════════════════════════════════
 # TABLE 38 — instrument_events (timeline of one EMD or guarantee)
 # ════════════════════════════════════════════════════════════════════

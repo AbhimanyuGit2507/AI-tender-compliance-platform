@@ -21,6 +21,7 @@ Ledger idempotency keys (unique column):
   reversal:{gateway_ref}            credits taken back for a refund or dispute (gateway refund / dispute id)
   reversal-returned:{gateway_ref}   those credits given back (dispute won, refund failed)
   expiry:{lot}                      what was unused of a top-up when it expired
+  closed:{tenant}                   what was unused when the owner deleted the account
   transfer-out:{transfer}:{lot}     credits moved to another company of the same owner; transfer-in: the other side
 
 In daily-free and itr-trial keys, {tenant} is the company whose free allowances apply (allowance_scope): companies
@@ -634,14 +635,25 @@ async def welcome_credits_waiting(db: AsyncSession, user_id, tenant_id) -> int:
         User.email_verified.is_(False), User.email.is_not(None),
         ~select(CreditLedgerEntry.id).where(CreditLedgerEntry.tenant_id == tenant_id,
                                             CreditLedgerEntry.operation_type == "signup_bonus").exists()))).first()
-    return SIGNUP_BONUS_CREDITS if waiting else 0
+    return SIGNUP_BONUS_CREDITS if waiting and not await _returning(db, tenant_id) else 0
+
+
+async def _returning(db: AsyncSession, tenant_id) -> bool:
+    """Someone of this company deleted an account with the same email in the last year."""
+    from app.services.account_close import was_closed
+
+    emails = (await db.execute(select(User.email).where(User.tenant_id == tenant_id, User.email.is_not(None)))).scalars().all()
+    return any([await was_closed(db, email) for email in emails])
 
 
 async def grant_signup_bonus(db: AsyncSession, tenant_id) -> bool:
     """
     Grant the signup bonus exactly once (key signup-bonus:{tenant}). Tenants that got the legacy bonus at
-    registration (key signup-{tenant}) get nothing more. Does NOT commit. Returns True when granted now.
+    registration (key signup-{tenant}) get nothing more, and neither does an address whose account was deleted in
+    the last year. Does NOT commit. Returns True when granted now.
     """
+    if await _returning(db, tenant_id):
+        return False
     legacy = await db.execute(select(CreditLedgerEntry.id).where(
         CreditLedgerEntry.tenant_id == tenant_id, CreditLedgerEntry.operation_type == "signup_bonus").limit(1))
     if legacy.first() is not None:
@@ -933,6 +945,18 @@ async def expire_lot(db: AsyncSession, tenant_id, lot_id: uuid.UUID) -> int:
     await db.flush()
     logger.info("credits_expired", tenant_id=str(tenant_id), credits=unused, lot=str(lot_id))
     return unused
+
+
+async def close_wallet(db: AsyncSession, tenant_id) -> int:
+    """Take away what is left because the owner deletes the account. Returns credits removed. Does NOT commit."""
+    await lock_tenant(db, tenant_id)
+    left = await _balance(db, tenant_id)
+    if left:
+        db.add(CreditLedgerEntry(tenant_id=tenant_id, operation_type="account_closed", credits_delta=-left,
+                                 idempotency_key=f"closed:{tenant_id}", reason="Unused when the owner deleted the account"))
+        await db.execute(update(Tenant).where(Tenant.id == tenant_id).values(credit_balance=0))
+        await db.flush()
+    return left
 
 
 # ── Transfer between two companies of one owner ──

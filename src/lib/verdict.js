@@ -1,5 +1,6 @@
 // Small rules for showing the eligibility decision, corrigendum changes and details to confirm.
 import { formatDate, formatINRShort } from './format';
+import { tx } from './i18n';
 import { fyLabel } from '../screens/company/shared';
 
 const MISSING = {
@@ -24,8 +25,8 @@ export function factSummary(fact) {
   switch (fact.type) {
     case 'turnover': return [f.year ? fyLabel(f.year) : null, money].filter(Boolean).join(': ');
     case 'work': return [f.name, f.client, money, f.completion_date ? formatDate(f.completion_date) : f.completion_year].filter(Boolean).join(' · ');
-    case 'certificate': return [f.name, f.valid_until ? `valid till ${formatDate(f.valid_until)}` : null].filter(Boolean).join(' · ');
-    case 'amount': return [money, f.issued_on ? `issued ${formatDate(f.issued_on)}` : null].filter(Boolean).join(' · ');
+    case 'certificate': return [f.name, f.valid_until ? tx('valid till {date}', { date: formatDate(f.valid_until) }) : null].filter(Boolean).join(' · ');
+    case 'amount': return [money, f.issued_on ? tx('issued {date}', { date: formatDate(f.issued_on) }) : null].filter(Boolean).join(' · ');
     default: return [f.number, f.msme_category, f.activity].filter(Boolean).join(' · ');
   }
 }

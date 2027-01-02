@@ -250,7 +250,7 @@ def test_a_changed_rule_changes_the_engine_version(monkeypatch, tmp_path):
         todo += re.findall(r"^from app\.services\.(\w+) import", source, re.M)
         for names in re.findall(r"^from app\.services import (.+)$", source, re.M):
             todo += [n.split(" as ")[0].strip() for n in names.split(",")]
-    assert {"requirement_rules", "clause_residue", "work_size"} <= used
+    assert {"requirement_rules", "rule_money", "rule_similar_work", "clause_residue", "work_size"} <= used
     for name in used:
         path = tmp_path / f"{name}.py"
         before = path.read_bytes()

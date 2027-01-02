@@ -135,7 +135,7 @@ def role_forbidden(message: str) -> HTTPException:
 
 
 # What a viewer may still change: their own account, their own companies, and what they have read.
-_VIEWER_MAY = ("/api/auth/logout", "/api/auth/me", "/api/workspaces", "/api/team/invites/accept", "/api/team/invites/preview", "/api/team/leave",
+_VIEWER_MAY = ("/api/auth/logout", "/api/auth/me", "/api/account/", "/api/workspaces", "/api/team/invites/accept", "/api/team/invites/preview", "/api/team/leave",
                "/api/notifications/", "/api/newsletter/", "/api/whatsapp/preferences", "/api/whatsapp/link", "/api/messages/preferences", "/api/admin/", "/api/trial/")
 # Reading results in another language is a POST, but changes nothing of the company's.
 _VIEWER_MAY_READ = re.compile(r"^/api/tenders/[^/]+/localized$")

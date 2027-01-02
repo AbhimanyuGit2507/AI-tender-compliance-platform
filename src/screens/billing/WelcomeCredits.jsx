@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button, Dialog, Field, Notice, useToast } from '../../ui';
 import { invalidateBilling, useCredits } from '../../data/hooks';
-import { formatCredits } from '../../lib/format';
+import { tx, txCredits } from '../../lib/i18n';
 import api from '../../services/api';
 
 /** Someone who signed up with a password gets the welcome credits once they confirm their email. */
@@ -14,8 +14,8 @@ export function WelcomeCredits() {
   if (!waiting) return null;
   return (
     <>
-      <Notice action={<Button size="sm" loading={send.isPending} onClick={() => send.mutate()}>Send code</Button>}>
-        <strong>{waiting} free credits are waiting for you.</strong> Confirm your email with a 6-digit code to add them.
+      <Notice action={<Button size="sm" loading={send.isPending} onClick={() => send.mutate()}>{tx('Send code')}</Button>}>
+        <strong>{tx('{credits} free credits are waiting for you.', { credits: waiting })}</strong> {tx('Confirm your email with a 6-digit code to add them.')}
         {send.isError && <span className="field-error" role="alert"> {send.error.message}</span>}
       </Notice>
       {sentTo && <ConfirmDialog email={sentTo} onClose={() => setSentTo(null)} />}
@@ -31,7 +31,7 @@ export function ConfirmDialog({ email, onClose, onConfirmed }) {
     mutationFn: () => api.confirmEmail(code),
     onSuccess: (r) => {
       invalidateBilling(qc);
-      toast(r.credits_added ? `Email confirmed. ${formatCredits(r.credits_added)} added.` : 'Email confirmed.');
+      toast(r.credits_added ? tx('Email confirmed. {credits} added.', { credits: txCredits(r.credits_added) }) : tx('Email confirmed.'));
       onConfirmed?.();
       onClose();
     },
@@ -41,13 +41,13 @@ export function ConfirmDialog({ email, onClose, onConfirmed }) {
     if (code.length === 6 && !confirm.isPending) confirm.mutate();
   };
   return (
-    <Dialog open onClose={onClose} title="Confirm your email" description={`We sent a 6-digit code to ${email}.`}
+    <Dialog open onClose={onClose} title={tx('Confirm your email')} description={tx('We sent a 6-digit code to {email}.', { email })}
       footer={<>
-        <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={code.length !== 6} loading={confirm.isPending} onClick={submit}>Confirm email</Button>
+        <Button variant="ghost" onClick={onClose}>{tx('Cancel')}</Button>
+        <Button variant="primary" disabled={code.length !== 6} loading={confirm.isPending} onClick={submit}>{tx('Confirm email')}</Button>
       </>}>
       <form className="stack" onSubmit={submit}>
-        <Field label="Code">
+        <Field label={tx('Code')}>
           {(p) => <input className="input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code}
             onChange={(e) => { setCode(e.target.value.replace(/\D/g, '').slice(0, 6)); confirm.reset(); }} {...p} />}
         </Field>
@@ -63,7 +63,7 @@ export function ConfirmFirst({ message, onConfirmed }) {
   const send = useMutation({ mutationFn: () => api.sendConfirmCode(), onSuccess: (r) => setSentTo(r.email) });
   return (
     <>
-      <Notice tone="warn" action={<Button size="sm" loading={send.isPending} onClick={() => send.mutate()}>Send code</Button>}>
+      <Notice tone="warn" action={<Button size="sm" loading={send.isPending} onClick={() => send.mutate()}>{tx('Send code')}</Button>}>
         {message}
         {send.isError && <span className="field-error" role="alert"> {send.error.message}</span>}
       </Notice>

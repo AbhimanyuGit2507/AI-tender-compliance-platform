@@ -6,7 +6,8 @@ import { Certificates } from './Certificates';
 import { useChangeDocKind, useDeleteCompanyDoc, useUploadCompanyDoc } from '../../data/company';
 import { usePendingFacts } from '../../data/verdict';
 import { useCan } from '../../data/platform';
-import { closingInfo, formatDate, pluralize } from '../../lib/format';
+import { closingInfo, formatDate } from '../../lib/format';
+import { msg, tx, txCount } from '../../lib/i18n';
 import { paperKind } from './PapersDrop';
 
 const MAX_MB = 25;
@@ -15,27 +16,27 @@ const KINDS = ['gst_cert', 'pan_card', 'incorporation_cert', 'msme_udyam', 'audi
   'completion_cert', 'similar_work_summary', 'iso_cert', 'contractor_license', 'epf_esic', 'custom'];
 
 const CATEGORY_LABEL = {
-  registration_identity: 'Registration and tax',
-  financial: 'Financial',
-  work_experience: 'Experience',
-  certifications_licenses: 'Licences and certificates',
+  registration_identity: msg('Registration and tax'),
+  financial: msg('Financial'),
+  work_experience: msg('Experience'),
+  certifications_licenses: msg('Licences and certificates'),
 };
 
 const FACT_LABEL = {
-  company_name: 'company name',
+  company_name: msg('company name'),
   gstin: 'GSTIN',
   pan: 'PAN',
-  msme_reg_no: 'Udyam number',
-  signatory_name: 'signatory',
-  turnover_years: 'turnover',
-  max_turnover_a_inr: 'turnover',
-  net_worth_inr: 'net worth',
-  solvency_inr: 'solvency amount',
-  projects: 'completed works',
-  project_value_inr: 'completed work',
-  certificate_name: 'certificate name',
-  issuer: 'issuer',
-  valid_until: 'expiry date',
+  msme_reg_no: msg('Udyam number'),
+  signatory_name: msg('signatory'),
+  turnover_years: msg('turnover'),
+  max_turnover_a_inr: msg('turnover'),
+  net_worth_inr: msg('net worth'),
+  solvency_inr: msg('solvency amount'),
+  projects: msg('completed works'),
+  project_value_inr: msg('completed work'),
+  certificate_name: msg('certificate name'),
+  issuer: msg('issuer'),
+  valid_until: msg('expiry date'),
 };
 
 const ACRONYM = /\b(pan|gst|gstin|msme|epf|esic|iso|itr|ca|dsc|poa|bis|jv|cpwd|pwd|udin|esi|pf|bocw|nsic|dpiit)\b/gi;
@@ -53,11 +54,11 @@ function expiryState(doc, now = Date.now()) {
 }
 
 function RowStatus({ docs, mandatory }) {
-  if (!docs.length) return <Badge tone={mandatory ? 'warn' : undefined}>Missing</Badge>;
+  if (!docs.length) return <Badge tone={mandatory ? 'warn' : undefined}>{tx('Missing')}</Badge>;
   const states = docs.map((d) => expiryState(d));
-  if (states.includes('expired')) return <Badge tone="fail">Expired</Badge>;
-  if (states.includes('expiring')) return <Badge tone="time">Expiring within 30 days</Badge>;
-  return <Badge tone="pass">Uploaded</Badge>;
+  if (states.includes('expired')) return <Badge tone="fail">{tx('Expired')}</Badge>;
+  if (states.includes('expiring')) return <Badge tone="time">{tx('Expiring within 30 days')}</Badge>;
+  return <Badge tone="pass">{tx('Uploaded')}</Badge>;
 }
 
 /** What we honestly know about a stored file. */
@@ -72,16 +73,16 @@ function ReadResult({ doc }) {
       .filter(Boolean),
   )];
   if (['pending', 'processing', 'queued'].includes(doc.analysis_status)) {
-    return <span className="xsmall faint"><Thinking label="Reading the file…" /></span>;
+    return <span className="xsmall faint"><Thinking label={tx('Reading the file…')} /></span>;
   }
   if (doc.analysis_status === 'tender') {
-    return <span className="xsmall text-warn">This looks like a tender notice. Use “Add tender” to read it.</span>;
+    return <span className="xsmall text-warn">{tx('This looks like a tender notice. Use “Add tender” to read it.')}</span>;
   }
   if (['failed', 'error'].includes(doc.analysis_status)) {
-    return <span className="xsmall faint">Stored. We couldn’t read the text, so nothing was filled in.</span>;
+    return <span className="xsmall faint">{tx('Stored. We couldn’t read the text, so nothing was filled in.')}</span>;
   }
-  if (!found.length) return <span className="xsmall faint">Stored. We didn’t find details to use.</span>;
-  return <span className="xsmall muted">We read: {found.join(', ')}.{waiting && ' Nothing is used until you confirm it.'}</span>;
+  if (!found.length) return <span className="xsmall faint">{tx('Stored. We didn’t find details to use.')}</span>;
+  return <span className="xsmall muted">{tx('We read: {list}.', { list: found.map((f) => tx(f)).join(', ') })}{waiting && ` ${tx('Nothing is used until you confirm it.')}`}</span>;
 }
 
 function DocFile({ doc, busy, onReplace, onDelete }) {
@@ -95,12 +96,12 @@ function DocFile({ doc, busy, onReplace, onDelete }) {
       <div className="grow stack-sm co-file-main">
         <span className="small strong co-file-name">{doc.filename}</span>
         <span className="xsmall faint">
-          Uploaded {formatDate(doc.created_at)}
+          {tx('Uploaded {date}', { date: formatDate(doc.created_at) })}
           {doc.expiry_date && (
             <>
               {' · '}
               <span className={exp === 'expired' ? 'co-expired' : exp === 'expiring' ? 'co-expiring' : undefined}>
-                {exp === 'expired' ? 'Expired' : 'Valid till'} {formatDate(doc.expiry_date)}
+                {tx(exp === 'expired' ? 'Expired {date}' : 'Valid till {date}', { date: formatDate(doc.expiry_date) })}
               </span>
             </>
           )}
@@ -108,7 +109,7 @@ function DocFile({ doc, busy, onReplace, onDelete }) {
         <ReadResult doc={doc} />
         {!reading && (
           <label className="row xsmall muted co-kind">
-            Kind of paper
+            {tx('Kind of paper')}
             <select className="select" value={KINDS.includes(doc.doc_type) ? doc.doc_type : 'custom'} disabled={!can.edit || busy || kind.isPending}
               onChange={(e) => kind.mutate({ id: doc.id, docType: e.target.value })}>
               {KINDS.map((k) => <option key={k} value={k}>{paperKind(k)}</option>)}
@@ -118,8 +119,8 @@ function DocFile({ doc, busy, onReplace, onDelete }) {
         {kind.isError && <span className="field-error" role="alert">{kind.error.message}</span>}
       </div>
       <div className="row co-file-actions">
-        {can.edit && <Button size="sm" icon={RefreshCw} onClick={onReplace} disabled={busy}>Replace</Button>}
-        {can.manage && <Button size="sm" variant="ghost" icon={Trash2} onClick={onDelete} disabled={busy}>Delete</Button>}
+        {can.edit && <Button size="sm" icon={RefreshCw} onClick={onReplace} disabled={busy}>{tx('Replace')}</Button>}
+        {can.manage && <Button size="sm" variant="ghost" icon={Trash2} onClick={onDelete} disabled={busy}>{tx('Delete')}</Button>}
       </div>
     </li>
   );
@@ -129,9 +130,9 @@ function DocFile({ doc, busy, onReplace, onDelete }) {
 function DailyReads({ used, limit }) {
   if (typeof used !== 'number' || !limit) return null;
   const left = Math.max(0, limit - used);
-  const text = <><span className="num strong">{used} / {limit}</span> free document reads used today</>;
-  if (left === 0) return <Notice tone="warn">{text}. You can add more tomorrow.</Notice>;
-  return <p className={`small ${left <= 5 ? 'text-warn' : 'muted'}`} role="status">{text}{left <= 5 && ` · ${left} left`}</p>;
+  const count = { used: <span className="num strong">{used} / {limit}</span> };
+  if (left === 0) return <Notice tone="warn">{tx('{used} free document reads used today. You can add more tomorrow.', count)}</Notice>;
+  return <p className={`small ${left <= 5 ? 'text-warn' : 'muted'}`} role="status">{tx('{used} free document reads used today', count)}{left <= 5 && ` · ${tx('{n} left', { n: left })}`}</p>;
 }
 
 export default function Documents({ vault }) {
@@ -163,46 +164,45 @@ export default function Documents({ vault }) {
     const t = target.current;
     if (!file || !t) return;
     if (file.size > MAX_MB * 1024 * 1024) {
-      setError(`“${file.name}” is larger than ${MAX_MB} MB. Compress the scan or split it, then upload again.`);
+      setError(tx('“{name}” is larger than {max} MB. Compress the scan or split it, then upload again.', { name: file.name, max: MAX_MB }));
       return;
     }
     try {
       const doc = await upload.mutateAsync({ file, category: t.category, docType: t.docType, replaceId: t.replaceId });
       const n = doc?.to_confirm || 0;
-      if (doc?.analysis_status === 'processing') toast('Uploaded. We are reading the scan, it takes about a minute.');
-      else toast(n ? `Uploaded. ${pluralize(n, 'detail')} to confirm` : t.replaceId ? 'Replaced' : 'Uploaded');
+      if (doc?.analysis_status === 'processing') toast(tx('Uploaded. We are reading the scan, it takes about a minute.'));
+      else toast(n ? tx('Uploaded. {count} to confirm', { count: txCount(n, 'detail') }) : t.replaceId ? tx('Replaced') : tx('Uploaded'));
     } catch (err) {
-      setError(`“${file.name}” wasn’t uploaded: ${err?.message || 'the server didn’t respond.'} Try again.`);
+      setError(tx('“{name}” wasn’t uploaded: {reason} Try again.', { name: file.name, reason: err?.message || tx('the server didn’t respond.') }));
     }
   };
 
   const busyFor = (docType) => upload.isPending && upload.variables?.docType === docType;
 
   if (docsQ.isLoading) return <SkeletonList rows={5} h={56} />;
-  if (docsQ.isError) return <ErrorState title="Your documents didn’t load." error={docsQ.error} onRetry={docsQ.refetch} />;
+  if (docsQ.isError) return <ErrorState title={tx('Your documents didn’t load.')} error={docsQ.error} onRetry={docsQ.refetch} />;
 
   return (
     <div className="stack">
       <input ref={input} type="file" accept={ACCEPT} className="visually-hidden" tabIndex={-1} aria-hidden="true" onChange={onFile} />
       <p className="small muted">
-        PDF, Word, JPG or PNG up to {MAX_MB} MB. We read each file and ask you to confirm what we find, like turnover or expiry dates.
-        You can upload more than one file of each type.
+        {tx('PDF, Word, JPG or PNG up to {max} MB. We read each file and ask you to confirm what we find, like turnover or expiry dates. You can upload more than one file of each type.', { max: MAX_MB })}
       </p>
       <DailyReads used={credits.data?.docReadsUsed} limit={credits.data?.docReadsLimit} />
       {error && <Notice tone="fail">{error}</Notice>}
       {upload.isPending && (
         <div className="panel panel-pad">
-          <Working kind="company_doc" label={`Uploading and reading “${upload.variables?.file?.name}”`} />
+          <Working kind="company_doc" label={tx('Uploading and reading “{name}”', { name: upload.variables?.file?.name })} />
         </div>
       )}
 
       {checklist.length === 0 && docs.length === 0 && (
         <EmptyState
           icon={FileText}
-          title="No documents yet"
-          actions={can.edit && <Button variant="primary" icon={Upload} onClick={() => pick({ category: 'other', docType: 'custom' })}>Upload a document</Button>}
+          title={tx('No documents yet')}
+          actions={can.edit && <Button variant="primary" icon={Upload} onClick={() => pick({ category: 'other', docType: 'custom' })}>{tx('Upload a document')}</Button>}
         >
-          Upload your GST certificate, PAN, turnover certificate and completion certificates.
+          {tx('Upload your GST certificate, PAN, turnover certificate and completion certificates.')}
         </EmptyState>
       )}
 
@@ -212,8 +212,8 @@ export default function Documents({ vault }) {
         return (
           <section key={cat.category} className="panel" aria-labelledby={`cat-${cat.category}`}>
             <div className="panel-head">
-              <h2 id={`cat-${cat.category}`}>{CATEGORY_LABEL[cat.category] || cat.category_label}</h2>
-              <span className="small faint num">{have} of {items.length} uploaded</span>
+              <h2 id={`cat-${cat.category}`}>{tx(CATEGORY_LABEL[cat.category] || cat.category_label)}</h2>
+              <span className="small faint num">{tx('{have} of {total} uploaded', { have, total: items.length })}</span>
             </div>
             <ul className="ledger co-doclist">
               {items.map((item) => {
@@ -224,11 +224,11 @@ export default function Documents({ vault }) {
                   <li key={item.doc_type} className="co-docrow">
                     <div className="co-docrow-head">
                       <div className="grow stack-sm">
-                        <span className="strong">{sentence(item.title)}</span>
-                        {item.subtitle && <span className="xsmall faint">{item.subtitle}</span>}
+                        <span className="strong">{tx(sentence(item.title))}</span>
+                        {item.subtitle && <span className="xsmall faint">{tx(item.subtitle)}</span>}
                       </div>
                       <div className="row co-docrow-side">
-                        {mandatory && !files.length && <span className="xsmall faint">Usually required</span>}
+                        {mandatory && !files.length && <span className="xsmall faint">{tx('Usually required')}</span>}
                         <RowStatus docs={files} mandatory={mandatory} />
                         {can.edit && <Button
                           size="sm"
@@ -237,7 +237,7 @@ export default function Documents({ vault }) {
                           disabled={upload.isPending}
                           onClick={() => pick({ category: cat.category, docType: item.doc_type })}
                         >
-                          {files.length ? 'Add another' : 'Upload'}
+                          {files.length ? tx('Add another') : tx('Upload')}
                         </Button>}
                       </div>
                     </div>
@@ -265,13 +265,13 @@ export default function Documents({ vault }) {
       {(others.length > 0 || checklist.length > 0) && (
         <section className="panel" aria-labelledby="cat-other">
           <div className="panel-head">
-            <h2 id="cat-other">Other documents</h2>
+            <h2 id="cat-other">{tx('Other documents')}</h2>
             {can.edit && <Button size="sm" icon={Upload} disabled={upload.isPending} onClick={() => pick({ category: 'other', docType: 'custom' })}>
-              Upload other
+              {tx('Upload other')}
             </Button>}
           </div>
           {others.length === 0 ? (
-            <p className="panel-body small faint">Anything else tenders ask for, like a power of attorney or an affidavit.</p>
+            <p className="panel-body small faint">{tx('Anything else tenders ask for, like a power of attorney or an affidavit.')}</p>
           ) : (
             <ul className="co-files co-files-flush">
               {others.map((f) => (
@@ -301,7 +301,7 @@ function DeleteDocDialog({ doc, onClose }) {
   const onDelete = async () => {
     try {
       await del.mutateAsync(doc.id);
-      toast('Deleted');
+      toast(tx('Deleted'));
       onClose();
     } catch {
       // Shown below.
@@ -311,20 +311,20 @@ function DeleteDocDialog({ doc, onClose }) {
     <Dialog
       open
       onClose={onClose}
-      title="Delete this document?"
+      title={tx('Delete this document?')}
       description={doc.filename}
       footer={(
         <>
-          <Button variant="ghost" onClick={onClose}>Keep it</Button>
-          <Button variant="danger" onClick={onDelete} loading={del.isPending}>Delete document</Button>
+          <Button variant="ghost" onClick={onClose}>{tx('Keep it')}</Button>
+          <Button variant="danger" onClick={onDelete} loading={del.isPending}>{tx('Delete document')}</Button>
         </>
       )}
     >
       {del.isError ? (
-        <Notice tone="fail">The document wasn’t deleted: {del.error?.message || 'the server didn’t respond.'} Try again.</Notice>
+        <Notice tone="fail">{tx('The document wasn’t deleted: {reason} Try again.', { reason: del.error?.message || tx('the server didn’t respond.') })}</Notice>
       ) : (
         <p className="small muted">
-          The file is removed from BidBharo, along with details from it you have not confirmed. Details you confirmed stay.
+          {tx('The file is removed from BidBharo, along with details from it you have not confirmed. Details you confirmed stay.')}
         </p>
       )}
     </Dialog>

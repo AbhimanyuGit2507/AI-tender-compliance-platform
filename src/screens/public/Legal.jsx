@@ -6,7 +6,7 @@ import { SITE } from '../../lib/site';
 
 const L = SITE.legal;
 
-const UPDATED = '15 Dec 2026';
+const UPDATED = '2 Jan 2027';
 const Email = ({ subject }) => (
   <a href={`mailto:${SUPPORT_EMAIL}${subject ? `?subject=${encodeURIComponent(subject)}` : ''}`}>{SUPPORT_EMAIL}</a>
 );
@@ -79,6 +79,7 @@ const PAGES = {
             <li>A tender you upload for the free read without an account is deleted after 30 days, unless you sign up and keep it.</li>
             <li>When you delete a document or your account, we delete the data from our systems. Copies in backups are removed as those backups expire.</li>
             <li>Invoices and payment records are kept for as long as Indian tax and accounting law requires, even after you close your account.</li>
+            <li>After you delete your account we keep, for one year, a code made from your email that cannot be turned back into it, so that the welcome credits are given once.</li>
           </ul>
         ),
       },
@@ -95,7 +96,7 @@ const PAGES = {
               <li>raise a grievance with us.</li>
             </ul>
             <p>
-              You can delete documents yourself in the app. For anything else, email <Email subject="Data request" /> from the email address on your account.
+              In the app you can delete documents, and under Settings download your data or delete your account. For anything else, email <Email subject="Data request" /> from the email address on your account.
             </p>
           </>
         ),
@@ -173,7 +174,7 @@ const PAGES = {
         h: 'Suspension and closing your account',
         body: (
           <p>
-            You can close your account any time by writing to <Email subject="Close my account" />. We may suspend an account that breaks these terms, after telling you why where we can.
+            You can delete your account any time under Settings, or by writing to <Email subject="Close my account" />. Credits you have not used end with it. We may suspend an account that breaks these terms, after telling you why where we can.
           </p>
         ),
       },
