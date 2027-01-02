@@ -193,6 +193,7 @@ Someone must still read the whole tender once before bidding.
 | Hindi UI and Hindi tender summaries | Later |
 | Teams: invites, roles, several companies in one login, Desk across companies | Done |
 | EMD recovery letters: request, reminder, escalation | Done |
+| Schedule of quantities printed inside the notice is read as the BOQ; an uploaded BOQ file always takes its place | Done |
 | CI: lint, tests and build on every push (`.github/workflows/ci.yml`) | Done |
 | WhatsApp alerts, replies (START, STOP, DUE, HELP) and campaigns | Built; needs a WhatsApp Business account and its secrets |
 

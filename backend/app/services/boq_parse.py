@@ -270,6 +270,44 @@ def parse_workbook(sheets: list[tuple[str, list[list[Any]]]]) -> BoqSheet:
     return out
 
 
+# A page of a notice with the head of a bill of quantities on it: these words close together, as in the row of a table.
+_HEAD_WORDS = [re.compile(p, re.I) for p in (r"descri|particular|item\s*of\s*work|nomenclature|विवरण|तपशील|વિગત|વર્ણન", r"quantit|\bqty|मात्रा|परिमाण|જથ્થો|પરિમાણ",
+                                            r"\bunits?\b|\buom\b|इकाई|यूनिट|एकक|એકમ", r"\brate|\bamount|दर(?!\w)|राशि|रक्कम|ભાવ|રકમ")]
+
+
+def may_start_schedule(text: str) -> bool:
+    """Whether a page may hold the head of a bill of quantities. Cheap: it decides which pages are searched for tables."""
+    return any(all(w.search(text[max(0, m.start() - 150):m.end() + 150]) for w in _HEAD_WORDS) for m in _HEAD_WORDS[1].finditer(text))
+
+
+def schedule_rows(tables: list[dict], width: int | None = None) -> tuple[list[list[Any]], int | None]:
+    """
+    (rows, columns) of the bill of quantities among the tables of one page. It starts at a table whose head names description,
+    quantity, unit and a rate or an amount; on the pages after it (`width` given) it goes on in tables with as many columns.
+    """
+    out: list[list[Any]] = []
+    for t in tables:
+        rows = t.get("rows") or []
+        if not rows:
+            continue
+        columns = max(len(r) for r in rows)
+        heads = (_header_kinds([_text(c) for c in r]) for r in rows[:4])
+        if any({"description", "quantity", "unit"} <= k.keys() and ("rate" in k or "amount" in k) for k in heads):
+            width = columns
+        if columns == width:
+            out += rows
+    return out, width
+
+
+def parse_schedule(pages: list[tuple[int, list[list[Any]]]]) -> BoqSheet:
+    """The bill of quantities printed inside a notice, read as one sheet: an item may go on over the page. A blank form is none."""
+    rows = [r for _, found in pages for r in found]
+    sheet = parse_sheet(rows, f"Page {pages[0][0]}") if rows else BoqSheet()
+    # "Civil Works | 2,13,30,323" in the abstract after it is a sum of money, not a quantity
+    sheet.items = [i for i in sheet.items if not (i.quantity and not i.unit and not i.estimated_rate and not i.amount)]
+    return sheet if sum(bool(i.quantity) for i in sheet.items) >= 3 else BoqSheet()
+
+
 def read_workbook(content: bytes, legacy_xls: bool) -> list[tuple[str, list[list[Any]]]]:
     """(sheet name, rows) for every visible sheet, all rows included."""
     if legacy_xls:

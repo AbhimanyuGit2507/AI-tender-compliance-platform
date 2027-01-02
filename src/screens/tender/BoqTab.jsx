@@ -40,6 +40,11 @@ export function BoqTab({ t }) {
   return (
     <div className="stack">
       {notes}
+      {t.summary?.boq_inside?.length > 0 && (
+        <Notice action={<AddFilesButton tenderId={t.id} unlocked={t.unlocked} category="boq" accept=".xls,.xlsx,.pdf" label={tx('Upload BOQ')} />}>
+          {tx('These items were read from the notice itself. Check them, or upload the BOQ file from the portal: it then takes their place.')}
+        </Notice>
+      )}
       <Pricing t={t} data={boq.data} />
       <Items t={t} data={boq.data} />
     </div>

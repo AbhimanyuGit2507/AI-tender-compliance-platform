@@ -31,7 +31,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.safe_input import draw_page
-from app.services.boq_parse import boq_key, parse_workbook, read_workbook, same_boq, typed_rates
+from app.services.boq_parse import (
+    BoqSheet, boq_key, may_start_schedule, parse_schedule, parse_workbook, read_workbook, same_boq, schedule_rows, typed_rates,
+)
 from app.services.citations import RELOCATED, VERIFIED, PageIndex, normalize, verify, verify_fact_citations
 from app.services.clause_split import ClauseTracker, norm_ref, split_page
 from app.models import (
@@ -800,6 +802,10 @@ class IngestionEngine:
                 file_note = BOQ_SHORT_MSG.format(read=len(page_tables), total=pages_total)
             elif doc_category == "boq" and not found:
                 file_note = BOQ_EMPTY_MSG
+        elif wants_facts:  # many notices print the schedule of quantities on their last pages
+            inside = await asyncio.to_thread(self._schedule_inside, file_content if sniff_format(file_content, filename) == "pdf" else None, page_irs)
+            if inside.items:
+                await self._store_boq(inside, tenant_id, tender_id, doc_id, inside=True)
 
         # ── Step 10: Persist requirements ────────────────────────────
         req_count = 0
@@ -1164,6 +1170,35 @@ class IngestionEngine:
                 pymupdf.TOOLS.store_shrink(100)
             return out, len(doc)
 
+    def _schedule_inside(self, pdf: bytes | None, page_irs: list[PageIR]) -> BoqSheet:
+        """The bill of quantities printed in the notice itself. Pages are searched from its head to where its table ends."""
+        import pymupdf
+        starts = [i for i, p in enumerate(page_irs) if may_start_schedule(p.text)]
+        if not starts:
+            return BoqSheet()
+        pages: list[tuple[int, list[list]]] = []
+        stop_at = time.monotonic() + TABLE_SECONDS
+        doc = pymupdf.open(stream=pdf, filetype="pdf") if pdf else None
+        try:
+            with tables_model():
+                n, width = 0, None
+                while n < len(page_irs) and time.monotonic() < stop_at:
+                    if width is None and n not in starts:
+                        n += 1
+                        continue
+                    tables = self._tables_of(doc[n]) if doc is not None and n < len(doc) else page_irs[n].tables or []
+                    pymupdf.TOOLS.store_shrink(100)
+                    rows, width = schedule_rows(tables, width)
+                    if rows:
+                        pages.append((n + 1, rows))
+                    else:
+                        width = None
+                    n += 1
+        finally:
+            if doc is not None:
+                doc.close()
+        return parse_schedule(pages)
+
     # ── DOCX extraction ───────────────────────────────────────────────
 
     def _extract_docx(self, content: bytes) -> list[PageIR]:
@@ -1204,10 +1239,12 @@ class IngestionEngine:
             raise IngestionUserError(str(exc)) from exc
         return await self._store_boq(parse_workbook(sheets), tenant_id, tender_id, doc_id, replace=replace)
 
-    async def _store_boq(self, boq, tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid.UUID, replace: bool = False) -> int:
+    async def _store_boq(self, boq, tenant_id: uuid.UUID, tender_id: uuid.UUID, doc_id: uuid.UUID, replace: bool = False,
+                         inside: bool = False) -> int:
         """
         Store this file's BOQ lines; note on the tender whether bidders quote item rates or one percentage. Lines of the same
         BOQ in another file are not counted twice: the later file stands, and the rates the user typed move to its lines.
+        `inside`: the lines were printed in the notice itself. They give way to any BOQ file, which is what the portal takes.
         """
         tender = await self.db.get(Tender, tender_id)
         if tender is None:
@@ -1217,9 +1254,14 @@ class IngestionEngine:
         files = {d.id: d for d in (await self.db.execute(select(TenderDocument).where(TenderDocument.tender_id == tender_id))).scalars()}
         replaced = set((tender.summary_jsonb or {}).get("boq_replaced") or [])
         mine = files.get(doc_id)
-        gone: list[uuid.UUID] = []
+        others = {i.doc_id for i in stored} - {doc_id}
+        printed = set((tender.summary_jsonb or {}).get("boq_inside") or [])
+        if inside and any(str(o) not in printed for o in others):
+            return 0
+        gone: list[uuid.UUID] = [] if inside else [o for o in others if str(o) in printed]
+        notices = {str(g) for g in gone}  # a notice is no replaced file: read again without the BOQ, its lines count again
         if boq.items and mine is not None and str(doc_id) not in replaced:
-            for other in {i.doc_id for i in stored} - {doc_id}:
+            for other in others - set(gone):
                 theirs = files.get(other)
                 before = theirs is None or _boq_age(theirs) < _boq_age(mine)
                 if (replace and before and theirs is not None and theirs.created_at < mine.created_at) or same_boq(
@@ -1230,6 +1272,7 @@ class IngestionEngine:
                     gone.append(other)
         stands = str(doc_id) not in replaced
         gone = gone if stands else []
+        printed = (printed | {str(doc_id)} if inside else printed) - {str(g) for g in gone}
         old = [i for i in stored if i.doc_id == doc_id or i.doc_id in gone]
         rates = typed_rates(old)
         known = {boq_key(i) for i in old}
@@ -1243,7 +1286,9 @@ class IngestionEngine:
             ) for i in boq.items])
         summary = dict(tender.summary_jsonb or {})
         if gone or not stands:
-            summary["boq_replaced"] = sorted(replaced | {str(g) for g in gone})
+            summary["boq_replaced"] = sorted(replaced | ({str(g) for g in gone} - notices))
+        if printed or summary.get("boq_inside"):
+            summary["boq_inside"] = sorted(printed)
         if stands and boq.items and boq.style:
             summary["boq_style"] = boq.style
         if summary != (tender.summary_jsonb or {}):
