@@ -119,34 +119,32 @@ export function Blog() {
           </p>
         </header>
 
-        {/* "All" is there from the start, so the articles do not move down when the other topics arrive. */}
-        {(loading || categories.length > 0) && (
-          <div className="pub-blog-cats" role="tablist" aria-label="Filter by category">
+        {/* The row keeps its place while loading and on an empty blog, so nothing below it moves. */}
+        <div className="pub-blog-cats" style={categories.length ? undefined : { visibility: 'hidden' }} role="tablist" aria-label="Filter by category">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeCategory === ''}
+            className={`pub-blog-chip${activeCategory === '' ? ' is-active' : ''}`}
+            onClick={() => setActiveCategory('')}
+          >
+            All
+          </button>
+          {categories.map((cat) => (
             <button
+              key={cat}
               type="button"
               role="tab"
-              aria-selected={activeCategory === ''}
-              className={`pub-blog-chip${activeCategory === '' ? ' is-active' : ''}`}
-              onClick={() => setActiveCategory('')}
+              aria-selected={activeCategory === cat}
+              className={`pub-blog-chip${activeCategory === cat ? ' is-active' : ''}`}
+              onClick={() => setActiveCategory(cat)}
             >
-              All
+              {cat}
             </button>
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                role="tab"
-                aria-selected={activeCategory === cat}
-                className={`pub-blog-chip${activeCategory === cat ? ' is-active' : ''}`}
-                onClick={() => setActiveCategory(cat)}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-        )}
+          ))}
+        </div>
 
-        <section className={`pub-block${loading ? ' pub-blog-loading' : ''}`} aria-label="Published articles">
+        <section className="pub-block pub-blog-list" aria-label="Published articles">
           {loading ? (
             <SkeletonList rows={3} h={160} />
           ) : error ? (
